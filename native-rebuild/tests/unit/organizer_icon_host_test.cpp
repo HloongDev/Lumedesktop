@@ -14,12 +14,14 @@
 namespace {
 using namespace lume::platform::windows;
 std::wstring expectedOpenPath;
+std::wstring expectedWorkingDirectory;
 bool shellOpenSucceeds=true;
 BOOL WINAPI VerifyShellOpen(SHELLEXECUTEINFOW* request) {
     APTTYPE type{};APTTYPEQUALIFIER qualifier{};
     if(FAILED(CoGetApartmentType(&type,&qualifier))||(type!=APTTYPE_STA&&type!=APTTYPE_MAINSTA))return FALSE;
     if(!request||request->cbSize!=sizeof(*request)||request->lpFile!=expectedOpenPath||
        std::wstring(request->lpVerb)!=L"open"||!(request->fMask&SEE_MASK_NOASYNC)||request->nShow!=SW_SHOWNORMAL)return FALSE;
+    if (expectedWorkingDirectory != (request->lpDirectory ? request->lpDirectory : L"")) return FALSE;
     return shellOpenSucceeds?TRUE:FALSE;
 }
 void Check(bool value,const char* message){
@@ -90,8 +92,8 @@ void WriteShortcut(const std::filesystem::path& path,const std::wstring& target,
         SUCCEEDED(shortcut->QueryInterface(IID_PPV_ARGS(file.Put())))&&
         SUCCEEDED(file->Save(path.c_str(),TRUE)),"save shortcut with custom icon");
 }
-void WriteFolderShortcut(const std::filesystem::path& path,const std::wstring& target) {
-    Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"initialize COM for folder shortcut");
+void WriteTargetShortcut(const std::filesystem::path& path,const std::wstring& target) {
+    Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"initialize COM for shortcut");
     bool saved=false;
     {
         Com<IShellLinkW> shortcut;Com<IPersistFile> file;
@@ -100,7 +102,7 @@ void WriteFolderShortcut(const std::filesystem::path& path,const std::wstring& t
             SUCCEEDED(shortcut->QueryInterface(IID_PPV_ARGS(file.Put())))&&SUCCEEDED(file->Save(path.c_str(),TRUE));
     }
     CoUninitialize();
-    Check(saved,"create real shortcut targeting a folder");
+    Check(saved,"create real shortcut");
 }
 void VerifyShortcutPixels(const std::wstring& target,const std::wstring& fixture,const std::atomic_bool& cancelled) {
     IconFiles files(std::filesystem::temp_directory_path()/
@@ -203,7 +205,15 @@ int main(int argc,char**) {
     const auto folderTarget=(folderFixture.directory/L"target folder").wstring();
     const auto folderShortcut=folderFixture.directory/L"folder shortcut.lnk";
     std::filesystem::create_directories(folderTarget);
-    WriteFolderShortcut(folderShortcut,folderTarget);
+    WriteTargetShortcut(folderShortcut,folderTarget);
+    const auto portableApp = folderFixture.directory / L"portable app.EXE";
+    std::ofstream(portableApp).put('x');
+    const auto shortcutDirectory = folderFixture.directory / L"shortcuts";
+    std::filesystem::create_directory(shortcutDirectory);
+    const auto executableShortcut = shortcutDirectory / L"portable app.lnk";
+    WriteTargetShortcut(executableShortcut, portableApp.wstring());
+    const auto executableNamedFolder = folderFixture.directory / L"folder.exe";
+    std::filesystem::create_directory(executableNamedFolder);
     std::thread openThread([&]{
         for(const auto* path:{L"C:\\",L"D:\\Folder with spaces\\",L"C:\\资料\\目录",L"C:\\Folder shortcut.lnk"}){
             expectedOpenPath=path;shellOpenSucceeds=true;
@@ -214,6 +224,19 @@ int main(int argc,char**) {
             Check(!OpenShellTarget(path,VerifyShellOpen),"Shell open failures are not reported successful");
             Check(CoGetApartmentType(&type,&qualifier)==CO_E_NOTINITIALIZED,"helper releases apartment after failed open");
         }
+        shellOpenSucceeds = true;
+        expectedOpenPath = portableApp.wstring();
+        expectedWorkingDirectory = portableApp.parent_path().wstring();
+        Check(OpenShellTarget(portableApp.c_str(), VerifyShellOpen),
+              "direct executable opens with its containing directory");
+        expectedOpenPath = executableShortcut.wstring();
+        expectedWorkingDirectory = shortcutDirectory.wstring();
+        Check(OpenShellTarget(executableShortcut.c_str(), VerifyShellOpen),
+              "application shortcut opens intact with its own folder as the fallback");
+        expectedWorkingDirectory.clear();
+        expectedOpenPath = executableNamedFolder.wstring();
+        Check(OpenShellTarget(executableNamedFolder.c_str(), VerifyShellOpen),
+              "directories ending in .exe keep folder open semantics");
         expectedOpenPath=folderTarget;shellOpenSucceeds=true;
         Check(OpenShellTarget(folderShortcut.c_str(),VerifyShellOpen),
             "folder shortcut is resolved to its directory before Shell execution");

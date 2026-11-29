@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <objbase.h>
 #include <shobjidl.h>
+#include <filesystem>
 #include <string>
 
 namespace lume::platform::windows {
@@ -36,11 +37,23 @@ inline bool OpenShellTarget(const wchar_t* path,
             shortcut->Release();
         }
     }
+    // Explorer supplies the opened item's folder. For a shortcut, the Shell
+    // uses this only when the link has no "Start in" directory of its own.
+    std::filesystem::path workingDirectory;
+    const std::filesystem::path file(target);
+    const auto extension = file.extension();
+    if (file.is_absolute() && (_wcsicmp(extension.c_str(), L".exe") == 0 ||
+                               _wcsicmp(extension.c_str(), L".lnk") == 0)) {
+        const DWORD attributes = GetFileAttributesW(target.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+            workingDirectory = file.parent_path();
+    }
     SHELLEXECUTEINFOW request{};
     request.cbSize = sizeof(request);
     request.fMask = SEE_MASK_NOASYNC;
     request.lpVerb = L"open";
     request.lpFile = target.c_str();
+    request.lpDirectory = workingDirectory.empty() ? nullptr : workingDirectory.c_str();
     request.nShow = SW_SHOWNORMAL;
     const bool opened = execute(&request) != FALSE;
     if (request.hProcess) CloseHandle(request.hProcess);
