@@ -278,7 +278,7 @@ foreach ($relative in $musicOnlineNotices.Values) {
     }
 }
 $probeManifestPath = Join-Path $releaseRoot 'acceptance-probes-Release.json'
-$probeManifest = Get-Content -LiteralPath $probeManifestPath -Raw | ConvertFrom-Json
+$probeManifest = Get-Content -LiteralPath $probeManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 Copy-Item -LiteralPath $probeManifestPath -Destination (Join-Path $packageRoot 'acceptance-probes-Release.json')
 $probeSources = @{}
 foreach ($name in (@('lume-webview-page-window-test', 'lume-organizer-icon-fixture') + $settingsAccountProbes + $installerProbes + $updateProbes + $acceptanceProbes + $musicProbes)) {
@@ -304,7 +304,7 @@ $probeSources.GetEnumerator() | Sort-Object Name | ForEach-Object {
     [ordered]@{ target = $_.Name; source = $_.Value; sha256 = (Get-FileHash -LiteralPath $_.Value -Algorithm SHA256).Hash }
 } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $packageRoot 'acceptance-probe-hashes.json') -Encoding utf8
 $probeHashes = @{}
-foreach ($entry in (Get-Content -LiteralPath (Join-Path $packageRoot 'acceptance-probe-hashes.json') -Raw | ConvertFrom-Json)) {
+foreach ($entry in (Get-Content -LiteralPath (Join-Path $packageRoot 'acceptance-probe-hashes.json') -Raw -Encoding UTF8 | ConvertFrom-Json)) {
     $probeHashes[$entry.target] = $entry.sha256
 }
 New-Item -ItemType Directory -Force -Path $stage, $outputRoot, $extractRoot, (Split-Path $output -Parent) | Out-Null
@@ -344,7 +344,7 @@ if ($MusicRuntimeRoot) {
 }
 & $musicRuntimeNode $musicRuntimeVerifier $musicRuntimeSource $MusicRuntimeRoot *> (Join-Path $packageRoot 'music-runtime-verification.json')
 if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath (Join-Path $packageRoot 'music-runtime-verification.json') -Tail 25; throw 'Staged music runtime verification failed.' }
-$musicRuntimeVerification = Get-Content -LiteralPath (Join-Path $packageRoot 'music-runtime-verification.json') -Raw | ConvertFrom-Json
+$musicRuntimeVerification = Get-Content -LiteralPath (Join-Path $packageRoot 'music-runtime-verification.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 # A bundled package only needs the descriptor of the download archive. Kept in
 # one place, the archive of an unchanged runtime is checked and reused instead
 # of being compressed again for every package.
@@ -392,7 +392,7 @@ if ($notificationIdentityEnabled) {
 if ($NotificationIdentityPackage) {
     if (-not $notificationIdentityEnabled) { throw 'Signed notification identity requires LUME_NOTIFICATION_IDENTITY=ON in the compiled Shell.' }
     . (Join-Path $notificationIdentityRoot 'Identity-Common.ps1')
-    $compiledIdentityConfig = Get-Content -LiteralPath (Join-Path $notificationIdentityRoot 'identity-config.json') -Raw | ConvertFrom-Json
+    $compiledIdentityConfig = Get-Content -LiteralPath (Join-Path $notificationIdentityRoot 'identity-config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $validatedIdentityPackage = Assert-LumeSignedIdentityPackage $NotificationIdentityPackage $compiledIdentityConfig
     if ($identityReuseVersion -and $identityReuseManifest.OuterXml -cne $identityManifest.OuterXml) {
         throw 'Reused notification identity metadata differs from the compiled manifest; sign an updated identity instead.'
@@ -408,7 +408,7 @@ if ($NotificationIdentityPackage) {
     throw 'A user-ready notification installer requires -NotificationIdentityPackage <trusted signed MSIX>. Metadata-only output is limited to local validation mode.'
 }
 $webViewRuntimeManifestPath = Join-Path $repoRoot 'native-rebuild\packaging\webview2-runtime.json'
-$webViewRuntime = Get-Content -LiteralPath $webViewRuntimeManifestPath -Raw | ConvertFrom-Json
+$webViewRuntime = Get-Content -LiteralPath $webViewRuntimeManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($webViewRuntime.architecture -ne 'bootstrapper' -or
     $webViewRuntime.installerFile -ne 'MicrosoftEdgeWebView2Setup.exe' -or
     $webViewRuntime.url -notmatch '^https://go\.microsoft\.com/' -or
@@ -513,7 +513,7 @@ foreach ($relative in $taskbarFiles) {
 # Use the build's UI manifest so packaging and Release share one resource policy.
 $uiSource = Join-Path $repoRoot 'native-rebuild\ui'
 $uiInstallChecks = [Collections.Generic.List[string]]::new()
-foreach ($relative in Get-Content -LiteralPath (Join-Path $releaseRoot 'ui/payload-manifest.txt')) {
+foreach ($relative in Get-Content -LiteralPath (Join-Path $releaseRoot 'ui/payload-manifest.txt') -Encoding UTF8) {
     if (-not $relative -or $relative -match '(^/|(^|/)\.\.(/|$)|:|\\)') { throw "Invalid UI manifest entry: $relative" }
     if ($relative -match '(^|/)(build-artifacts|test-results|playwright-report|coverage|\.cache|verification|evidence|tests|tools|node_modules)(/|$)') {
         throw "Development artifact must not enter the installer or recovery UI: $relative"
@@ -619,7 +619,7 @@ if ($codeSigningEnabled) {
     Add-Member -InputObject $record -NotePropertyName relativePath -NotePropertyValue $outputName
     $codeSigningRecords.Add($record)
     $compilerSigningRecords = @(Get-ChildItem -LiteralPath $callbackEvidence -Filter '*.json' -File | ForEach-Object {
-        Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
+        Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     })
     $uninstallerPrefix = [IO.Path]::GetFullPath($signedUninstallerDirectory).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
     $uninstallerRecords = @($compilerSigningRecords | Where-Object {
