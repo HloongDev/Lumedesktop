@@ -240,10 +240,21 @@ struct DynamicIslandSession::Impl {
     static const char* SpeedName(IslandAnimationSpeed speed){return speed==IslandAnimationSpeed::Slow?"slow":speed==IslandAnimationSpeed::Fast?"fast":"normal";}
     static const char* BounceName(IslandBounce bounce){return bounce==IslandBounce::Subtle?"subtle":bounce==IslandBounce::Bouncy?"bouncy":"normal";}
     void LoadDisplay() {
-        std::string text;const auto path=DisplayPath();
+        std::string text;auto path=DisplayPath();
         // Earlier builds included custom side/workspace data. Ignore those
         // fields while retaining the ordinary display options in the same file.
-        if(path.empty()||!files.Exists(path)||!files.ReadBounded(path,8192,text))return;
+        if(path.empty()||!files.Exists(path)||!files.ReadBounded(path,8192,text)) {
+            // 1.1.4 and earlier kept these options in the preferences file
+            // itself. Reading that file as the fallback is the whole migration:
+            // without it an upgrade silently reset every display option to its
+            // default - most visibly the material, which left an island that had
+            // frosted glass on 1.0.9 with no material surface at all after the
+            // upgrade. The display parser ignores the keys it does not own
+            // (enabled, locked, position, size), so this is safe to read.
+            text.clear();
+            path=options.preferencesPath;
+            if(path.empty()||!files.Exists(path)||!files.ReadBounded(path,8192,text))return;
+        }
         const auto json=nlohmann::json::parse(text,nullptr,false);
         if(!json.is_object()||json.value("version",0)!=1)return;
         const auto screen=json.find("screen");

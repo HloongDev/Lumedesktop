@@ -297,7 +297,7 @@ export function wallpaperError(error) {
     "WALLPAPER_IMPORT_MISSING":t("文件已丢失，请重新选择文件","File missing. Select the file again."),
     "WALLPAPER_NOT_PLAYING":t("所选显示器尚未播放壁纸","No wallpaper is playing on the selected display."),
     "WALLPAPER_IMPORT_FORMAT":t("不支持此壁纸格式","This wallpaper format is not supported."),
-    "WALLPAPER_IMPORT_LIMIT":t("一次最多导入 32 个壁纸文件","You can import up to 32 wallpaper files at a time."),
+    "WALLPAPER_IMPORT_LIMIT":t("一次最多导入 128 个壁纸文件","You can import up to 128 wallpaper files at a time."),
     "WALLPAPER_CANCELLED":t("操作已取消","Operation cancelled."),
     "WALLPAPER_MEDIA_SERVER":t("壁纸预览暂时不可用，请重试","Wallpaper preview is temporarily unavailable. Please try again."),
     "WALLPAPER_MEDIA_CAPABILITY":t("壁纸媒体暂时不可用，请重新应用","Wallpaper media is temporarily unavailable. Apply it again."),

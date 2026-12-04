@@ -124,8 +124,8 @@ const unmountWallpaperImages=mountWallpaperImages(content);
 const unmountWallpaperDrop=mountWallpaperDrop(document,{
   isEnabled:()=>state.view==="wallpaperLocal" && state.wallpaper.status!=="busy" &&
     ["idle","error"].includes(state.wallpaperStatus),
-  onError:text=>showNotice(text==="一次最多导入 32 个壁纸文件"
-    ? t("一次最多导入 32 个壁纸文件","You can import up to 32 wallpaper files at a time.") : text),
+  onError:text=>showNotice(text==="一次最多导入 128 个壁纸文件"
+    ? t("一次最多导入 128 个壁纸文件","You can import up to 128 wallpaper files at a time.") : text),
   onFiles:files=>{
     if (bridge.dropFiles(files)) {
       notices.dismiss();

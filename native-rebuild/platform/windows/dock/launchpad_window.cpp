@@ -31,6 +31,13 @@ constexpr const wchar_t* DragGhostClass = L"LumeLaunchpadDragIcon";
 constexpr UINT DesktopChanged = WM_APP + 0x7a1, PresentSearchMessage = WM_APP + 0x7a2, FrameMessage = WM_APP + 0x7a5,
               RewarmMessage = WM_APP + 0x7a6;
 constexpr UINT_PTR CaretTimer = 0x7a3, RefreshTimer = 0x7a4, SearchTimer = 0x7a7;
+// Every frame the panel draws is a software raster, a full readback and one
+// whole-window layered update (see S::Paint). On a high-refresh display the
+// surplus vblanks land while WM_MOUSEMOVE already paints the same content, on
+// the thread the Dock and the island share. Cap the panel's own rate the way
+// the Dock does (dock_window.cpp: MinFrameInterval); the springs are time
+// based, so a dropped vblank changes the number of uploads, not the motion.
+constexpr double MinFrameInterval = 1.0 / 90.0;
 // The live search field, whose first paint costs about a frame, takes over
 // only once the opened panel has been still for a moment.
 constexpr double SearchSettleSeconds = .12;
@@ -2255,6 +2262,10 @@ struct LaunchpadWindow::Impl {
         case FrameMessage: {
             self->clock.Consumed();
             if (!self->visible && !self->closing) { self->clock.Pause(); return 0; }
+            // Surplus vblanks are dropped before any work, exactly as the Dock
+            // does. The clock keeps running, so the next vblank after the
+            // interval still steps the springs and reports the settled state.
+            if (AnimationSeconds() - self->lastFrame < MinFrameInterval) return 0;
             const double traceStarted = self->dragDiagnostics.active ? ui_stall::Now() : 0;
             auto traceSample = ScopeExit([self, traceStarted] {
                 if (traceStarted) self->RecordDragSample(DragSample::Frame, ui_stall::Now() - traceStarted);
@@ -2382,8 +2393,13 @@ struct LaunchpadWindow::Impl {
             if (hit.kind != self->hoverKind || hit.index != self->hover) {
                 self->hoverKind = hit.kind;
                 self->hover = hit.index;
+                // The highlight is a spring, and the frame clock is already
+                // the thing that steps springs. Painting here rastered,
+                // read back and uploaded the whole panel (2-6 ms at 150% DPI)
+                // inside the mouse-move path; mark it dirty and let the next
+                // frame deliver it, as every other hover-driven repaint does.
                 self->Animate();
-                self->Paint();
+                self->dirty = true;
             }
             TRACKMOUSEEVENT track{};
             track.cbSize = sizeof(track);
@@ -2393,7 +2409,12 @@ struct LaunchpadWindow::Impl {
             return 0;
         }
         case WM_MOUSELEAVE:
-            if (self->dragged < 0) { self->hoverKind = HitKind::None; self->hover = -1; self->Animate(); self->Paint(); }
+            if (self->dragged < 0) {
+                self->hoverKind = HitKind::None;
+                self->hover = -1;
+                self->Animate();       // Same as WM_MOUSEMOVE: the clock paints.
+                self->dirty = true;
+            }
             return 0;
         case WM_MOUSEWHEEL: if (self->visible) self->Turn(GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1); return 0;
         case WM_LBUTTONDOWN: {

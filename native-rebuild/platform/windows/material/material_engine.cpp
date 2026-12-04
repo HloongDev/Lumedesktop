@@ -730,9 +730,18 @@ struct GlassCanvas {
 bool InitializeAndRun(GlassInstance* glass) {
   SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   LogNative("InitializeAndRun");
+  lume_glass::ResetMaterialCaptureAccess();
   try {
-    lume_glass::ResetMaterialCaptureAccess();
     lume_glass::RequireMaterialCaptureAccess(true);
+  } catch (const lume_glass::CaptureCompatibilityFailure& error) {
+    // Windows answered the capability check and the answer was not "allowed".
+    // Distinct from the missing-API case below because the two need different
+    // fixes: a user who dismissed the prompt stays at DeniedByUser, which this
+    // build never asks about again, while Windows 10 has no API at all.
+    LogNative("CapturePermissionUnavailable", error.error);
+    throw;
+  }
+  try {
     // Windows 10 supports WGC but cannot disable its notification border.
     // Reject that path before creating a surface, GPU device or capture pool.
     lume_glass::RequireCaptureBorderControl([] {

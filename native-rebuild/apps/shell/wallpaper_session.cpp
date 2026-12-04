@@ -51,7 +51,7 @@ namespace net=platform::windows::wallpaper;
 namespace fs=std::filesystem;
 using Action=ui::WallpaperAction;
 constexpr UINT NotifyMessage=WM_APP+111;
-constexpr std::size_t MaxImportFiles=32;
+constexpr std::size_t MaxImportFiles=128;
 struct ImportPathLess {
     bool operator()(const std::wstring& left,const std::wstring& right)const {
         return CompareStringOrdinal(left.data(),static_cast<int>(left.size()),
@@ -86,6 +86,22 @@ std::string ChooseMedia(HWND owner) {
 bool detail::WallpaperDisplayCoveredNative(const RECT& display) {
     const auto shell=GetShellWindow();
     DWORD shellPid=0;if(shell)GetWindowThreadProcessId(shell,&shellPid);
+    // A maximized application covers the work area, not the monitor. Testing
+    // only the monitor kept a maximized Photoshop, Blender or Explorer window
+    // playing the video behind it: a decode and a present per frame for a
+    // picture nobody can see, on the GPU the foreground application needs.
+    // A window that fills the work area hides everything but the taskbar strip,
+    // so it counts as covering. Overlay detection below stays monitor-based.
+    RECT coverage=display;
+    if(const HMONITOR monitor=MonitorFromRect(&display,MONITOR_DEFAULTTONEAREST)) {
+        MONITORINFO info{sizeof(info)};
+        RECT work{};
+        // The wallpaper region and the work area are normally the monitor and
+        // the monitor minus its taskbar; their intersection also keeps the test
+        // honest if a caller ever passes a smaller region.
+        if(GetMonitorInfoW(monitor,&info)&&!IsRectEmpty(&info.rcWork)&&IntersectRect(&work,&display,&info.rcWork))
+            coverage=work;
+    }
     struct Context {DWORD shellPid;RECT display;std::vector<detail::WallpaperCoverageWindow> windows;};
     Context context{shellPid,display,{}};
     EnumWindows([](HWND window,LPARAM data)->BOOL {
@@ -123,7 +139,7 @@ bool detail::WallpaperDisplayCoveredNative(const RECT& display) {
             GetWindowRect(foreground,&bounds)&&bounds.left<=display.left+2&&bounds.top<=display.top+2&&
             bounds.right>=display.right-2&&bounds.bottom>=display.bottom-2;
     }
-    return WallpaperDisplayCovered(display,context.windows,desktopForeground);
+    return WallpaperDisplayCovered(coverage,context.windows,desktopForeground);
 }
 struct WallpaperSession::Impl {
     HINSTANCE instance;WallpaperSessionOptions options;Notify notify;

@@ -442,7 +442,7 @@ test("wallpaper error mappings preserve every Chinese message and resolve Englis
     [["WALLPAPER_IMPORT_MISSING"], "文件已丢失，请重新选择文件", "File missing. Select the file again."],
     [["WALLPAPER_NOT_PLAYING"], "所选显示器尚未播放壁纸", "No wallpaper is playing on the selected display."],
     [["WALLPAPER_IMPORT_FORMAT", "unsupported"], "不支持此壁纸格式", "This wallpaper format is not supported."],
-    [["WALLPAPER_IMPORT_LIMIT"], "一次最多导入 32 个壁纸文件", "You can import up to 32 wallpaper files at a time."],
+    [["WALLPAPER_IMPORT_LIMIT"], "一次最多导入 128 个壁纸文件", "You can import up to 128 wallpaper files at a time."],
     [["WALLPAPER_CANCELLED"], "操作已取消", "Operation cancelled."],
     [["WALLPAPER_MEDIA_SERVER"], "壁纸预览暂时不可用，请重试", "Wallpaper preview is temporarily unavailable. Please try again."],
     [["WALLPAPER_MEDIA_CAPABILITY"], "壁纸媒体暂时不可用，请重新应用", "Wallpaper media is temporarily unavailable. Apply it again."],
@@ -901,7 +901,7 @@ test("real app fixed feedback and unavailable module titles switch languages wit
       find('[data-view="wallpaperLocal"]').click();
       for (const [length, chinese, translated] of [
         [1, "无法接收拖入的文件，请使用添加壁纸或更新 WebView2 Runtime", "Could not receive dropped files. Use Add wallpaper or update WebView2 Runtime."],
-        [33, "一次最多导入 32 个壁纸文件", "You can import up to 32 wallpaper files at a time."],
+        [129, "一次最多导入 128 个壁纸文件", "You can import up to 128 wallpaper files at a time."],
       ]) {
         const drop = new Event("drop", { bubbles: true, cancelable: true }), count = commands.length;
         Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], files: Array.from({ length }, () => ({})) } });

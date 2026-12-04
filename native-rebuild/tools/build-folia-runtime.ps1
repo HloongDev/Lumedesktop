@@ -40,17 +40,39 @@ if (Test-Path -LiteralPath $receipt) {
     $reuse = $previous.lockHash -eq $lockHash -and (Test-Path -LiteralPath (Join-Path $dependencyRoot 'node_modules\@koromix\koffi-win32-x64\package.json'))
 }
 if (-not $reuse) {
-    & $NodePath $npmCli ci --prefix $dependencyRoot --omit=dev --ignore-scripts --no-audit --no-fund *> (Join-Path $evidenceRoot 'npm-production-stage.log')
-    if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'npm-production-stage.log') -Tail 35; throw 'Locked production dependency install failed.' }
+    # npm resolves the project from the working directory; --prefix only names
+    # the install target. Called from the packaging scripts the cwd has no
+    # package.json, so npm fell back to the target folder name and refused the
+    # lock as out of sync ("Missing: <folder>@<version> from lock file"). Run
+    # inside the staged project instead.
+    # Windows PowerShell 5.1 turns a native program's stderr into a terminating
+    # error while $ErrorActionPreference is Stop - npm's deprecation notices are
+    # enough to abort the build - so native steps run with Continue and are
+    # judged by their exit code alone.
+    $nativeErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    Push-Location -LiteralPath $dependencyRoot
+    try {
+        & $NodePath $npmCli ci --omit=dev --ignore-scripts --no-audit --no-fund *> (Join-Path $evidenceRoot 'npm-production-stage.log')
+        $code = $LASTEXITCODE
+    } finally { Pop-Location }
+    if ($code -ne 0) { $ErrorActionPreference = $nativeErrorAction; Get-Content -LiteralPath (Join-Path $evidenceRoot 'npm-production-stage.log') -Tail 35; throw 'Locked production dependency install failed.' }
+    $ErrorActionPreference = $nativeErrorAction
     @{ lockHash = $lockHash; nodeVersion = $nodeVersion } | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding utf8
 }
 
 if ($DependenciesOnly) { Write-Output 'FOLIA_RUNTIME_DEPENDENCIES_READY'; exit 0 }
+$nativeErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 & $NodePath (Join-Path $runtimeRoot 'provider\build.cjs') *> (Join-Path $evidenceRoot 'provider-build.log')
-if ($LASTEXITCODE -ne 0) { throw 'Provider bundle build failed.' }
+$providerExit = $LASTEXITCODE
 & $NodePath (Join-Path $PSScriptRoot 'stage-folia-runtime.cjs') $runtimeRoot $stage $dependencyRoot $NodePath $nodeLicense *> (Join-Path $evidenceRoot 'runtime-stage.log')
-if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'runtime-stage.log') -Tail 35; throw 'Runtime assembly failed.' }
+$stageExit = $LASTEXITCODE
 & $NodePath (Join-Path $PSScriptRoot 'verify-folia-runtime.cjs') $runtimeRoot $stage *> (Join-Path $evidenceRoot 'runtime-verification.json')
-if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'runtime-verification.json') -Tail 25; throw 'Runtime payload or source verification failed.' }
+$verifyExit = $LASTEXITCODE
+$ErrorActionPreference = $nativeErrorAction
+if ($providerExit -ne 0) { throw 'Provider bundle build failed.' }
+if ($stageExit -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'runtime-stage.log') -Tail 35; throw 'Runtime assembly failed.' }
+if ($verifyExit -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'runtime-verification.json') -Tail 25; throw 'Runtime payload or source verification failed.' }
 $inventory = Get-Content -LiteralPath (Join-Path $stage 'runtime-inventory.json') -Raw | ConvertFrom-Json
 Write-Output ("FOLIA_RUNTIME_STAGE_OK files={0} packages={1} nodeSha256={2}" -f $inventory.files.Count,$inventory.packages.Count,$nodeHash)
