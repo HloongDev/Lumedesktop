@@ -80,9 +80,12 @@ LumeMaterialStatus WidgetMaterialRuntime::Status() const {
 }
 void WidgetMaterialRuntime::RecordStatus(const LumeMaterialStatus& status) const {
     const auto& prior=diagnosticPrevious_;
+    // Compare the counts, not just whether they are non-zero: swapping one
+    // sampled window for another (a game shutting down, a window minimizing)
+    // keeps the numbers positive and used to leave no trace in the log.
     if(diagnosticSeen_&&prior.initialized==status.initialized&&prior.frameReady==status.frameReady&&
        prior.failed==status.failed&&prior.lastError==status.lastError&&
-       (prior.sources!=0)==(status.sources!=0)&&(prior.readySources!=0)==(status.readySources!=0))return;
+       prior.sources==status.sources&&prior.readySources==status.readySources)return;
     diagnosticSeen_=true;diagnosticPrevious_=status;
     wchar_t windowClass[96]{};GetClassNameW(parameters_.owner,windowClass,96);
     char asciiClass[96]{};
