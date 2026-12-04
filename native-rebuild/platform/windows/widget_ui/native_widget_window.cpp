@@ -179,7 +179,18 @@ struct NativeWidgetWindow::State {
         // A bottom widget (the spectrum) has no hit surface at all: only what it
         // draws catches the mouse, and clicks elsewhere reach the Dock or icons.
         // With a hitShape its frames go to the display window instead.
-        else if(!ports.bottom&&!display)canvas->Rounded(pane,radius,0xffffff,!ports.glass&&ports.hoverPane&&(hover||pressed)?.08f:1.f/255);
+        else if(!ports.bottom&&!display){
+            // LumeGlass.dll paints the body over this window. When it cannot
+            // start (Windows 10 has no IsBorderRequired, a borderless-capture
+            // capability the system did not grant, a missing DLL) the 1/255
+            // hit pane left the widget invisible while it still swallowed
+            // clicks: the user cannot tell "no material" from "no widget".
+            // A flat panel in the user's own colour degrades visibly and costs
+            // one opaque rounded rect, until the first presented frame lands.
+            const bool materialPending=ports.glass&&material.State()!=WidgetMaterialState::Ready;
+            if(materialPending)canvas->Rounded(pane,radius,static_cast<std::uint32_t>(prefs.panelColor),.72f);
+            else canvas->Rounded(pane,radius,0xffffff,!ports.glass&&ports.hoverPane&&(hover||pressed)?.08f:1.f/255);
+        }
         const bool clipped=reveal&&canvas->PushClip(pane);
         if(clipped)canvas->Offset(pane.x,pane.y);
         if(ports.draw)ports.draw(*canvas,w,h);
@@ -221,6 +232,18 @@ struct NativeWidgetWindow::State {
     void UpdateMaterial(){
         if(!window||stopping)return;
         if(prefs.solid||!ports.glass){if(material.State()!=WidgetMaterialState::Detached)material.Detach();return;}
+        // A scene that retired after a compatibility failure (no borderless
+        // capture, a denied capability, a missing DLL) stays in
+        // TransparentFallback, so Update() below never attaches a new one and
+        // the material preference cannot take effect until Lume restarts.
+        // Drop the dead lease once per material change; the next frame attaches
+        // fresh. Nothing loops: an unchanged signature does not retry.
+        const unsigned signature=(prefs.solid?1u:0u)|(prefs.frosted?2u:0u)|(ports.glass?4u:0u)|
+            (ports.glassScope<<4);
+        if(signature!=materialSignature){
+            materialSignature=signature;
+            if(material.State()==WidgetMaterialState::TransparentFallback)material.Detach();
+        }
         LumeMaterialParameters p{};p.size=sizeof(p);p.owner=window;p.frosted=prefs.frosted?1u:0u;
         p.opticalProfile=prefs.frosted?1u:6u;p.lightForeground=1;p.studioScope=ports.glassScope;
         p.cornerRadius=CornerRadius(Width(),Height());
@@ -461,6 +484,10 @@ struct NativeWidgetWindow::State {
     }
     HINSTANCE instance;std::wstring title;widget::Limits limits;WidgetWindowPorts ports;widget::Preferences prefs;
     HWND window=nullptr;unsigned dpi=96;std::unique_ptr<WidgetCanvas> canvas;WidgetBitmap bitmap;WidgetMaterialRuntime material;
+    // Material identity of the last UpdateMaterial call. A scene that retired
+    // after a compatibility failure stays in TransparentFallback, so Update()
+    // never attaches again: changing the material used to need a restart.
+    unsigned materialSignature=0;
     WidgetSnapController snap;unsigned remoteEdges=0;HWND remoteSource=nullptr;
     RECT moveOrigin{};POINT moveCursor{};bool moveAnchored=false,interacting=false;
     LayeredSurface surface;
