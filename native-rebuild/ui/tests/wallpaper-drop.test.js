@@ -49,9 +49,9 @@ test("drop accepts multiple files only in the local zone and blocks default file
   handlers.get("drop")(event());
   assert.equal(received.length,1);
   enabled=true;
-  handlers.get("drop")(event(true,Array.from({length:33},()=>files[0])));
+  handlers.get("drop")(event(true,Array.from({length:129},()=>files[0])));
   assert.equal(received.length,1);
-  assert.match(errors.at(-1),/32/);
+  assert.match(errors.at(-1),/128/);
   unmount();
   assert.equal(handlers.size,0);
 });

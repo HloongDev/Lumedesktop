@@ -51,7 +51,7 @@ namespace net=platform::windows::wallpaper;
 namespace fs=std::filesystem;
 using Action=ui::WallpaperAction;
 constexpr UINT NotifyMessage=WM_APP+111;
-constexpr std::size_t MaxImportFiles=32;
+constexpr std::size_t MaxImportFiles=128;
 struct ImportPathLess {
     bool operator()(const std::wstring& left,const std::wstring& right)const {
         return CompareStringOrdinal(left.data(),static_cast<int>(left.size()),

@@ -35,7 +35,7 @@ export function mountWallpaperDrop(root,{isEnabled,onFiles,onError}) {
       if (!zoneFor(event)) return;
       const files=Array.from(event.dataTransfer.files);
       if (!files.length) return;
-      if (files.length>32) {onError("一次最多导入 32 个壁纸文件");return;}
+      if (files.length>128) {onError("一次最多导入 128 个壁纸文件");return;}
       onFiles(files);
     },
     dragend() {highlight(null);},

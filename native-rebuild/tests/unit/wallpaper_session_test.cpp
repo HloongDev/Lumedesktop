@@ -236,11 +236,11 @@ void InvalidFiles(const fs::path& base) {
     Expect(State(fixture.session)["error"]=="WALLPAPER_IMPORT_PATH"&&fixture.Persisted().size()==3,
         "invalid UTF-16, NUL, empty and oversized paths cannot suppress a later valid file");
 }
-void ImportLimit(const fs::path& base,unsigned deadlineMs=10000) {
+void ImportLimit(const fs::path& base,unsigned deadlineMs=45000) {
     for(unsigned variant=0;variant<3;++variant) {
         ImportFixture fixture(base/std::to_string(variant));
         std::vector<std::wstring> paths;
-        const unsigned count=variant==0?32:33;
+        const unsigned count=variant==0?128:129;
         for(unsigned i=0;i<count;++i)
             paths.push_back(fixture.Source("limit-"+std::to_string(i)+".jpg").wstring());
         paths.insert(paths.begin()+1,paths.front());
@@ -248,9 +248,9 @@ void ImportLimit(const fs::path& base,unsigned deadlineMs=10000) {
         if(variant==2)paths.insert(paths.begin(),fixture.Source("invalid.txt").wstring());
         fixture.Drop(paths,deadlineMs);
         const char* expected=variant==0?"":variant==1?"WALLPAPER_IMPORT_LIMIT":"WALLPAPER_IMPORT_FORMAT";
-        Expect(fixture.Persisted().size()==32,"import limit counts successful unique files, not invalid or duplicate paths");
+        Expect(fixture.Persisted().size()==128,"import limit counts successful unique files, not invalid or duplicate paths");
         Expect(State(fixture.session)["error"]==expected,
-            "32 files succeed; overflow is explicit unless an earlier file error already exists");
+            "128 files succeed; overflow is explicit unless an earlier file error already exists");
     }
 }
 void ImportClearsError(const fs::path& base) {
