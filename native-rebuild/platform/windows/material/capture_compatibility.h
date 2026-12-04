@@ -17,6 +17,17 @@ inline bool CapturePermissionRequestable(int status, LONG identity) {
     return status == CapturePermissionPromptRequired && identity != APPMODEL_ERROR_NO_PACKAGE;
 }
 
+// An unpackaged process (a portable build, or Lume's own shell) has no app
+// identity to prompt for, so Windows leaves its capability at
+// UserPromptRequired forever. Borderless capture is still allowed there: on
+// 26H2 an unpackaged process reports 3 and does capture without a border.
+// Treating that value as a refusal is what made the material fall back to a
+// transparent surface for every unpackaged build.
+inline bool CapturePermissionSatisfied(int status, LONG identity) {
+    return status == CapturePermissionAllowed ||
+           (status == CapturePermissionPromptRequired && identity == APPMODEL_ERROR_NO_PACKAGE);
+}
+
 template<class Permission, class ErrorCode>
 void RequireCapturePermission(Permission&& permission, ErrorCode&& errorCode) {
     try {
