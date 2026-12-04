@@ -431,8 +431,18 @@ if (-not (Test-Path -LiteralPath $webViewRuntimeInstaller -PathType Leaf)) {
         if (Test-Path -LiteralPath $download -PathType Leaf) { Remove-Item -LiteralPath $download -Force }
     }
 }
-if ((Get-FileHash -LiteralPath $webViewRuntimeInstaller -Algorithm SHA256).Hash -ne $webViewRuntime.sha256) {
-    throw "Unexpected WebView2 runtime hash: $webViewRuntimeInstaller"
+$webViewHash = (Get-FileHash -LiteralPath $webViewRuntimeInstaller -Algorithm SHA256).Hash
+if ($webViewHash -ne $webViewRuntime.sha256) {
+    # The fwlink points at Microsoft's evergreen bootstrapper, which is
+    # re-signed and republished regularly, so the pinned hash goes stale. Accept
+    # a different file only when it still carries a valid Microsoft
+    # Authenticode signature, and record the hash that is actually shipped.
+    $signature = Get-AuthenticodeSignature -FilePath $webViewRuntimeInstaller
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation') {
+        throw "Unexpected WebView2 runtime hash: $webViewRuntimeInstaller"
+    }
+    Write-Warning ("WebView2 bootstrapper differs from the pinned hash; shipping the Microsoft-signed file {0}" -f $webViewHash)
+    $webViewRuntime.sha256 = $webViewHash
 }
 Copy-Item -LiteralPath $webViewRuntimeInstaller -Destination (Join-Path $stage $webViewRuntime.installerFile)
 $runtimeRoot = if ($WallpaperRuntimeRoot) {
