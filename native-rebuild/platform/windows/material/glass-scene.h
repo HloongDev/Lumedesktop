@@ -230,6 +230,23 @@ public:
     } catch (const winrt::hresult_error& error) { LogNative("SceneInit", error.code()); return false; }
   }
 
+  // A committed scene may name a window that has since minimized, been
+  // cloaked, or gone away. Its capture stops delivering frames, so the last
+  // composition would stay on screen: that is what keeps a full screen game
+  // visible in the glass after the game is minimized. Prefer one recompose
+  // with whatever is still there over holding a window that is not.
+  bool CommittedSourceGone() const {
+    for (const auto& source : previousSources) {
+      if (source.desktopHost || !source.window) continue;
+      if (!IsWindow(source.window) || IsIconic(source.window) || !IsWindowVisible(source.window)) return true;
+      DWORD cloaked = 0;
+      if (SUCCEEDED(DwmGetWindowAttribute(source.window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
+        if (cloaked) return true;
+      }
+    }
+    return false;
+  }
+
   template<class BindPipeline>
   bool Render(HWND owner, HWND surface, const RECT& lens, ID3D11Device* device, ID3D11DeviceContext* context,
       std::unique_lock<lume::material::ContextMutex>& contextLock,BindPipeline&& bindPipeline) {
@@ -306,7 +323,13 @@ public:
     // Keep the committed scene intact during that handoff; clearing it or
     // hiding the surface makes the entire material flash at contact. A broken
     // source must not indefinitely freeze otherwise healthy background feeds.
-    if (waitingForFirstFrame) {
+    const bool committedGone = CommittedSourceGone();
+    if (committedGone) {
+      // The old composition names a window that is no longer presenting; a
+      // clear frame is the honest one, and the next capture fills it in.
+      changed = true;
+    }
+    if (waitingForFirstFrame && !committedGone) {
       pendingScene = true;
       ++deferredScenes;
       return false;
