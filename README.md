@@ -4,7 +4,7 @@
 本次导出的版本和源码提交写在 [`SOURCE-REVISION.txt`](SOURCE-REVISION.txt)。
 源码同步与官网安装包发布分别进行；同版本号也可能包含后续修复，请用源码提交号区分快照。
 
-**当前公开版本：1.1.6** · [下载 Windows x64 安装包](https://github.com/HloongDev/Lumedesktop/releases/download/v1.1.6/LumeSetup-1.1.6.exe) · [版本说明](https://github.com/HloongDev/Lumedesktop/releases/tag/v1.1.6) · [构建说明](BUILDING.md)
+**当前公开版本：1.1.7** · [下载 Windows x64 便携包](https://github.com/HloongDev/Lumedesktop/releases/download/v1.1.7/Lume-1.1.7-win-x64.zip) · [版本说明](https://github.com/HloongDev/Lumedesktop/releases/tag/v1.1.7) · [构建说明](BUILDING.md)
 
 ## 功能
 
