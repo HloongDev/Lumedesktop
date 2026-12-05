@@ -127,5 +127,10 @@ int main() {
     Expect(!lume_glass::CapturePermissionRequestable(3,APPMODEL_ERROR_NO_PACKAGE),"an unpackaged process never asks");
     for(const int status:{-1,0,1,2,4})
         Expect(!lume_glass::CapturePermissionRequestable(status,ERROR_INSUFFICIENT_BUFFER),"denied, undeclared and granted states never ask");
+    Expect(lume_glass::CapturePermissionSatisfied(4,APPMODEL_ERROR_NO_PACKAGE),"a granted capability is satisfied for any identity");
+    Expect(lume_glass::CapturePermissionSatisfied(3,APPMODEL_ERROR_NO_PACKAGE),"an unpackaged process captures without a prompt");
+    Expect(!lume_glass::CapturePermissionSatisfied(3,ERROR_INSUFFICIENT_BUFFER),"a packaged process still waits for its prompt");
+    for(const int status:{-1,0,1,2})
+        Expect(!lume_glass::CapturePermissionSatisfied(status,APPMODEL_ERROR_NO_PACKAGE),"denied and undeclared states remain refusals");
     std::cout << "PASS material capture capability, permission and start ordering\n";
 }
