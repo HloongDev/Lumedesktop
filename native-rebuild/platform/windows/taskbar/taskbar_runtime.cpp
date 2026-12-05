@@ -155,7 +155,10 @@ struct TaskbarRuntime::Impl {
             const auto before = controller->Snapshot();
             const bool reloaded = before.error == taskbar::Error::CoreRestartRequired && port->CoreReloadResolved();
             if (reloaded) port->ResetCoreFailure();
-            if (request) { failures = 0; settle = false; }
+            if (request) {
+                failures = 0; settle = false;
+                flapWindowStart = 0; notRunningSince = 0; flapCount = 0;
+            }
             const bool wantsActive = before.active || (request && request->enabled);
             bool watchFailed = false;
             if (!watching && (before.pendingRecovery || wantsActive)) {
@@ -188,6 +191,37 @@ struct TaskbarRuntime::Impl {
             if ((!state.active || watchFailed) && !state.pendingRecovery) {
                 watch.Stop(); CloseEvent(); Publish(true, watchError); return;
             }
+            // 任务栏核心看门狗。LumeTaskbarCore 接管任务栏期间，一旦它在重连窗口里
+            // 半启动，任务栏按钮的点击就送不到目标窗口（只能 Win+Tab 恢复）。
+            // 与其一直重试，不如退回系统原生任务栏：点击立刻恢复，代价只是少一层美化。
+            if (state.preferences.enabled) {
+                const auto nowTick = GetTickCount64();
+                if (lastCoreRunning && !state.running) {
+                    if (!flapWindowStart || nowTick - flapWindowStart > 300000) {
+                        flapWindowStart = nowTick; flapCount = 0;
+                    }
+                    ++flapCount;
+                    diag::Log("taskbar-flap", "count=" + std::to_string(flapCount) +
+                        " error=" + std::to_string(static_cast<int>(state.error)) +
+                        " pending=" + std::to_string(state.pendingRecovery ? 1 : 0));
+                }
+                if (state.running) notRunningSince = 0;
+                else if (!notRunningSince) notRunningSince = nowTick;
+                const bool stuck = notRunningSince && nowTick - notRunningSince > 30000;
+                if (flapCount >= 3 || stuck) {
+                    auto fallback = state.preferences;
+                    fallback.enabled = false;
+                    fallback.transparentTaskbar = false;
+                    fallback.autoHideTaskbar = false;
+                    diag::Log("taskbar-flap", "fallback=native flaps=" + std::to_string(flapCount) +
+                        " stuck=" + std::to_string(stuck ? 1 : 0));
+                    controller->Apply(fallback);
+                    flapWindowStart = 0; notRunningSince = 0; flapCount = 0;
+                }
+            } else {
+                flapWindowStart = 0; notRunningSince = 0; flapCount = 0;
+            }
+            lastCoreRunning = state.running;
             if (taskbar::RequiresExplicitRetry(state.error)) {
                 // A transparency failure must not disable the independent hide
                 // maintenance cadence, nor restart the known-failing core.
@@ -291,6 +325,11 @@ struct TaskbarRuntime::Impl {
     HANDLE requestEvent = nullptr;
     TaskbarRuntimeStatus status;
     bool stopped = false, shutdownOk = true;
+    // 掉线看门狗：任务栏核心反复掉线时，半注入状态会让任务栏点击失效。
+    // 连续 3 次掉线（5 分钟内）或 30 秒起不来，就退回系统原生任务栏并持久化关闭。
+    ULONGLONG flapWindowStart = 0, notRunningSince = 0;
+    unsigned flapCount = 0;
+    bool lastCoreRunning = false;
 };
 TaskbarRuntime::TaskbarRuntime(TaskbarPaths p, Notify n, settings::IFileStore* f, PortFactory factory)
     : impl_(std::make_unique<Impl>(std::move(p), std::move(n), f, std::move(factory))) {}
