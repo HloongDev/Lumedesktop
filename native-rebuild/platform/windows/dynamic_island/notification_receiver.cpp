@@ -2,6 +2,8 @@
 #include "platform/windows/diagnostics/runtime_log.h"
 #include <windows.h>
 #include <appmodel.h>
+#include <shldisp.h>
+#include <wrl/client.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -57,6 +59,58 @@ bool ApplicationWindow(HWND window, std::string_view source) {
     if (source == "wechat") return IsWeChatExecutablePath(path);
     return source == "qq" && IsQQExecutablePath(path);
 }
+struct ShellProperty {
+    VARIANT value{};
+    ~ShellProperty() { VariantClear(&value); }
+    std::wstring Read(FolderItem2& item, const wchar_t* name) {
+        const auto key = SysAllocString(name);
+        if (!key) return {};
+        const auto result = item.ExtendedProperty(key, &value);
+        SysFreeString(key);
+        if (FAILED(result) || value.vt != VT_BSTR || !value.bstrVal) return {};
+        return std::wstring(value.bstrVal, SysStringLen(value.bstrVal));
+    }
+};
+bool OpenInstalledApp(std::string_view source) {
+    using Microsoft::WRL::ComPtr;
+    // Use the same per-user application entries that Windows Start exposes.
+    // Resolve the target locally since the copied notification contains no launch data.
+    const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(initialized)) return false;
+    struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+    CLSID shellClass{};
+    ComPtr<IShellDispatch> shell;
+    if (FAILED(CLSIDFromProgID(L"Shell.Application", &shellClass)) ||
+        FAILED(CoCreateInstance(shellClass, nullptr, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+                                IID_PPV_ARGS(&shell)))) return false;
+    ShellProperty name;
+    name.value.vt = VT_BSTR;
+    name.value.bstrVal = SysAllocString(L"shell:AppsFolder");
+    ComPtr<Folder> directory;
+    ComPtr<FolderItems> items;
+    long count = 0;
+    if (!name.value.bstrVal || FAILED(shell->NameSpace(name.value, &directory)) || !directory ||
+        FAILED(directory->Items(&items)) || !items || FAILED(items->get_Count(&count))) return false;
+    for (long i = 0; i < count && i < 4096; ++i) {
+        VARIANT index{};
+        index.vt = VT_I4;
+        index.lVal = i;
+        ComPtr<FolderItem> item;
+        ComPtr<FolderItem2> properties;
+        if (FAILED(items->Item(index, &item)) || !item || FAILED(item.As(&properties))) continue;
+        const auto identity = ShellProperty{}.Read(*properties.Get(), L"System.AppUserModel.ID");
+        if (identity.empty() || (source == "qq" && !IsQQNotificationSource(identity))) continue;
+        const auto target = ShellProperty{}.Read(*properties.Get(), L"System.Link.TargetParsingPath");
+        if (!MatchesInstalledNotificationApp(source, identity, target)) continue;
+        const auto attributes = GetFileAttributesW(target.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        VARIANT defaultVerb{};
+        defaultVerb.vt = VT_ERROR;
+        defaultVerb.scode = DISP_E_PARAMNOTFOUND;
+        return SUCCEEDED(properties->InvokeVerb(defaultVerb));
+    }
+    return false;
+}
 std::string AccessName(Access access) {
     return access == Access::Allowed ? "connected" : access == Access::Denied ? "denied" : "access-required";
 }
@@ -82,6 +136,17 @@ bool IsWeChatExecutablePath(std::wstring_view path) {
     const auto slash = path.find_last_of(L"\\/");
     const auto name = Lower(path.substr(slash == std::wstring_view::npos ? 0 : slash + 1));
     return name == L"wechat.exe" || name == L"weixin.exe";
+}
+bool MatchesInstalledNotificationApp(std::string_view source, std::wstring_view identity, std::wstring_view target) {
+    // A desktop shortcut has an absolute local executable target. Accept a
+    // DOS path and reject notification URLs, arguments and remote shares.
+    if (target.size() < 4 || target.size() > 32767 || target[1] != L':' || target[2] != L'\\' ||
+        !((target[0] >= L'A' && target[0] <= L'Z') || (target[0] >= L'a' && target[0] <= L'z')) ||
+        target.find_first_of(L":<>|\"*?\r\n", 2) != std::wstring_view::npos ||
+        target.find(L'\0') != std::wstring_view::npos || identity.find(L'\0') != std::wstring_view::npos)
+        return false;
+    if (source == "qq") return IsQQNotificationSource(identity) && IsQQExecutablePath(target);
+    return source == "wechat" && IsWeChatExecutablePath(target) && Lower(identity) == Lower(target);
 }
 QQNotificationChannel SelectQQNotificationChannel(bool enabled, bool /*packaged*/,
                                                   QQNotificationAccess access, bool systemUsable) {
@@ -591,12 +656,13 @@ std::vector<ReceivedIslandNotification> IslandNotificationReceiver::Drain() {
     impl_->wakePosted = false;
     return result;
 }
-bool IslandNotificationReceiver::OpenApp(std::string_view source) {
+bool IslandNotificationReceiver::OpenApp(std::string_view source, NotificationOpenOrigin origin) {
     if (source != "qq" && source != "wechat") return false;
     {
         std::lock_guard lock(impl_->mutex);
-        if (impl_->stopped || !impl_->options.enabled ||
-            (source == "qq" ? !impl_->options.qq : !impl_->options.wechat)) return false;
+        if (impl_->stopped) return false;
+        if (origin == NotificationOpenOrigin::Popup &&
+            (!impl_->options.enabled || (source == "qq" ? !impl_->options.qq : !impl_->options.wechat))) return false;
     }
     struct Search { std::string_view source; HWND window = nullptr; } search{source};
     EnumWindows([](HWND window, LPARAM data) -> BOOL {
@@ -604,7 +670,8 @@ bool IslandNotificationReceiver::OpenApp(std::string_view source) {
         if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER) || !ApplicationWindow(window, context.source)) return TRUE;
         context.window = window; return FALSE;
     }, reinterpret_cast<LPARAM>(&search));
-    if (!search.window || !ApplicationWindow(search.window, source)) return false;
+    if (!search.window || !ApplicationWindow(search.window, source))
+        return origin == NotificationOpenOrigin::History && OpenInstalledApp(source);
     ShowWindowAsync(search.window, SW_RESTORE);
     return SetForegroundWindow(search.window) != FALSE;
 }

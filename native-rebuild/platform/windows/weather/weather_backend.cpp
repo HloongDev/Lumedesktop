@@ -278,8 +278,13 @@ public:
     WeatherFetch Fetch(std::string_view city, const Cancellation& cancel) override {
         if (cancel.Cancelled()) return {{{}, ProviderError::Cancelled, 0}, false};
         const auto position = location_.Resolve(city, cancel);
-        if (!position.location) return {{{}, position.error == ProviderError::Cancelled ?
-            ProviderError::Cancelled : ProviderError::InvalidLocation, 0}, false};
+        if (!position.location) {
+            if (position.error == ProviderError::Cancelled)
+                return {{{}, ProviderError::Cancelled, 0}, false};
+            constexpr Millis AutoLocationRetryDelay = 60 * 1000;
+            const auto retryAt = city == "auto" ? clock_() + AutoLocationRetryDelay : 0;
+            return {{{}, ProviderError::InvalidLocation, retryAt}, false};
+        }
         auto result = provider_.Fetch(city, *position.location, cancel);
         if (cancel.Cancelled()) return {{{}, ProviderError::Cancelled, 0}, false};
         if (result.snapshot) {

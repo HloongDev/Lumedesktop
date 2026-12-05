@@ -208,35 +208,38 @@ void Register(HINSTANCE instance, const wchar_t* name) {
           "register isolated window class");
 }
 
-void CheckLayer(const std::array<HWND, 3>& owners, HWND manager, const char* stage) {
-    const auto managerGlass = Surface(manager);
+void CheckLayer(const std::array<HWND, 3>& owners, HWND manager, const char* stage, bool syntheticManagerGlass) {
+    // Compare all related windows from the same Z-order enumeration. The
+    // material threads can change their order independently of the UI thread.
+    std::vector<HWND> fixedOrder;
+    EnumWindows([](HWND window, LPARAM data) -> BOOL {
+        reinterpret_cast<std::vector<HWND>*>(data)->push_back(window);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&fixedOrder));
+    const auto fixedRank = [&](HWND window) {
+        const auto found = std::find(fixedOrder.begin(), fixedOrder.end(), window);
+        return found == fixedOrder.end() ? -1 : static_cast<int>(found - fixedOrder.begin());
+    };
+    const auto fixedBelow = [&](HWND window, HWND above) {
+        const int lowerRank = fixedRank(window), upperRank = fixedRank(above);
+        return lowerRank >= 0 && upperRank >= 0 && lowerRank > upperRank;
+    };
+    const auto fixedSurface = [&](HWND owner) -> HWND {
+        for (const auto candidate : fixedOrder)
+            if (GetPropW(candidate, L"LumeGlassSurfaceOwner") == owner) return candidate;
+        return nullptr;
+    };
+    const auto managerGlass = syntheticManagerGlass ? fixedSurface(manager) : nullptr;
     const auto ceiling = managerGlass && IsWindowVisible(managerGlass) ? managerGlass : manager;
     for (const auto owner : owners) {
-        const auto glass = Surface(owner);
-        if (!Below(owner, ceiling) || !glass || !Below(glass, ceiling) || !Below(glass, owner)) {
-            // Capture all pairs in the same enumeration for diagnostics.
-            std::vector<HWND> fixedOrder;
-            EnumWindows([](HWND window, LPARAM data) -> BOOL {
-                reinterpret_cast<std::vector<HWND>*>(data)->push_back(window);
-                return TRUE;
-            }, reinterpret_cast<LPARAM>(&fixedOrder));
-            const auto fixedRank = [&](HWND window) {
-                const auto found = std::find(fixedOrder.begin(), fixedOrder.end(), window);
-                return found == fixedOrder.end() ? -1 : static_cast<int>(found - fixedOrder.begin());
-            };
-            const auto fixedBelow = [&](HWND window, HWND above) {
-                const int lowerRank = fixedRank(window), upperRank = fixedRank(above);
-                return lowerRank >= 0 && upperRank >= 0 && lowerRank > upperRank;
-            };
+        const auto glass = fixedSurface(owner);
+        if (!fixedBelow(owner, ceiling) || !fixedBelow(glass, ceiling) || !fixedBelow(glass, owner)) {
             std::cerr << "fixed snapshot: tick=" << GetTickCount64() << " windows=" << fixedOrder.size()
                       << " manager=" << manager << " managerRank=" << fixedRank(manager)
                       << " managerGlass=" << managerGlass << " managerGlassRank=" << fixedRank(managerGlass)
                       << " ceilingRank=" << fixedRank(ceiling) << '\n';
             for (const auto actual : owners) {
-                HWND actualGlass = nullptr;
-                for (const auto candidate : fixedOrder) {
-                    if (GetPropW(candidate, L"LumeGlassSurfaceOwner") == actual) { actualGlass = candidate; break; }
-                }
+                const auto actualGlass = fixedSurface(actual);
                 std::cerr << "fixed pair: owner=" << actual << " ownerRank=" << fixedRank(actual)
                           << " glass=" << actualGlass << " glassRank=" << fixedRank(actualGlass)
                           << " fixedOwnerBelowManager=" << fixedBelow(actual, manager)
@@ -343,19 +346,24 @@ void Run() {
         L"Isolated manager", WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
         100, 100, 900, 560, nullptr, nullptr, instance, nullptr)};
     Check(manager.handle != nullptr, "create isolated manager");
+    // The production manager uses WebView2 and DWM without a separate glass
+    // surface. Preserve the synthetic manager-glass case for diagnostics.
+    const bool syntheticManagerGlass = std::getenv("LUME_WIDGET_LAYER_SYNTHETIC_MANAGER_GLASS") != nullptr;
     WidgetMaterialRuntime managerMaterial;
     LumeMaterialParameters managerParameters{};
-    managerParameters.size = sizeof(managerParameters);
-    managerParameters.owner = manager.handle;
-    managerParameters.frosted = 2;
-    managerParameters.opticalProfile = 2;
-    managerParameters.lightForeground = 1;
-    managerParameters.cornerRadius = 26;
-    Check(managerMaterial.Attach(managerParameters), "attach real manager material worker");
-    Check(WaitFor([&] {
-        return managerMaterial.State() == WidgetMaterialState::Ready &&
-               Surface(manager.handle) && IsWindowVisible(Surface(manager.handle));
-    }, 10000), "real manager glass becomes ready and visible");
+    if (syntheticManagerGlass) {
+        managerParameters.size = sizeof(managerParameters);
+        managerParameters.owner = manager.handle;
+        managerParameters.frosted = 2;
+        managerParameters.opticalProfile = 2;
+        managerParameters.lightForeground = 1;
+        managerParameters.cornerRadius = 26;
+        Check(managerMaterial.Attach(managerParameters), "attach synthetic manager material worker");
+        Check(WaitFor([&] {
+            return managerMaterial.State() == WidgetMaterialState::Ready &&
+                   Surface(manager.handle) && IsWindowVisible(Surface(manager.handle));
+        }, 10000), "synthetic manager glass becomes ready and visible");
+    }
     desktop_level::Watcher watcher;
     Check(watcher.Start(instance), "start real desktop-level watcher");
     Check(WaitFor([&] {
@@ -381,7 +389,7 @@ void Run() {
                 return false;
         return true;
     }, 2000);
-    if (!repaired) CheckLayer(owners, manager.handle, "repair already-displaced real pairs");
+    if (!repaired) CheckLayer(owners, manager.handle, "repair already-displaced real pairs", syntheticManagerGlass);
     Check(repaired, "restack repairs already-displaced real pairs without raising manager again");
     CheckReentrantPlacement(weather.Handle(), performance.Handle(), manager.handle);
 
@@ -468,14 +476,16 @@ void Run() {
         Check(calendar.Configure(calendarPreferences, true, true),
               "reconfigure real calendar while manager owns activation");
         PostMessageW(Surface(calendar.Handle()), WM_APP + 1, 0, 0);
-        managerParameters.contactX = cycle % 2 == 0 ? -.6f : .6f;
-        Check(managerMaterial.Update(managerParameters), "wake real manager glass worker");
-        PostMessageW(Surface(manager.handle), WM_APP + 1, 0, 0);
+        if (syntheticManagerGlass) {
+            managerParameters.contactX = cycle % 2 == 0 ? -.6f : .6f;
+            Check(managerMaterial.Update(managerParameters), "wake synthetic manager glass worker");
+            PostMessageW(Surface(manager.handle), WM_APP + 1, 0, 0);
+        }
 
         const auto deadline = GetTickCount64() + 180;
         do {
             Pump();
-            CheckLayer(owners, manager.handle, "delayed material wake after manager activation");
+            CheckLayer(owners, manager.handle, "delayed material wake after manager activation", syntheticManagerGlass);
             ++samples;
             Sleep(5);
         } while (GetTickCount64() < deadline);
@@ -504,7 +514,7 @@ void Run() {
         Below(Surface(weather.Handle()), manager.handle) && Below(calendar.Handle(), manager.handle); }, 2000),
         "returning to manager restores widget and glass ceiling");
     watcher.Stop();
-    managerMaterial.Detach();
+    if (syntheticManagerGlass) managerMaterial.Detach();
     calendar.Stop();
     weatherTooltip.Stop();
     for (auto* widget : widgets) widget->Stop();

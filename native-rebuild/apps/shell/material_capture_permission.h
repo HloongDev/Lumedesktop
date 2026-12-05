@@ -29,7 +29,11 @@ inline bool IsGlassMaterialSelection(ui::PageCommand command) noexcept {
 inline bool IsMaterialSelection(ui::PageCommand command) noexcept {
     using C = ui::PageCommand;
     return IsGlassMaterialSelection(command) || command == C::CalendarSolid ||
-        command == C::TodayTodoSolid || command == C::DockNoMaterial || command == C::IslandMaterialNone;
+        command == C::TodayTodoSolid || command == C::DockNoMaterial || command == C::IslandMaterialNone ||
+        command == C::CalendarMaterialNone || command == C::PerformanceMaterialNone || command == C::AlmanacMaterialNone ||
+        command == C::WeatherMaterialNone || command == C::OrganizerMaterialNone || command == C::RadialMaterialNone ||
+        command == C::TodayTodoMaterialNone || command == C::PomodoroMaterialNone || command == C::CountdownMaterialNone ||
+        command == C::MomentsMaterialNone;
 }
 inline bool ShouldRequestMaterialCaptureAccess(ui::PageCommand command, bool verification, int access) noexcept {
     return !verification && IsGlassMaterialSelection(command) && access == MaterialCaptureAccessPromptRequired;

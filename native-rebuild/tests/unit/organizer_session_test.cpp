@@ -18,6 +18,8 @@
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <wrl/client.h>
+#include <cmath>
 namespace {
 using namespace lume;
 void Expect(bool ok,const char* why){if(std::getenv("LUME_ORGANIZER_TRACE"))std::cout<<why<<std::endl;if(!ok){std::cerr<<why<<'\n';std::exit(1);}}
@@ -121,6 +123,59 @@ int MaterialUnavailable(){
     Expect(OrganizerIconCache::ActiveWorkers()==0,"unavailable-material session releases workers");
     std::cout<<"PASS organizer missing material DLL feedback\n";return 0;
 }
+int InstanceSelection(){
+    using namespace platform::windows;
+    auto seed=organizer::DesktopDefaults();
+    Expect(seed.collections.size()==2&&seed.collections[1].parent==organizer::DefaultCollectionId,
+        "instance-selection fixture begins with the default desktop and files tabs");
+    const auto secondId=seed.collections[1].id;
+    seed.collections[1].items.push_back({"12345678-1234-1234-1234-1234567890ab",R"(C:\Lume-fixture\report.txt)","report.txt"});
+    const auto checkSelection=[](const std::wstring& snapshot,int instance,int total,const std::string& id,const char* title,int count,int scale){
+        const auto state=nlohmann::json::parse(OrganizerUtf8(snapshot));
+        Expect(state.at("instance")==instance&&state.at("instances")==total&&state.at("selectedCollectionId")==id&&
+            state.at("title")==title&&state.at("count")==count&&state.at("iconScale")==scale,
+            "the reply exposes the selected collection's identity, content and host settings");
+        const auto& primary=state.at("collections").at(0);
+        Expect(primary.at("id")==organizer::DefaultCollectionId&&primary.at("title")==u8"桌面"&&primary.at("count")==0,
+            "the first collection always keeps its own title and count");
+    };
+    for(const bool split:{false,true}){
+        if(split){
+            Expect(organizer::DetachTab(seed,secondId,{460,32,260,680})==organizer::Change::Changed,"detach the default Files tab");
+            organizer::Find(seed,secondId)->iconScale=105;
+        }
+        Files files;std::wstring notification;bool attention=false;
+        Expect(organizer::Encode(seed,files.data["instance-selection.json"]),"encode organizer instance-selection fixture");
+        shell::OrganizerSession session(GetModuleHandleW(nullptr),"instance-selection.json",
+            [&](const auto& snapshot,bool failed){notification=snapshot;attention|=failed;},[]{},&files);
+        Expect(session.Restore()&&session.Handle()&&static_cast<bool>(session.Handle(secondId))==split,
+            "restore the default collections with their expected window arrangement");
+        const auto command=[&](const wchar_t* message){
+            const auto reply=session.HandlePage(ui::ParsePageCommand(message));
+            Expect(reply.has_value(),"the organizer command replies with current settings");return *reply;
+        };
+        checkSelection(session.State(),1,2,organizer::DefaultCollectionId,u8"桌面",0,70);
+        checkSelection(command(L"v1|organizer|instance|2"),2,2,secondId,u8"文件",1,split?105:70);
+        Expect(organizer::ActiveTab(session.Snapshot(),organizer::DefaultCollectionId)->id==
+            (split?organizer::DefaultCollectionId:secondId),"a grouped selection changes the visible tab of the shared window");
+        if(split){
+            checkSelection(command(L"v1|organizer|iconScale|90"),2,2,secondId,u8"文件",1,90);
+            Expect(organizer::Find(session.Snapshot(),secondId)->iconScale==90&&
+                organizer::Find(session.Snapshot(),organizer::DefaultCollectionId)->iconScale==70,
+                "editing settings after a split changes only the selected window");
+        }
+        checkSelection(command(L"v1|organizer|instance|1"),1,2,organizer::DefaultCollectionId,u8"桌面",0,70);
+        notification.clear();SendMessageW(session.Handle(),WM_COMMAND,3,0);Pump();
+        Expect(!notification.empty()&&!attention&&session.Snapshot().collections.size()==3,"the desktop new collection command publishes the third component");
+        checkSelection(notification,1,3,organizer::DefaultCollectionId,u8"桌面",0,70);
+        const auto thirdId=session.Snapshot().collections.back().id;
+        Expect(session.Handle(thirdId)!=nullptr,"the new third collection has a desktop window");
+        checkSelection(command(L"v1|organizer|instance|3"),3,3,thirdId,u8"新建收纳",0,70);
+        session.Shutdown();Pump();
+        Expect(OrganizerIconCache::ActiveWorkers()==0,"instance-selection fixture releases icon workers");
+    }
+    std::cout<<"PASS organizer settings select grouped and split defaults and list a newly created collection\n";return 0;
+}
 int MaterialFeedback(){
     using ui::PageCommand;using namespace platform::windows;
     const auto module=LoadLibraryW(L"LumeGlass.dll");Expect(module!=nullptr,"isolated material fixture loads");
@@ -183,6 +238,13 @@ int MaterialFeedback(){
         transition(second,true,false,false,"transparent-fallback","initialized material without frames is transparent fallback");
         transition(second,false,false,false,"native-starting","extra collection retry reports starting");
         transition(second,true,true,false,"native-ready","extra collection recovery restores ready summary");
+        SendMessageW(second,WM_COMMAND,6,0);
+        SendMessageW(second,WM_COMMAND,LumeWidgetMenu::OrganizerMaterialNone,0);
+        const auto* bare=organizer::Find(session.Snapshot(),secondId);
+        Expect(bare&&bare->transparent&&bare->layout==organizer::Layout::List&&
+            !organizer::Find(session.Snapshot(),"default")->transparent&&users()==1&&
+            nlohmann::json::parse(OrganizerUtf8(session.State())).at("material")=="none",
+            "removing the second window's material preserves its layout and the first window's glass");
         SendMessageW(second,WM_CLOSE,0,0);Pump();
         Expect(session.Running()&&session.Handle()==root&&!session.Handle(secondId)&&users()==1,
             "closing extra collection preserves default collection and releases only its material");
@@ -409,9 +471,9 @@ void LargeIconRequests(organizer::Collection collection){
     collection.mode=organizer::Mode::Expanded;
     const auto pixel=std::make_shared<const WidgetBitmap>(WidgetBitmap{1,1,{0xff40a0ffu}});
     std::atomic_uint loads{0};
-    OrganizerIconCache cache([&](const auto&,const auto&,unsigned){++loads;return pixel;},true);
+    OrganizerIconCache cache([&](const auto&,const auto&,unsigned){++loads;return pixel;},true,MaxOrganizerViewportIconPaths);
     const auto verifyVisible=[&](const OrganizerLayout& layout,const std::vector<std::wstring>& paths){
-        Expect(paths.size()<=MaxIconPaths,"large organizer requests stay within the unchanged 256-icon budget");
+        Expect(paths.size()<=MaxOrganizerViewportIconPaths,"large organizer requests stay within the bounded viewport budget");
         std::size_t visible=0;
         for(const auto& cell:layout.cells){
             if(cell.bounds.y+cell.bounds.height<=layout.viewport.y||
@@ -420,7 +482,9 @@ void LargeIconRequests(organizer::Collection collection){
             const auto path=OrganizerWide(collection.items[cell.index].path);
             Expect(std::find(paths.begin(),paths.end(),path)!=paths.end(),"every intersecting visible item is requested");
         }
-        Expect(visible>0&&visible<=MaxIconPaths,"supported organizer viewport fits its icon working set");
+        Expect(visible>0&&visible<=paths.size(),
+            "supported organizer viewport fits its icon working set");
+        if(visible>MaxIconPaths)Expect(paths.size()==visible,"dense organizer requests visible icons without prefetch");
     };
     auto layout=LayoutOrganizer(420,392,collection);
     auto paths=shell::detail::OrganizerIconPathsForViewport(collection,layout);
@@ -453,7 +517,25 @@ void LargeIconRequests(organizer::Collection collection){
     paths=shell::detail::OrganizerIconPathsForViewport(collection,layout);
     verifyVisible(layout,paths);
     Expect(cache.SetPaths(paths,{}),"largest window and smallest icons keep a valid bounded working set");WaitForIconBatch();
-    Expect(cache.CachedPaths()<=MaxIconPaths&&loads>0,"large-window scrolling preserves the cache ceiling");
+    Expect(cache.CachedPaths()==paths.size()&&loads>0,"large-window scrolling retains the full dense working set");
+    collection.showNames=false;
+    collection.iconSpacing=0;
+    while(collection.items.size()<1900){
+        const auto index=collection.items.size();
+        auto item=collection.items.front();
+        item.path+=".dense-"+std::to_string(index);
+        collection.items.push_back(std::move(item));
+    }
+    middle.scroll=117;
+    layout=LayoutOrganizer(1200,720,collection,middle);
+    paths=shell::detail::OrganizerIconPathsForViewport(collection,layout);
+    verifyVisible(layout,paths);
+    Expect(paths.size()==1560&&cache.SetPaths(paths,{}),"densest supported grid admits all 52 columns and 30 visible rows");
+    WaitForIconBatch();
+    Expect(cache.Find(paths.back())==pixel&&cache.CachedPaths()==paths.size(),"last dense icon loads and stays cached");
+    Expect(cache.SetPaths({paths.back()},{}),"shrink to a single wanted icon");
+    Expect(cache.Find(paths.back())==pixel&&cache.CachedPaths()==MaxIconPaths,
+        "shrinking the viewport releases the excess bitmaps without evicting the active icon");
     cache.Stop();
     Expect(OrganizerIconCache::ActiveWorkers()==0,"fake-loader viewport test releases its finite worker");
 }
@@ -631,7 +713,8 @@ int DeleteConfirmation(){
     const auto first=directory/L"first.txt",second=directory/L"second.txt";
     std::ofstream(first)<<"first";std::ofstream(second)<<"second";
     Files files;
-    shell::OrganizerSession session(GetModuleHandleW(nullptr),"delete.json",{},[]{},&files,
+    unsigned settingsOpens=0;
+    shell::OrganizerSession session(GetModuleHandleW(nullptr),"delete.json",{},[&]{++settingsOpens;},&files,
         [](HWND,const std::wstring&){return true;},{},false,{directory.wstring()});
     session.HandlePage(ui::PageCommand::OrganizerEnable);
     Expect(session.AddPaths({first.u8string(),second.u8string()}),"collect isolated deletion fixtures");
@@ -642,7 +725,8 @@ int DeleteConfirmation(){
             const auto deadline=GetTickCount64()+5000;
             while(GetTickCount64()<deadline){
                 const HWND dialog=GetLastActivePopup(hwnd);
-                if(GetWindow(dialog,GW_OWNER)==hwnd && FindWindowExW(dialog,nullptr,L"Static",prompt)){
+                if(GetWindow(dialog,GW_OWNER)==hwnd &&
+                   FindWindowExW(dialog,nullptr,L"Static",(std::wstring(prompt)+L"\n\n移入回收站后，可以从回收站恢复。").c_str())){
                     const auto defaultId=SendMessageW(dialog,DM_GETDEFID,0,0);
                     Expect(HIWORD(defaultId)==DC_HASDEFID && LOWORD(defaultId)==IDCANCEL,"cancel is the default choice");
                     Expect(std::filesystem::exists(first)&&std::filesystem::exists(second),"files remain until confirmation");
@@ -658,6 +742,51 @@ int DeleteConfirmation(){
     };
     Click(hwnd,layout.cells.at(0).bounds);
     const auto writes=files.writes;
+    const auto screenPoint=[&](int x,int y){
+        const auto dpi=static_cast<int>(GetDpiForWindow(hwnd));
+        POINT point{MulDiv(x,dpi,96),MulDiv(y,dpi,96)};
+        ClientToScreen(hwnd,&point);
+        return MAKELPARAM(point.x,point.y);
+    };
+    const auto waitForMenu=[](HWND owner){
+        const auto deadline=GetTickCount64()+2500;
+        while(GetTickCount64()<deadline){
+            HWND popup=nullptr;
+            while((popup=FindWindowExW(nullptr,popup,L"LumeWidgetMenuWindow",nullptr))!=nullptr){
+                if(GetWindow(popup,GW_OWNER)==owner)return popup;
+            }
+            Sleep(5);
+        }
+        return static_cast<HWND>(nullptr);
+    };
+    std::thread blankMenu([&]{
+        const HWND popup=waitForMenu(hwnd);
+        Expect(popup!=nullptr,"expected the organizer menu from the real background context");
+        PostMessageW(popup,WM_KEYDOWN,VK_HOME,1);
+        for(int row=0;row<3;++row)PostMessageW(popup,WM_KEYDOWN,VK_DOWN,1);
+        PostMessageW(popup,WM_KEYDOWN,VK_RIGHT,1);
+        const HWND deletion=waitForMenu(popup);
+        Expect(deletion!=nullptr,"background still opens the deletion submenu after selecting an icon");
+        // Home skips disabled rows. Enter would trigger an action if either row were enabled.
+        PostMessageW(deletion,WM_KEYDOWN,VK_HOME,1);
+        PostMessageW(deletion,WM_KEYDOWN,VK_RETURN,1);
+        PostMessageW(deletion,WM_KEYDOWN,VK_ESCAPE,1);
+        const auto closeBy=GetTickCount64()+400;
+        while(IsWindow(deletion)&&GetTickCount64()<closeBy)Sleep(5);
+        Expect(!IsWindow(deletion)&&IsWindow(popup),"disabled background actions leave the root menu open");
+        PostMessageW(popup,WM_KEYDOWN,VK_HOME,1);
+        for(int row=0;row<4;++row)PostMessageW(popup,WM_KEYDOWN,VK_DOWN,1);
+        PostMessageW(popup,WM_KEYDOWN,VK_RETURN,1);
+        const auto settingsBy=GetTickCount64()+400;
+        while(IsWindow(popup)&&GetTickCount64()<settingsBy)Sleep(5);
+        if(IsWindow(popup))PostMessageW(popup,WM_CANCELMODE,0,0);
+    });
+    SendMessageW(hwnd,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(hwnd),screenPoint(100,320));
+    blankMenu.join();
+    Expect(settingsOpens==1&&files.writes==writes&&session.Snapshot().collections.front().items.size()==2&&
+        std::filesystem::exists(first)&&std::filesystem::exists(second),
+        "the background menu opens settings and preserves files and references even after selection");
+    Click(hwnd,layout.cells.at(0).bounds);
     respond(L"要将桌面上的“first.txt”移入回收站吗？",IDCANCEL);
     Expect(files.writes==writes && session.Snapshot().collections.front().items.size()==2 &&
         std::filesystem::exists(first),"cancel preserves the desktop file and reference");
@@ -705,8 +834,178 @@ int DisplayPreferencesRegression(){
     }
     Pump();std::cout<<"PASS organizer preferred placement persists through fallback, material changes, disable/enable and user moves\n";return 0;
 }
+int CrossOrganizerDrop(){
+    using ui::PageCommand;using namespace platform::windows;
+    const auto directory=UniqueTestDirectory(std::filesystem::temp_directory_path(),"lume-organizer-cross-drop-");
+    struct Cleanup{std::filesystem::path directory;~Cleanup(){std::error_code error;std::filesystem::remove_all(directory,error);}}cleanup{directory};
+    const auto acceptedPath=directory/"accepted.txt",rejectedPath=directory/"rejected.txt";
+    std::ofstream(acceptedPath)<<"accepted";std::ofstream(rejectedPath)<<"rejected";
+    Files files;bool targetAccepts=true;std::string targetCollection;shell::OrganizerSession* dragSession=nullptr;
+    shell::OrganizerSession session(GetModuleHandleW(nullptr),"cross-drop.json",{},[]{},&files,{},
+        [&](HWND,const auto& paths){
+            if(!targetAccepts||paths.empty())return false;
+            return dragSession&&dragSession->AddPaths(targetCollection,{OrganizerUtf8(paths.front())});
+        });
+    dragSession=&session;
+    Expect(session.HandlePage(PageCommand::OrganizerEnable).has_value(),"cross-drop source organizer starts");
+    Expect(session.AddPaths({acceptedPath.u8string(),rejectedPath.u8string()}),"cross-drop source fixtures added");
+    SendMessageW(session.Handle(),WM_COMMAND,3,0);Pump();
+    targetCollection=session.Snapshot().collections.back().id;
+    const auto hwnd=session.Handle();
+    const auto dragFirst=[&]{
+        const auto layout=LayoutOrganizer(420,392,session.Snapshot().collections.front());
+        SendMessageW(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,Point(hwnd,layout.cells.front().bounds));
+        SendMessageW(hwnd,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(-30,-30));Pump();
+    };
+    const auto acceptedId=session.Snapshot().collections.front().items.front().id;
+    dragFirst();
+    const auto acceptedSource=organizer::Find(session.Snapshot(),"default");
+    const auto acceptedTarget=organizer::Find(session.Snapshot(),targetCollection);
+    Expect(acceptedSource&&acceptedSource->items.size()==1&&acceptedSource->items.front().path==rejectedPath.u8string()&&
+        std::none_of(acceptedSource->items.begin(),acceptedSource->items.end(),[&](const auto& item){return item.id==acceptedId;})&&
+        acceptedTarget&&acceptedTarget->items.size()==1&&acceptedTarget->items.front().path==acceptedPath.u8string(),
+        "an accepted cross-organizer drop removes the item reference from its source");
+    Expect(std::filesystem::exists(acceptedPath),"moving an organizer reference never deletes its file");
+    targetAccepts=false;
+    const auto rejectedId=session.Snapshot().collections.front().items.front().id;
+    dragFirst();
+    const auto rejectedSource=organizer::Find(session.Snapshot(),"default");
+    const auto rejectedTarget=organizer::Find(session.Snapshot(),targetCollection);
+    Expect(rejectedSource&&rejectedSource->items.size()==1&&rejectedSource->items.front().id==rejectedId&&
+        rejectedTarget&&rejectedTarget->items.size()==1,
+        "a rejected cross-organizer drop keeps the item reference in its source");
+    Expect(std::filesystem::exists(rejectedPath),"a rejected drop leaves its file untouched");
+    session.Shutdown();
+    std::cout<<"PASS organizer cross-collection accepted/rejected drops preserve source and file semantics\n";
+    return 0;
+}
+int ReturnOrganizerDrop(){
+    using namespace platform::windows;using Microsoft::WRL::ComPtr;
+    const auto directory=UniqueTestDirectory(std::filesystem::temp_directory_path(),"lume-return-drop-");
+    struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code error;std::filesystem::remove_all(path,error);}}cleanup{directory};
+    const auto first=directory/"first.txt",second=directory/"second.txt";
+    std::ofstream(first)<<"first";std::ofstream(second)<<"second";
+    Files files;auto initial=organizer::Defaults();initial.collections.front().title="Source";
+    Expect(organizer::CreateCollection(initial,"11111111-1111-1111-1111-111111111111")==organizer::Change::Changed&&
+        organizer::CreateCollection(initial,"22222222-2222-2222-2222-222222222222","Target")==organizer::Change::Changed&&
+        organizer::MergeGroup(initial,"22222222-2222-2222-2222-222222222222","default")==organizer::Change::Changed&&
+        organizer::ActivateTab(initial,"default","default")==organizer::Change::Changed,"prepare source group and separate target");
+    organizer::Store store(files,OrganizerPathKey);Expect(store.Save("return-drop.json",initial),"persist isolated return-drop fixture");
+    enum class Route{Self,Cross,Rejected,Tab};Route route=Route::Self;
+    shell::OrganizerSession* active=nullptr;unsigned callbacks=0;
+    shell::OrganizerSession session(GetModuleHandleW(nullptr),"return-drop.json",{},[]{},&files,{},
+        [&](HWND source,const std::vector<std::wstring>& paths){
+            ++callbacks;Expect(paths.size()==1,"export one original path");
+            HWND destination=route==Route::Cross||route==Route::Rejected?active->Handle("11111111-1111-1111-1111-111111111111"):source;
+            if(route==Route::Tab){
+                OrganizerViewState view;view.tabs={L"Source",L"Target"};view.activeTab=0;
+                const auto layout=LayoutOrganizer(420,392,*organizer::Find(active->Snapshot(),"default"),view);
+                Expect(layout.tabs.size()==2,"source window exposes grouped tabs");Click(source,layout.tabs[1]);
+                Expect(organizer::ActiveTab(active->Snapshot(),"default")->id=="22222222-2222-2222-2222-222222222222","drop hover switches the same window to its other collection");
+            }
+            ComPtr<IDropTarget> target(reinterpret_cast<IDropTarget*>(GetPropW(destination,L"OleDropTargetInterface")));
+            Expect(target!=nullptr,"use actual organizer OLE receiver");
+            PIDLIST_ABSOLUTE pidl=nullptr;ComPtr<IShellItemArray> array;ComPtr<IDataObject> data;
+            Expect(SUCCEEDED(SHParseDisplayName(paths.front().c_str(),nullptr,&pidl,0,nullptr))&&pidl,"parse original exported file");
+            const auto created=SHCreateShellItemArrayFromIDLists(1,const_cast<PCIDLIST_ABSOLUTE_ARRAY>(&pidl),&array);CoTaskMemFree(pidl);
+            Expect(SUCCEEDED(created)&&SUCCEEDED(array->BindToHandler(nullptr,BHID_DataObject,IID_PPV_ARGS(&data))),"construct real shell drop payload");
+            POINT point{30,150};Expect(ClientToScreen(destination,&point)!=FALSE,"resolve drop body coordinates");
+            DWORD effect=DROPEFFECT_LINK;files.fail=route==Route::Rejected;
+            Expect(SUCCEEDED(target->Drop(data.Get(),0,{point.x,point.y},&effect)),"actual organizer drop returns");files.fail=false;
+            Expect((effect!=DROPEFFECT_NONE)==(route!=Route::Rejected),"drop reports acceptance or save rejection");
+            return effect!=DROPEFFECT_NONE;
+        });
+    active=&session;session.SetDesktopProbeForTest([](POINT){return false;});
+    Expect(session.Restore()&&session.Running()&&session.AddPaths({first.u8string(),second.u8string()}),"return-drop source starts");
+    const auto window=session.Handle();const auto firstId=organizer::Find(session.Snapshot(),"default")->items.front().id;
+    const auto gesture=[&]{
+        const auto layout=LayoutOrganizer(420,392,*organizer::ActiveTab(session.Snapshot(),"default"),[]{OrganizerViewState v;v.tabs={L"Source",L"Target"};return v;}());
+        SendMessageW(window,WM_LBUTTONDOWN,MK_LBUTTON,Point(window,layout.cells.front().bounds));
+        SendMessageW(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(-30,-30));Pump();
+    };
+    gesture();
+    Expect(organizer::Find(session.Snapshot(),"default")->items.size()==2&&
+        organizer::Find(session.Snapshot(),"default")->items.front().id==firstId,"return to original collection keeps its icon and identity");
+    route=Route::Cross;gesture();
+    Expect(organizer::Find(session.Snapshot(),"default")->items.size()==1&&organizer::Find(session.Snapshot(),"11111111-1111-1111-1111-111111111111")->items.size()==1,
+        "accepted cross-window drop transfers only the source reference");
+    route=Route::Rejected;gesture();
+    Expect(organizer::Find(session.Snapshot(),"default")->items.size()==1&&organizer::Find(session.Snapshot(),"11111111-1111-1111-1111-111111111111")->items.size()==1,
+        "rejected target preserves source reference");
+    route=Route::Tab;gesture();
+    Expect(organizer::Find(session.Snapshot(),"default")->items.empty()&&organizer::Find(session.Snapshot(),"22222222-2222-2222-2222-222222222222")->items.size()==1&&
+        organizer::Find(session.Snapshot(),"22222222-2222-2222-2222-222222222222")->items.front().path==second.u8string(),"same-window tab transfer removes from captured source collection");
+    Expect(callbacks==4&&std::filesystem::exists(first)&&std::filesystem::exists(second),"return and transfer preserve original files");
+    session.Shutdown();Pump();std::cout<<"PASS organizer return-to-source, cross-window, rejected and grouped-tab OLE drops\n";return 0;
+}
+int ExportDragImage(){
+    using namespace platform::windows;using Microsoft::WRL::ComPtr;
+    const auto directory=UniqueTestDirectory(std::filesystem::temp_directory_path(),"lume-export-image-");
+    struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code error;std::filesystem::remove_all(path,error);}}cleanup{directory};
+    wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);
+    const auto shortcut=directory/L"real-icon.lnk";WriteShortcut(shortcut,executable);
+    unsigned callbacks=0;Files files;
+    shell::OrganizerSession session(GetModuleHandleW(nullptr),"export-image.json",{},[]{},&files,{},
+        [&](HWND source,const std::vector<std::wstring>& paths){
+            ++callbacks;Expect(paths==std::vector<std::wstring>{shortcut.wstring()},"export preserves original shell payload");
+            SHDRAGIMAGE image{};
+            Expect(SendMessageW(source,RegisterWindowMessageW(L"ShellGetDragImage"),0,reinterpret_cast<LPARAM>(&image))&&image.hbmpDragImage,
+                "real export callback supplies prepared Shell image");
+            DIBSECTION dib{};Expect(GetObjectW(image.hbmpDragImage,sizeof(dib),&dib)==sizeof(dib)&&dib.dsBm.bmBits,"drag image owns readable DIB");
+            const auto width=image.sizeDragImage.cx,height=image.sizeDragImage.cy;
+            const int expected=static_cast<int>(std::ceil((52.f*1.12f+12.f)*GetDpiForWindow(source)/96.f));
+            Expect(std::abs(width-expected)<=1&&height==width&&image.ptOffset.x==width/2&&image.ptOffset.y==height/2,
+                "export image matches launchpad size and centered pointer");
+            const auto pixels=static_cast<const std::uint32_t*>(dib.dsBm.bmBits);const auto count=static_cast<std::size_t>(width)*height;
+            const auto transparent=static_cast<std::size_t>(std::count_if(pixels,pixels+count,[](auto p){return (p>>24)==0;}));
+            const auto colored=static_cast<std::size_t>(std::count_if(pixels,pixels+count,[](auto p){return (p>>24)>0&&(p&0xffffff)!=0xffffff;}));
+            Expect(transparent>count/10&&colored>count/10&&(pixels[0]>>24)==0&&image.crColorKey==CLR_NONE,"cached icon keeps alpha without white thumbnail backing");
+            DeleteObject(image.hbmpDragImage);
+            PIDLIST_ABSOLUTE pidl=nullptr;ComPtr<IShellItemArray> array;ComPtr<IDataObject> data;ComPtr<IDragSourceHelper> helper;
+            Expect(SUCCEEDED(SHParseDisplayName(shortcut.c_str(),nullptr,&pidl,0,nullptr))&&pidl,"parse export shortcut");
+            const auto created=SHCreateShellItemArrayFromIDLists(1,const_cast<PCIDLIST_ABSOLUTE_ARRAY>(&pidl),&array);CoTaskMemFree(pidl);
+            Expect(SUCCEEDED(created)&&SUCCEEDED(array->BindToHandler(nullptr,BHID_DataObject,IID_PPV_ARGS(&data)))&&
+                SUCCEEDED(CoCreateInstance(CLSID_DragDropHelper,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&helper)))&&
+                SUCCEEDED(helper->InitializeFromWindow(source,nullptr,data.Get())),"Shell helper accepts product image with real data object");
+            return false;
+        });
+    session.SetDesktopProbeForTest([](POINT){return false;});
+    Expect(session.HandlePage(ui::PageCommand::OrganizerEnable).has_value()&&session.AddPaths({shortcut.u8string()}),"export fixture starts");WaitForIconBatch();
+    const auto window=session.Handle();const auto original=session.Snapshot().collections.front().items.front();
+    const auto gesture=[&]{
+        RECT client{};GetClientRect(window,&client);const float dpi=GetDpiForWindow(window)/96.f;
+        const auto layout=LayoutOrganizer(client.right/dpi,client.bottom/dpi,session.Snapshot().collections.front());
+        SendMessageW(window,WM_LBUTTONDOWN,MK_LBUTTON,Point(window,layout.cells.front().bounds));
+        SendMessageW(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(-30,-30));Pump();
+        SHDRAGIMAGE stale{};Expect(!SendMessageW(window,RegisterWindowMessageW(L"ShellGetDragImage"),0,reinterpret_cast<LPARAM>(&stale)),"export completion clears image");
+        Expect(session.Snapshot().collections.front().items.size()==1&&session.Snapshot().collections.front().items.front().id==original.id&&
+            std::filesystem::exists(shortcut),"cancelled export preserves source reference and file");
+    };
+    // Shell image-manager caches initialize lazily during the first handoffs.
+    for(unsigned i=0;i<5;++i)gesture();const auto baseline=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+    for(unsigned i=0;i<12;++i)gesture();
+    Expect(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=baseline+1,"repeated handoffs return owned GDI drag bitmaps");
+    session.Shutdown();Pump();Expect(callbacks==17,"each export gesture reached checked callback");
+    std::cout<<"PASS organizer export alpha/size, Shell helper, cancellation, source preservation and GDI ownership\n";return 0;
+}
 int main(int argc,char** argv){
     using ui::PageCommand;using namespace platform::windows;
+    if(argc==2&&std::string(argv[1])=="--return-organizer-drop"){
+        const auto name=L"LumeOrganizerReturnDrop-"+std::to_wstring(GetCurrentProcessId());
+        const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);Expect(desktop!=nullptr,"create isolated return-drop desktop");
+        int result=1;std::thread run([&]{Expect(SetThreadDesktop(desktop)!=FALSE,"bind isolated return-drop desktop");
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            Expect(SUCCEEDED(OleInitialize(nullptr)),"isolated return-drop OLE");result=ReturnOrganizerDrop();OleUninitialize();});
+        run.join();CloseDesktop(desktop);return result;
+    }
+    if(argc==2&&std::string(argv[1])=="--export-drag-image"){
+        const auto name=L"LumeOrganizerExportImage-"+std::to_wstring(GetCurrentProcessId());
+        const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);Expect(desktop!=nullptr,"create isolated export-image desktop");
+        int result=1;std::thread run([&]{Expect(SetThreadDesktop(desktop)!=FALSE,"bind isolated export-image desktop");
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            Expect(SUCCEEDED(OleInitialize(nullptr)),"isolated export-image OLE");result=ExportDragImage();OleUninitialize();});
+        run.join();CloseDesktop(desktop);return result;
+    }
     if(argc==2&&std::string(argv[1])=="--display-restore"){
         const auto name=L"LumeOrganizerDisplayRestore-"+std::to_wstring(GetCurrentProcessId());
         const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);Expect(desktop!=nullptr,"create isolated organizer desktop");
@@ -714,10 +1013,14 @@ int main(int argc,char** argv){
         run.join();CloseDesktop(desktop);return result;
     }
     Expect(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM");
+    if(argc==2&&std::string(argv[1])=="--cross-organizer-drop"){const auto result=CrossOrganizerDrop();CoUninitialize();return result;}
     if(argc==2&&std::string(argv[1])=="--selection-dismiss"){const auto result=SelectionDismiss();CoUninitialize();return result;}
     if(argc==2&&std::string(argv[1])=="--delete-confirmation"){const auto result=DeleteConfirmation();CoUninitialize();return result;}
     if(argc==2&&std::string(argv[1])=="--material-unavailable"){
         const auto result=MaterialUnavailable();CoUninitialize();return result;
+    }
+    if(argc==2&&std::string(argv[1])=="--instance-selection"){
+        const auto result=InstanceSelection();CoUninitialize();return result;
     }
     if(argc==2&&std::string(argv[1])=="--material-feedback"){
         const auto result=MaterialFeedback();CoUninitialize();return result;
@@ -728,7 +1031,7 @@ int main(int argc,char** argv){
     if(argc==2&&std::string(argv[1])=="--grouped-close"){const auto result=GroupedClose();CoUninitialize();return result;}
     if(argc==2&&std::string(argv[1])=="--batch-drop"){const auto result=BatchDrop();CoUninitialize();return result;}
     if(argc==2&&std::string(argv[1])=="--large-collection"){const auto result=LargeCollection();CoUninitialize();return result;}
-    Expect(argc==1,"Usage: lume-organizer-session-test [--material-unavailable|--material-feedback|--editor-material|--grouped-close|--batch-drop|--large-collection|--selection-dismiss|--delete-confirmation]");
+    Expect(argc==1,"Usage: lume-organizer-session-test [--cross-organizer-drop|--material-unavailable|--material-feedback|--editor-material|--grouped-close|--batch-drop|--large-collection|--selection-dismiss|--delete-confirmation]");
     Expect(OrganizerPathKey(u8"C:\\ÉCOLE.TXT")==OrganizerPathKey(u8"c:\\école.txt"),"Unicode path identity");
     Expect(OrganizerSearchKey(u8"ＡＢＣ　报告")=="abc "+std::string(u8"报告"),"NFKC search matching");
     {
@@ -925,9 +1228,17 @@ int main(int argc,char** argv){
     }
     {
         Files dragFiles;
-        std::vector<std::wstring> exported;bool releasedOnDesktop=false;
+        std::vector<std::wstring> exported;bool releasedOnDesktop=false,dropIntoOrganizer=false,targetAccepts=true;
+        shell::OrganizerSession* dragSession=nullptr;std::string targetCollection;
         shell::OrganizerSession session(GetModuleHandleW(nullptr),"drag.json",{},[]{},&dragFiles,{},
-            [&](HWND,const auto& paths){exported=paths;return releasedOnDesktop;});
+            [&](HWND,const auto& paths){
+                exported=paths;
+                if(dropIntoOrganizer&&!targetAccepts)return false;
+                if(dropIntoOrganizer&&!paths.empty())
+                    return dragSession&&dragSession->AddPaths(targetCollection,{OrganizerUtf8(paths.front())});
+                return releasedOnDesktop;
+            });
+        dragSession=&session;
         bool overDesktop=false;session.SetDesktopProbeForTest([&](POINT){return overDesktop;});
         session.HandlePage(PageCommand::OrganizerEnable);
         std::vector<std::string> paths;
@@ -974,6 +1285,27 @@ int main(int argc,char** argv){
         SendMessageW(hwnd,WM_LBUTTONUP,0,MAKELPARAM(-30,-30));
         Expect(order()==committed&&dragFiles.commits==commits+1,"dropping outside the collection restores original order without saving");
         Expect(!exported.empty(),"external drag exports selected paths through the Shell port");
+        SendMessageW(hwnd,WM_COMMAND,3,0);Pump();
+        targetCollection=session.Snapshot().collections.back().id;
+        const auto movedPath=session.Snapshot().collections.front().items[0].path;
+        const auto movedId=session.Snapshot().collections.front().items[0].id;
+        dropIntoOrganizer=true;layout=LayoutOrganizer(420,392,session.Snapshot().collections.front());
+        SendMessageW(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,Point(hwnd,layout.cells[0].bounds));
+        SendMessageW(hwnd,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(-30,-30));Pump();
+        const auto afterOrganizerDrop=order();
+        const auto* destination=organizer::Find(session.Snapshot(),targetCollection);
+        Expect(destination&&destination->items.size()==1&&destination->items[0].path==movedPath&&
+            afterOrganizerDrop.size()==5&&std::find(afterOrganizerDrop.begin(),afterOrganizerDrop.end(),movedId)==afterOrganizerDrop.end(),
+            "a successful drop into another organizer moves the reference out of its source");
+        Expect(std::filesystem::exists(std::filesystem::u8path(movedPath)),
+            "moving a reference between organizers leaves the file at its original path");
+        targetAccepts=false;layout=LayoutOrganizer(420,392,session.Snapshot().collections.front());
+        const auto retainedId=order()[0];
+        SendMessageW(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,Point(hwnd,layout.cells[0].bounds));
+        SendMessageW(hwnd,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(-30,-30));Pump();
+        Expect(order().size()==5&&order()[0]==retainedId&&destination->items.size()==1,
+            "a rejected target drop keeps the source reference");
+        targetAccepts=true;dropIntoOrganizer=false;
         // Released over the desktop, the dragged icons leave the collection; the files stay.
         releasedOnDesktop=true;exported.clear();
         click(1,0);

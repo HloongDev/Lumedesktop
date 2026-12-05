@@ -260,17 +260,23 @@ bool Capture(Animation& a) {
     const int w=a.rect.right-a.rect.left,h=a.rect.bottom-a.rect.top;
     const int rawW=raw.right-raw.left,rawH=raw.bottom-raw.top;
     if (w<40 || h<40 || !SnapshotBytes(rawW,rawH) || !a.image.Create(w,h)) return false;
-    Bitmap buffer; if (!buffer.Create(rawW,rawH)) return false;
-    if (!PrintWindow(a.target,buffer.dc,2 /*PW_RENDERFULLCONTENT*/)) return false;
     const int ox=a.rect.left-raw.left,oy=a.rect.top-raw.top;
     if (ox<0 || oy<0 || ox+w>rawW || oy+h>rawH) return false;
+
+    // An uncropped Dock snapshot can be captured straight into its final DIB.
+    const bool direct=a.settings.dockOnly && w==rawW && h==rawH;
+    Bitmap buffer;
+    if (!direct && !buffer.Create(rawW,rawH)) return false;
+    if (!PrintWindow(a.target,direct?a.image.dc:buffer.dc,2 /*PW_RENDERFULLCONTENT*/)) return false;
     GdiFlush();
-    auto* source=static_cast<const unsigned char*>(buffer.bits);
+
     auto* destination=static_cast<unsigned char*>(a.image.bits);
+    const auto* source=static_cast<const unsigned char*>(buffer.bits);
+    const auto stride=static_cast<std::size_t>(w)*4;
     for (int y=0;y<h;++y) {
-        std::memcpy(destination+static_cast<std::size_t>(y)*w*4,
-            source+(static_cast<std::size_t>(y+oy)*rawW+ox)*4,static_cast<std::size_t>(w)*4);
-        for (int x=0;x<w;++x) destination[(static_cast<std::size_t>(y)*w+x)*4+3]=255;
+        auto* row=destination+static_cast<std::size_t>(y)*stride;
+        if (!direct) std::memcpy(row,source+(static_cast<std::size_t>(y+oy)*rawW+ox)*4,stride);
+        for (int x=0;x<w;++x) row[x*4+3]=255;
     }
     if (a.settings.dockOnly) {
         // Some accelerated windows acknowledge PrintWindow before painting their first frame.
@@ -701,6 +707,8 @@ void Render(Animation& a) {
         }
         ++a.presented;
         SetEvent(a.firstFrame);
+        // The host has uploaded the pixels and committed the first frame.
+        a.image.Reset();
         if (a.kind==Kind::Minimize) {
             // The GUI thread cloaks its surface after the host has a painted
             // frame. Release it as soon as Windows has applied the minimize.
@@ -808,6 +816,16 @@ bool Start(HWND target,Kind kind,Origin origin=Origin::Command) {
                 (kind==Kind::Restore || kind==Kind::Zoom);
             if (kind!=Kind::Launch && !continuingRestore) SetEvent(it->second->cancel);
             return false;
+        }
+        if (kind==Kind::Close && GetForegroundWindow()!=target && GetActiveWindow()!=target) {
+            // An app can destroy a background window while opening or restoring
+            // another one. Do not send that background window back into the Dock.
+            const auto opening=std::any_of(active.begin(),active.end(),[](const auto& entry) {
+                const auto& animation=*entry.second;
+                return animation.settings.dockOnly &&
+                    (animation.kind==Kind::Launch || animation.kind==Kind::Restore);
+            });
+            if (opening) return false;
         }
     }
     dock_animation::Destination destination{};

@@ -432,7 +432,8 @@ int main(){
         result=SyncDesktop(fresh,source,key,inboxId);
         const auto* inbox=Find(fresh,inboxId);
         Expect(result.changed&&!result.limited&&inbox&&inbox->title==NewEntriesTitle&&inbox->items.size()==2&&inbox->items[0].desktop&&
-            Find(fresh,filesId)->items.size()==1&&fresh.newEntries.collection==inboxId,"what appears later goes into a new collection");
+            inbox->bounds&&inbox->bounds->width==NewCollectionDefaultWidth&&inbox->bounds->height==NewCollectionDefaultHeight&&
+            Find(fresh,filesId)->items.size()==1&&fresh.newEntries.collection==inboxId,"what appears later goes into a new collection at the manual default size");
         std::string text;State reopened;
         Expect(Encode(fresh,text)&&Decode(text,reopened,key)&&reopened.newEntries.seeded&&reopened.newEntries.collection==inboxId&&
             Valid(reopened,key),"the starting point and the collection survive a restart");

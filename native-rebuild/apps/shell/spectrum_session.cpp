@@ -34,15 +34,18 @@ struct SpectrumSession::Impl{
             [this]{Updated();},
             [this]{if(!stopped&&!applying&&this->notify)this->notify(State(),false);}
         };
-        // Bars float straight over the wallpaper, as in the reference look.
-        // No hover pane either: nothing but the bars ever shows. Its large clear
-        // window sits under the Dock and other widgets so it never takes their clicks.
+        // The spectrum sits below the Dock and other widgets and stays visually bare.
         ports.glass=false;ports.hoverPane=false;ports.bottom=true;ports.showCloseButton=false;
-        // The bars move every frame; the mouse is taken only by a fixed strip
-        // along their baseline, so the clickable area never jumps with the
-        // music and the bars above it let clicks through to the Dock or icons.
         ports.hitShape=[this](float w,float h){
+            // The whole body stays grabbable at any audio level. Locked
+            // spectra only need the baseline strip for the right-click menu.
+            if(!prefs.window.locked)return std::vector<WidgetRect>{{0,0,w,h}};
             return std::vector<WidgetRect>{SpectrumGrip(prefs.style,w,h,prefs.Current())};
+        };
+        ports.event=[this](HWND,UINT message,WPARAM,LPARAM l)->std::optional<LRESULT>{
+            if(message!=WM_SETCURSOR||prefs.window.locked||LOWORD(l)!=HTCLIENT)return {};
+            SetCursor(LoadCursorW(nullptr,IDC_SIZEALL));
+            return TRUE;
         };
         ports.menu=[this](HWND owner,POINT point,const widget::Preferences& bounds){
             Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;

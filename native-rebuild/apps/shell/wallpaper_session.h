@@ -1,6 +1,8 @@
 #pragma once
 #include "core/ui/wallpaper_page_protocol.h"
+#include "core/wallpaper/catalog.h"
 #include <windows.h>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -21,6 +23,10 @@ bool WallpaperDisplayCovered(const RECT& display,const std::vector<WallpaperCove
 // Read-only native window enumeration shared by production and explicit
 // fullscreen fixtures; does not move windows or alter input/desktop state.
 bool WallpaperDisplayCoveredNative(const RECT& display);
+// True while a normal external application owns the foreground; desktop and
+// recognized Windows shell overlays are deliberately excluded.
+bool WallpaperExternalApplicationForegroundNative(HWND activeWindow);
+bool WallpaperForegroundApplicationEligible(bool visible,bool iconic,bool sameProcess,bool shellSurface,DWORD exStyle);
 }
 struct WallpaperSessionOptions {
     // Required library root; verification callers must supply an isolated fixture root.
@@ -39,11 +45,16 @@ struct WallpaperSessionOptions {
     std::function<std::uint64_t(std::uint64_t display)> verificationPrivateBytes;
     // Isolated playback tests only; ignored outside an owned verification parent.
     std::function<bool(std::uint64_t display)> verificationFullscreen;
+    // Isolated playback tests only; ignored without an owned verification parent.
+    std::function<bool()> verificationForegroundApplication;
     // Scales only recovery/parking intervals in isolated tests, never player IPC.
     unsigned verificationRecoveryMilliseconds=0;
     // Explicit isolated diagnostics fixture, ignored without an owned parent.
     std::string verificationResourceHistoryDirectory;
     unsigned verificationResourceHistoryIntervalMilliseconds=60000;
+    // Isolated catalog fixtures can pause between the video and image lists.
+    std::function<lume::wallpaper::CatalogResult(const std::atomic<bool>&,
+        const std::function<void(const lume::wallpaper::CatalogResult&)>&)> verificationCatalogFetch;
 };
 class WallpaperSession final {
 public:

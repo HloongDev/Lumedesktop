@@ -153,8 +153,14 @@ bool WidgetCanvas::Finish(WidgetBitmap& out){
         [](const auto& image){return !image.used;}),s.preparedImages.end());
     s.frameImages.erase(std::remove_if(s.frameImages.begin(),s.frameImages.end(),
         [](const auto& image){return !image.used;}),s.frameImages.end());
-    out.width=s.width;out.height=s.height;out.pixels.assign(static_cast<std::size_t>(s.width)*s.height,0);
-    return SUCCEEDED(s.bitmap->CopyPixels(nullptr,s.width*4,static_cast<UINT>(out.pixels.size()*4),reinterpret_cast<BYTE*>(out.pixels.data())));
+    out.width = s.width;
+    out.height = s.height;
+    // CopyPixels overwrites the entire frame. Keep the existing storage on same-size draws.
+    out.pixels.resize(static_cast<std::size_t>(s.width) * s.height);
+    if (SUCCEEDED(s.bitmap->CopyPixels(nullptr, s.width * 4, static_cast<UINT>(out.pixels.size() * 4),
+                                      reinterpret_cast<BYTE*>(out.pixels.data())))) return true;
+    std::fill(out.pixels.begin(), out.pixels.end(), 0);
+    return false;
 }
 void WidgetCanvas::Text(const std::wstring& text,WidgetRect r,float size,std::uint32_t rgb,float alpha,bool semibold,WidgetTextAlign align){
     Text(text,r,size,rgb,alpha,semibold?WidgetTextWeight::Semibold:WidgetTextWeight::Normal,align);
@@ -385,7 +391,7 @@ bool WidgetCanvas::ImageBitmap(std::shared_ptr<const WidgetBitmap> pixels,Widget
     else s.target->DrawBitmap(found->bitmap->value,destination,alpha,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     return true;
 }
-bool WidgetCanvas::ImageFrame(std::shared_ptr<const WidgetBitmap> pixels,WidgetRect bounds,float opacity){
+bool WidgetCanvas::ImageFrame(std::shared_ptr<const WidgetBitmap> pixels,WidgetRect bounds,float opacity,bool highQuality){
     auto& s=*state_;
     if(!s.drawing||!pixels||!pixels->width||!pixels->height||pixels->width>8192||pixels->height>8192||
        static_cast<std::uint64_t>(pixels->width)*pixels->height>16777216||
@@ -405,6 +411,14 @@ bool WidgetCanvas::ImageFrame(std::shared_ptr<const WidgetBitmap> pixels,WidgetR
         s.frameImages.push_back({std::move(pixels),std::move(image),true});found=std::prev(s.frameImages.end());
     }
     found->used=true;
+    if(highQuality){
+        Com<ID2D1DeviceContext> context;
+        if(SUCCEEDED(s.target->QueryInterface(__uuidof(ID2D1DeviceContext),reinterpret_cast<void**>(context.Put())))&&context.value){
+            context->DrawBitmap(found->bitmap->value,Rect(bounds),std::clamp(opacity,0.f,1.f),
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,nullptr,nullptr);
+            return true;
+        }
+    }
     s.target->DrawBitmap(found->bitmap->value,Rect(bounds),std::clamp(opacity,0.f,1.f),D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     return true;
 }

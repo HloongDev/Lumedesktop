@@ -95,6 +95,17 @@ void FallbackAndNames() {
     Harness noName;
     noName.replies = {Ip("Unknown"), HttpResponse{}, HttpResponse{}};
     Expect(noName.Resolve().location->name == u8"当前位置", "failed translation still retains valid coordinates");
+    Harness coordinatesOnly;
+    coordinatesOnly.replies = {Good({{"latitude",31.385123},{"longitude",120.981234},{"timezone","Asia/Shanghai"}}),
+        HttpResponse{}, Good({{"city",u8"昆山"}})};
+    const auto resolved = coordinatesOnly.Resolve();
+    Expect(resolved.location && resolved.location->name == u8"昆山" && coordinatesOnly.requests.size() == 3,
+        "a missing city field can be resolved from valid IP coordinates");
+    Harness namedPreferred;
+    namedPreferred.replies = {Good({{"latitude",39.9},{"longitude",116.4},{"timezone","Asia/Shanghai"}}), Ip()};
+    const auto named = namedPreferred.Resolve();
+    Expect(named.location && named.location->name == u8"昆山" && namedPreferred.requests.size() == 2,
+        "a cityless IP fallback does not displace a named location from the other provider");
     Harness noZone;
     noZone.replies = {Good({{"city", u8"昆山"}, {"latitude",31}, {"longitude",120}})};
     Expect(noZone.Resolve().location->timezone == "UTC", "missing automatic timezone falls back explicitly to UTC");
@@ -107,7 +118,8 @@ void FallbackAndNames() {
 void InvalidAndCancelled() {
     for (const Json& bad : {Json{{"city",u8"昆山"},{"latitude",999},{"longitude",120}},
         Json{{"city",u8"昆山"},{"loc","31.2,120.5junk"}}, Json{{"city",u8"昆山"},{"latitude","31"},{"longitude",120}},
-        Json{{"city",u8"昆山"},{"latitude",31},{"longitude",120},{"success",false}}}) {
+        Json{{"city",u8"昆山"},{"latitude",31},{"longitude",120},{"success",false}},
+        Json{{"latitude",0},{"longitude",0}}}) {
         Harness h; h.replies = {Good(bad), Ip()};
         Expect(h.Resolve().location.has_value() && h.requests.size() == 2,
             "invalid coordinates and provider errors cannot become a cached location");
@@ -138,6 +150,21 @@ void DeviceLocationUnavailableFallsBack() {
     Expect(result.location && result.location->name == u8"昆山" &&
         h.requests.size() == 2 && h.requests[0].url == "https://api.ip.sb/geoip",
         "unavailable system location preserves the original IP fallback");
+}
+void FirstDeviceFixCanArriveAfterRequestStarts() {
+    auto now = Now;
+    Cancellation cancel;
+    WeatherLocation location{
+        [](const HttpRequest&, const Cancellation&) { return HttpResponse{}; },
+        [&] { return now; }, Local, {},
+        [&](Millis requestedAt, const Cancellation&) -> std::optional<DeviceFix> {
+            now += 2000;
+            return DeviceFix{Location{31.385123, 120.981234, u8"昆山", "Asia/Shanghai"},
+                             DeviceLocationSource::Wifi, 100, requestedAt + 1000};
+        }};
+    const auto result = location.Resolve("auto", cancel);
+    Expect(result.location && result.location->name == u8"昆山",
+        "a device fix collected during the first location request is accepted even without IP geolocation");
 }
 // A computer in China (region CN, UTC+8) behind a VPN or proxy.
 struct ChinaHarness {
@@ -278,7 +305,7 @@ void ConfirmationSurvivesRestartButNotFailures() {
 }
 int main() {
     FixedAndCached(); FallbackAndNames(); InvalidAndCancelled(); CancelDuringDeviceLocation();
-    DeviceLocationWins(); DeviceLocationUnavailableFallsBack();
+    DeviceLocationWins(); DeviceLocationUnavailableFallsBack(); FirstDeviceFixCanArriveAfterRequestStarts();
     ProxyExitsRejected(); FarMoveNeedsConfirmation(); DeviceFixOutranksIp(); TrustedLocationPersists();
     AccuracyAndTimezone();ProviderAgreementAndStaleBounds();ConfirmationSurvivesRestartButNotFailures();
     std::cout << "weather automatic location, fixed cities, Chinese names, cache and cancellation passed\n";

@@ -17,10 +17,11 @@ void PumpMessages() {
     MSG message{};
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&message); DispatchMessageW(&message); }
 }
-template<class Predicate> void Eventually(Predicate predicate) {
-    const auto deadline = GetTickCount64() + 4000;
-    while (!predicate()) { Check(GetTickCount64() < deadline); PumpMessages(); Sleep(10); }
+template<class Predicate> void EventuallyAt(Predicate predicate, int line, ULONGLONG timeout = 4000) {
+    const auto deadline = GetTickCount64() + timeout;
+    while (!predicate()) { CheckAt(GetTickCount64() < deadline, line); PumpMessages(); Sleep(10); }
 }
+#define Eventually(predicate) EventuallyAt((predicate), __LINE__)
 constexpr UINT ReceiverWakeMessage = WM_APP + 0x390;
 struct WakeProbe {
     HWND window = nullptr;
@@ -117,6 +118,14 @@ int main(int argc, char** argv) {
     for (const auto* source : {L"", L"qq", L"QQMusic", L"Tencent.QQMusic", L"NotQQ", L"QQ.exe", L"QQ "})
         Check(!IsQQNotificationSource(source));
     Check(IsQQExecutablePath(L"C:\\Apps\\Tencent\\QQ.exe"));
+    Check(MatchesInstalledNotificationApp("qq", L"QQ", L"C:\\Apps\\Tencent\\QQ.exe"));
+    Check(!MatchesInstalledNotificationApp("qq", L"QQMusic", L"C:\\Apps\\Tencent\\QQ.exe"));
+    Check(!MatchesInstalledNotificationApp("qq", L"QQ", L"C:\\Apps\\Tencent\\QQMusic.exe"));
+    Check(!MatchesInstalledNotificationApp("qq", L"QQ", L"\\\\remote\\share\\QQ.exe"));
+    Check(!MatchesInstalledNotificationApp("qq", L"QQ", L"qq://open/QQ.exe"));
+    Check(!MatchesInstalledNotificationApp("qq", L"QQ", L"C:\\Apps\\QQ.exe --payload"));
+    Check(MatchesInstalledNotificationApp("wechat", L"D:\\Apps\\Weixin\\WEIXIN.EXE", L"d:\\apps\\weixin\\Weixin.exe"));
+    Check(!MatchesInstalledNotificationApp("wechat", L"D:\\Other\\Weixin.exe", L"D:\\Apps\\Weixin\\Weixin.exe"));
     for (const auto* path : {L"", L"C:\\QQMusic.exe", L"C:\\NotQQ.exe", L"C:\\QQ.exe.bak", L"C:\\QQ.exe\\Other.exe"})
         Check(!IsQQExecutablePath(path));
     using A = QQNotificationAccess; using C = QQNotificationChannel;
@@ -175,7 +184,9 @@ int main(int argc, char** argv) {
         AttentionFixture fixture; fixture.Start();
         receiver.Configure({true, true, false, false});
         Check(!receiver.RequestAccess());
-        Eventually([&] { const auto value = receiver.Snapshot().qq; return value != "access-required" && value != "requesting"; });
+        // The real listener can spend up to ten seconds waiting for the initial Windows snapshot.
+        EventuallyAt([&] { const auto value = receiver.Snapshot().qq; return value != "access-required" && value != "requesting"; },
+                     __LINE__, 12000);
         Check(receiver.Snapshot().wechat == "disabled");
         if (receiver.Snapshot().qq == "attention") {
             const auto hook = FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver");
@@ -248,5 +259,5 @@ int main(int argc, char** argv) {
     Check(receiver.Drain().empty());
     Check(!receiver.RequestAccess());
     Check(!receiver.Snapshot().qqRealtime);
-    Check(std::chrono::steady_clock::now() - start < std::chrono::seconds(9));
+    Check(std::chrono::steady_clock::now() - start < std::chrono::seconds(18));
 }

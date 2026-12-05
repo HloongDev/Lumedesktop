@@ -3,6 +3,7 @@
 #include "platform/windows/text_util.h"
 #include "vendor/nlohmann/json.hpp"
 #include <algorithm>
+#include <limits>
 
 namespace lume::shell {
 namespace {
@@ -10,8 +11,9 @@ using Json = nlohmann::json;
 using platform::windows::WindowsLocalTime;
 constexpr std::size_t MaxTasks = 1000;
 }  // namespace
-std::wstring TodoBoard::State(std::string_view result, std::string_view error) const {
+std::wstring TodoBoard::State(std::string_view result, std::string_view error, std::uint32_t requestId) const {
     Json message{{"version", 1}, {"type", "todo-board-state"}, {"result", std::string(result)}, {"error", std::string(error)}};
+    if (requestId) message["requestId"] = requestId;
     const auto now = WindowsLocalTime::NowMillis();
     if (!todos_) {
         message["writable"] = false;message["available"] = false;message["today"] = "";message["tasks"] = Json::array();
@@ -48,24 +50,31 @@ std::optional<std::wstring> TodoBoard::Handle(std::wstring_view raw) {
         return std::nullopt;
     const auto action = message.value("action", std::string{});
     if (action == "snapshot") return State();
-    if (!todos_) return State("error", "read-only");
+    std::uint32_t requestId = 0;
+    if (const auto request = message.find("requestId"); request != message.end()) {
+        if (!request->is_number_unsigned()) return State("error", "invalid");
+        const auto value = request->get<std::uint64_t>();
+        if (!value || value > std::numeric_limits<std::uint32_t>::max()) return State("error", "invalid");
+        requestId = static_cast<std::uint32_t>(value);
+    }
+    const auto reject = [&](std::string_view error) { return State("error", error, requestId); };
+    if (!todos_) return reject("read-only");
     const auto snapshot = todos_->Read();
-    if (!snapshot.writable) return State("error", "read-only");
+    if (!snapshot.writable) return reject("read-only");
     const auto& time = todos_->Time();
     const auto now = WindowsLocalTime::NowMillis();
-    const auto invalid = [&] { return State("error", "invalid"); };
     todo::Command command;command.scope = snapshot.scope;
     const todo::TaskView* existing = nullptr;
     if (action != "add") {
         const auto id = message.find("id");
-        if (id == message.end() || !id->is_string()) return invalid();
+        if (id == message.end() || !id->is_string()) return reject("invalid");
         const auto found = std::find_if(snapshot.tasks.begin(), snapshot.tasks.end(),
             [&](const auto& task) { return task.id == id->get<std::string>() && !task.deletedAt; });
-        if (found == snapshot.tasks.end()) return State("error", "not-found");
+        if (found == snapshot.tasks.end()) return reject("not-found");
         existing = &*found;command.id = found->id;
     }
     if (action == "open") {
-        if (!open_) return invalid();
+        if (!open_) return reject("invalid");
         const auto start = existing->schedule ? time.ToLocal(existing->schedule->startAt) : std::nullopt;
         open_(existing->id, start ? start->date : existing->day.value_or(calendar::Date{}));
         return State();
@@ -76,10 +85,10 @@ std::optional<std::wstring> TodoBoard::Handle(std::wstring_view raw) {
     } else if (action == "add" || action == "update") {
         command.type = action == "add" ? todo::CommandType::Add : todo::CommandType::Update;
         if (const auto error = todo::ReadSheetPatch(message, existing, action == "add", time, now, command.patch); !error.empty())
-            return State("error", error);
-    } else return invalid();
+            return reject(error);
+    } else return reject("invalid");
     const auto result = todos_->Dispatch(command);
-    if (!result.ok) return State("error", todo::SheetErrorName(result.error));
-    return State("applied");
+    if (!result.ok) return reject(todo::SheetErrorName(result.error));
+    return State("applied", {}, requestId);
 }
 }  // namespace lume::shell

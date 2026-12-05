@@ -9,12 +9,15 @@
 #include "platform/windows/dock/dock_animation_targets.h"
 #include "platform/windows/organizer/organizer_drop_target.h"
 #include "platform/windows/organizer/organizer_text.h"
+#include "platform/windows/organizer/shell_drag.h"
+#include "platform/windows/lume_window_ids.h"
 #include <algorithm>
 #include <objbase.h>
 #include <windowsx.h>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <string_view>
 #include <tuple>
 
 using namespace lume::platform::windows;
@@ -98,8 +101,102 @@ LPARAM BeginDragBy(const DockWindow& dock, std::size_t index, int pixels) {
     Pump(120);
     return MAKELPARAM(GET_X_LPARAM(start) + pixels, GET_Y_LPARAM(start));
 }
+int OrganizerDragScenario() {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    Check(SUCCEEDED(OleInitialize(nullptr)), "initialize organizer drag fixture OLE");
+    unsigned pins = 0, opensWithFiles = 0;
+    std::vector<std::string> imported;
+    DockWindowPorts ports;
+    ports.drop = [&](const std::vector<std::string>& paths, std::size_t) {
+        imported = paths; ++pins; return true;
+    };
+    ports.acceptsDrop = [](const Item&) { return false; };
+    ports.dropOnto = [&](const std::vector<std::string>&, const Item&) {
+        ++opensWithFiles; return true;
+    };
+    ports.publishSlots = false;
+    DockWindow dock(GetModuleHandleW(nullptr), std::move(ports));
+    DockAppearance look; look.transparent = true;
+    Check(dock.Show({{Kind::Pinned, "C:\\LumeDragFixture\\existing.exe", "Existing"}}, look),
+          "create isolated production Dock for organizer dragging");
+    Pump(300);
+    const auto icon = dock.IconBounds(0);
+    const POINT point{(icon.left + icon.right) / 2, (icon.top + icon.bottom) / 2};
+    SetWindowPos(dock.Handle(), HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    Pump();
+    Check(GetAncestor(WindowFromPoint(point), GA_ROOT) == dock.Handle(),
+          "drag probe point is over this fixture's actual icon HWND");
+    Check(GetPropW(dock.Handle(), lume::window_ids::FileDropProp) != nullptr,
+          "registered Dock advertises file drops to the organizer");
+    Check(OverProgram(point), "organizer recognizes the Dock as a real external drop target");
+    Check(!OverDesktop(point) && !OverOrganizer(point),
+          "Dock drop is neither a desktop release nor a logical organizer move");
+    const std::vector<std::string> source{"C:\\LumeDragFixture\\new.exe"};
+    Check(dock.DropPathsAt(source, point) && pins == 1 && imported == source && opensWithFiles == 0,
+          "dropping over an ordinary program pins the source instead of opening it as a file");
+    WNDCLASSW type{}; type.hInstance = GetModuleHandleW(nullptr);
+    type.lpfnWndProc = DefWindowProcW; type.lpszClassName = L"LumeOrganizerDragOrdinaryFixture";
+    Check(RegisterClassW(&type) != 0, "register ordinary fixture window");
+    HWND ordinary = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        type.lpszClassName, L"", WS_POPUP | WS_VISIBLE, 80, 80, 80, 80,
+        nullptr, nullptr, type.hInstance, nullptr);
+    Check(ordinary != nullptr, "create ordinary fixture window");
+    Pump();
+    Check(!OverProgram({120, 120}) && !OverOrganizer({120, 120}),
+          "ordinary same-process surfaces remain excluded from organizer file drops");
+    DestroyWindow(ordinary);
+    dock.Stop();
+    OleUninitialize();
+    if (failures) return 1;
+    std::cout << "organizer to Dock target and ordinary-icon pin route passed\n";
+    return 0;
+}
+int IsolatedOrganizerDrag() {
+    const auto name = L"LumeOrganizerDockDrag-" + std::to_wstring(GetCurrentProcessId());
+    HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    Check(desktop != nullptr, "create private organizer-to-Dock test desktop");
+    if (!desktop) return 1;
+    wchar_t executable[32768]{};
+    Check(GetModuleFileNameW(nullptr, executable, 32768) != 0, "find drag fixture executable");
+    std::wstring command = std::wstring(L"\"") + executable + L"\" --organizer-drag-scenario";
+    std::wstring location = std::wstring(L"WinSta0\\") + name;
+    STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.lpDesktop = location.data();
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION child{};
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    const bool bounded = job && SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                                       &limits, sizeof(limits));
+    Check(bounded, "bound the private drag fixture process");
+    const bool started = bounded && CreateProcessW(executable, command.data(), nullptr, nullptr, TRUE,
+        CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child);
+    Check(started, "start organizer drag on its private desktop");
+    DWORD code = 1;
+    if (started) {
+        const bool assigned = AssignProcessToJobObject(job, child.hProcess) != FALSE;
+        Check(assigned, "assign organizer drag fixture lifetime");
+        if (assigned) {
+            ResumeThread(child.hThread);
+            const bool finished = WaitForSingleObject(child.hProcess, 15000) == WAIT_OBJECT_0;
+            Check(finished, "private organizer drag fixture completes in time");
+            if (finished) GetExitCodeProcess(child.hProcess, &code);
+        }
+        CloseHandle(child.hThread); CloseHandle(child.hProcess);
+    }
+    if (job) CloseHandle(job);
+    CloseDesktop(desktop);
+    return failures ? 1 : static_cast<int>(code);
+}
 }  // namespace
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--organizer-drag-only") return IsolatedOrganizerDrag();
+    if (argc == 2 && std::string_view(argv[1]) == "--organizer-drag-scenario") return OrganizerDragScenario();
+    const bool hoverOnly = argc == 2 && std::string_view(argv[1]) == "--hover-only";
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     {   // The Recycle Bin shortcut accepts dropped files; other shortcuts do not.
@@ -179,6 +276,21 @@ int main() {
           "hover magnifies the pointed icon most");
     Pump(400);
     Check(!dock.Animating(), "stationary hover stops repainting after magnification settles");
+    Check(dock.Show(items, true), "switching to frosted glass keeps the hovered Dock visible");
+    Pump(450);
+    Check(dock.LayersVisible() && dock.ScaleOf(2) > 1.3f && !dock.Animating(),
+          "frosted glass keeps hover magnification stable without a repaint loop");
+    Check(dock.Show(items, false), "switching back to liquid glass keeps the hovered Dock visible");
+    Pump(450);
+    Check(dock.LayersVisible() && dock.ScaleOf(2) > 1.3f && !dock.Animating(),
+          "liquid glass restores the same settled hover state");
+    if (hoverOnly) {
+        dock.Stop();
+        CoUninitialize();
+        if (failures) return 1;
+        std::cout << "Dock material switch and hover passed\n";
+        return 0;
+    }
     const auto beforeIconBatch=iconReads;
     for(int i=0;i<128;++i)dock.RequestPaint();
     Check(iconReads==beforeIconBatch,"icon completion redraws are deferred out of the notification handler");
@@ -696,6 +808,26 @@ int main() {
     Check(launchpad.Page() == 1 && launchpad.PageEntries().size() == 11, "second page");
     launchpad.Turn(5);
     Check(launchpad.Page() == 1, "turning clamps");
+    launchpad.Turn(-1);
+    launchpad.Settle();
+    RECT glassBounds{}, transparentBounds{};
+    GetWindowRect(launchpad.Handle(), &glassBounds);
+    launchpad.SetMaterial(false, true);
+    Pump(80);
+    Check(launchpad.MaterialState() == WidgetMaterialState::Detached,
+          "Dock no-material selection detaches the launchpad glass");
+    GetWindowRect(launchpad.Handle(), &transparentBounds);
+    Check(EqualRect(&glassBounds, &transparentBounds),
+          "removing launchpad glass preserves the panel geometry");
+    const POINT blankPanel{transparentBounds.left + MulDiv(5, dpi, 96),
+                           transparentBounds.top + (transparentBounds.bottom - transparentBounds.top) / 2};
+    SetCursorPos(blankPanel.x, blankPanel.y); Pump(40);
+    Check(WindowFromPoint(blankPanel) == launchpad.Handle(),
+          "transparent launchpad body keeps its input surface");
+    const int noMaterialPage = launchpad.Page();
+    launchpad.Turn(1);
+    Check(launchpad.Page() == noMaterialPage + 1,
+          "launchpad paging remains interactive without glass");
     launchpad.Turn(-1);
     launchpad.Settle();
     // Drag the first item onto the third cell.

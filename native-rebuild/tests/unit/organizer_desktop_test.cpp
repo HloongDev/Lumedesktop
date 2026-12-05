@@ -66,6 +66,13 @@ int main(){
         const auto filesId=Role(session,organizer::DesktopRole::Files)->id;
         Check(session.Handle()&&!session.Handle(filesId)&&organizer::Host(session.Snapshot(),filesId)->id=="default","one native window contains Desktop and Files tabs");
         Check(organizer::Tabs(session.Snapshot(),"default").size()==2&&organizer::ActiveTab(session.Snapshot(),"default")->id=="default","Desktop tab is shown first");
+        auto settings=session.State();
+        Check(settings.find(L"\"instance\":1")!=std::wstring::npos&&settings.find(L"\"instances\":2")!=std::wstring::npos,
+            "organizer settings list both default tabs");
+        Check(session.HandlePage(ui::ParsePageCommand(L"v1|organizer|instance|2"))&&
+              organizer::ActiveTab(session.Snapshot(),"default")->id==filesId&&session.State().find(L"\"title\":\"文件\"")!=std::wstring::npos,
+            "selecting the second settings entry activates the Files tab");
+        session.HandlePage(ui::ParsePageCommand(L"v1|organizer|instance|1"));
         Check(Until([&]{return Role(session,organizer::DesktopRole::Applications)->items.size()==2&&Role(session,organizer::DesktopRole::Files)->items.size()==6;}),
             "actual user/public desktop roots classify apps folders documents images videos and shortcut targets");
         Check(Role(session,organizer::DesktopRole::Applications)->iconScale==70&&Role(session,organizer::DesktopRole::Files)->iconScale==70,"both tabs use default 70 percent icons");

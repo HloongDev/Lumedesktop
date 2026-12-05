@@ -1,7 +1,10 @@
 #include "apps/shell/desktop_application.h"
+#include "core/organizer/desktop_organization.h"
 #include "core/organizer/organizer_store.h"
 #include "platform/windows/local_settings_file_store.h"
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <iostream>
 namespace {
 using namespace lume;
@@ -38,14 +41,113 @@ struct Probe {
     }
 };
 Probe* probe=nullptr;void CALLBACK Tick(HWND,UINT,UINT_PTR,DWORD){if(probe)probe->Tick();}
+
+int InstanceSettings(const std::filesystem::path& root,bool split){
+    platform::windows::LocalSettingsFileStore fixtureFiles;
+    organizer::Store store(fixtureFiles,[](std::string_view text){return std::string(text);});
+    const auto path=(root/L"organizer.json").u8string();
+    auto fixture=organizer::DesktopDefaults();
+    const auto secondId=fixture.collections[1].id;
+    fixture.collections[0].enabled=true;
+    fixture.collections[0].transparent=true;
+    fixture.collections[0].bounds=organizer::Bounds{40,40,260,400};
+    if(split){
+        Check(organizer::DetachTab(fixture,secondId,{325,40,260,400})==organizer::Change::Changed,
+            "detach the second collection before opening settings");
+        fixture.collections[1].iconScale=105;
+    }
+    const auto report=root/L"report.txt";
+    std::ofstream(report)<<"organizer instance fixture";
+    const auto reportPath=report.u8string();
+    fixture.collections[1].items.push_back({"12345678-1234-1234-1234-1234567890ab",reportPath,
+        organizer::DisplayName(reportPath,organizer::ItemKind::File),organizer::ItemKind::File});
+    organizer::SyncGroups(fixture);
+    if(!store.Save(path,fixture)){
+        Check(false,"save isolated organizer settings fixture");
+        return 1;
+    }
+    shell::DesktopApplicationOptions options;
+    options.clockPreferencesPath=(root/L"clock.json").u8string();
+    options.calendarPreferencesPath=(root/L"calendar.json").u8string();
+    options.organizerPreferencesPath=path;
+    options.verification=true;
+    bool created=false,completed=false;
+    options.onMessage=[&](const std::wstring& reply){
+        if(reply.find(L"\"type\":\"organizer-state\"")==std::wstring::npos||
+           reply.find(L"\"saved\":true")==std::wstring::npos)return;
+        if(!created&&reply.find(L"\"instance\":2,")!=std::wstring::npos&&reply.find(L"\"iconScale\":89,")!=std::wstring::npos){
+            const auto hwnd=OrganizerWindow();
+            // Queue the command behind this reply, as when a user picks New Collection.
+            created=hwnd&&PostMessageW(hwnd,WM_COMMAND,3,0);
+        }
+        if(reply.find(L"\"instance\":1,")!=std::wstring::npos&&reply.find(L"\"iconScale\":76,")!=std::wstring::npos)completed=true;
+    };
+    options.readyScript=split?L"window.organizerSplitVerification=true;\n":L"";
+    options.readyScript+=LR"JS((()=>{
+      const split=window.organizerSplitVerification;
+      let step=0;
+      const timer=setInterval(()=>{
+        const tab=n=>document.querySelector(`[data-action="organizer-instance-${n}"]`);
+        const selected=n=>tab(n)?.getAttribute('aria-selected')==='true';
+        const title=document.querySelector('[data-organizer-title]');
+        const name=title?.textContent;
+        const editor=document.querySelector('[data-organizer-title-input]');
+        const number=document.querySelector('#organizer-icon-scale-number');
+        if(!number||number.readOnly)return;
+        const setScale=value=>{
+          number.value=String(value);
+          for(const event of ['input','change'])number.dispatchEvent(new Event(event,{bubbles:true}));
+        };
+        if(step===0&&selected(1)&&tab(2)&&!tab(3)&&name==='桌面'&&number.value==='70'){step++;tab(2).click();}
+        else if(step===1&&selected(2)&&name==='文件'&&number.value===(split?'105':'70')){
+          step++;
+          title.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+        }
+        else if(step===2&&editor&&document.activeElement===editor){
+          step++;
+          editor.value='工作 & 资料';
+          editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+        }
+        else if(step===3&&selected(2)&&name==='工作 & 资料'){step++;setScale(89);}
+        else if(step===4&&selected(2)&&number.value==='89'&&tab(3)&&!tab(4)){step++;tab(3).click();}
+        else if(step===5&&selected(3)&&name==='新建收纳'&&number.value==='70'){step++;setScale(96);}
+        else if(step===6&&selected(3)&&number.value==='96'){step++;tab(1).click();}
+        else if(step===7&&selected(1)&&name==='桌面'&&number.value===(split?'70':'89')){clearInterval(timer);setScale(76);}
+      },40);
+    })();)JS";
+    shell::DesktopApplication app(GetModuleHandleW(nullptr),std::move(options));
+    app.Open(shell::ManagerPage::Organizer);
+    const auto deadline=GetTickCount64()+30000;
+    static std::function<void()> step;
+    step=[&]{if(completed||GetTickCount64()>deadline)app.Exit();};
+    const auto timer=SetTimer(nullptr,0,40,[](HWND,UINT,UINT_PTR,DWORD){step();});
+    Check(timer!=0,"instance verification timer");
+    const auto result=app.Run();
+    KillTimer(nullptr,timer);step={};
+    Check(result==0&&created&&completed,"WebView2 clicks selected organizer tabs and received the new collection without reopening settings");
+    const auto saved=store.Load(path);
+    const auto& collections=saved.value.collections;
+    Check(saved.state==organizer::LoadState::Loaded&&collections.size()==3,"three live collections saved");
+    if(collections.size()==3){
+        Check(collections[0].iconScale==76&&collections[1].iconScale==(split?89:76)&&collections[2].iconScale==96,
+            "scale changes follow the selected window and leave independent windows alone");
+        Check(collections[0].title==u8"桌面"&&collections[1].title==u8"工作 & 资料"&&collections[2].title==u8"新建收纳",
+            "inline rename is persisted only for the selected collection");
+    }
+    if(passed)std::cout<<"PASS real WebView2 organizer selection, inline rename and live creation ("<<(split?"split":"merged")<<")\n";
+    return passed?0:1;
+}
 }
 int main(int argc,char** argv){
     const bool narrow=argc==2&&std::string(argv[1])=="--narrow";
-    if(argc!=1&&!narrow){std::cerr<<"Usage: lume-desktop-organizer-test [--narrow]\n";return 2;}
+    const bool split=argc==2&&std::string(argv[1])=="--instances-split";
+    const bool merged=argc==2&&std::string(argv[1])=="--instances-merged";
+    if(argc!=1&&!narrow&&!split&&!merged){std::cerr<<"Usage: lume-desktop-organizer-test [--narrow | --instances-split | --instances-merged]\n";return 2;}
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);
     const auto root=std::filesystem::path(executable).parent_path()/L"desktop-organizer-artifacts"/std::to_wstring(GetCurrentProcessId());
     std::filesystem::create_directories(root);
+    if(split||merged)return InstanceSettings(root,split);
     shell::DesktopApplicationOptions options;
     options.clockPreferencesPath=(root/L"clock.json").u8string();
     options.calendarPreferencesPath=(root/L"calendar.json").u8string();

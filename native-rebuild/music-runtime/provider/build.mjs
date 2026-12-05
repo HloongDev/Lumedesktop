@@ -1,13 +1,19 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { build, transform } from 'esbuild';
+
+const require = createRequire(import.meta.url);
+const { build, transform } = require(process.env.LUME_ESBUILD_PATH || 'esbuild');
 
 // Host substitutions replace browser storage/react bindings, never the provider protocol code.
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const runtime = path.dirname(directory);
+const dependencyPaths = process.env.LUME_PROVIDER_NODE_MODULES
+    ? [process.env.LUME_PROVIDER_NODE_MODULES]
+    : [];
 const substitutions = new Map([
     ['/src/i18n/config', 'i18n.ts'],
     ['/src/services/db', 'cache.cjs'],
@@ -46,6 +52,7 @@ const result = await build({
     platform: 'node',
     format: 'cjs',
     target: 'node24',
+    nodePaths: dependencyPaths,
     sourcemap: false,
     metafile: true,
     logLevel: 'warning',

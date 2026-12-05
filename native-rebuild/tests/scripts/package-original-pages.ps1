@@ -69,7 +69,7 @@ $packageRoot = Join-Path $repoRoot ('build-artifacts\native-rebuild\package-orig
 $stage = Join-Path $packageRoot 'stage'
 $outputRoot = Join-Path $packageRoot 'output'
 $extractRoot = Join-Path $packageRoot 'extracted'
-$outputName = 'LumeSetup-1.1.5.exe'
+$outputName = 'LumeSetup-1.1.6.exe'
 $output = Join-Path $OutputDirectory $outputName
 # LUME_ISCC / LUME_INNOUNP select other installs of Inno Setup 6 and innounp.
 $iscc = if ($env:LUME_ISCC) { $env:LUME_ISCC } else { Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe' }
@@ -348,7 +348,7 @@ $musicRuntimeVerification = Get-Content -LiteralPath (Join-Path $packageRoot 'mu
 # A bundled package only needs the descriptor of the download archive. Kept in
 # one place, the archive of an unchanged runtime is checked and reused instead
 # of being compressed again for every package.
-$musicRuntimeOutput = if ($BundledMusicRuntime) { Join-Path $musicRuntimeCache 'download' } else { $OutputDirectory }
+$musicRuntimeOutput = Join-Path $musicRuntimeCache 'download'
 $musicRuntimeDownload = & (Join-Path $repoRoot 'native-rebuild\tools\package-folia-runtime.ps1') `
     -RuntimeRoot $MusicRuntimeRoot -OutputDirectory $musicRuntimeOutput -NodePath $musicRuntimeNode
 Copy-Item -LiteralPath $musicRuntimeDownload.descriptorPath -Destination (Join-Path $stage 'music-runtime.json')
@@ -912,13 +912,13 @@ Complete-PackagePhase 'acceptance-probes'
 $previousHash = $null
 if (Test-Path -LiteralPath $output -PathType Leaf) {
     $previousHash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash
-    $previous = Join-Path $packageRoot 'previous-LumeSetup-1.1.5.exe'
+    $previous = Join-Path $packageRoot 'previous-LumeSetup-1.1.6.exe'
     Copy-Item -LiteralPath $output -Destination $previous
     if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $previousHash) { throw 'Previous installer backup verification failed' }
 }
 foreach ($suffix in @('.sha256.txt', '.验收说明.txt')) {
     if (Test-Path -LiteralPath ($output + $suffix) -PathType Leaf) {
-        Copy-Item -LiteralPath ($output + $suffix) -Destination (Join-Path $packageRoot ('previous-LumeSetup-1.1.5.exe' + $suffix))
+        Copy-Item -LiteralPath ($output + $suffix) -Destination (Join-Path $packageRoot ('previous-LumeSetup-1.1.6.exe' + $suffix))
     }
 }
 # Prepare and verify on the destination volume, then replace the installer in

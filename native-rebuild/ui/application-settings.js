@@ -12,7 +12,7 @@ export {validApplicationSettingsState as isApplicationSettingsSnapshot};
 const sections=['general','user',...(DIAGNOSTICS_ENABLED?['diagnostics']:[]),'support','about'];
 const text={
   'zh-CN':{
-    settings:'设置',categories:'设置分类',back:'返回',general:'通用',user:'用户设置',autostart:'开机启动',diagnostics:'诊断与维护',support:'问题反馈',about:'关于',agreement:'用户协议',
+    settings:'设置',categories:'设置分类',back:'返回',general:'通用',user:'用户设置',autostart:'开机启动',updateReminders:'更新提醒',diagnostics:'诊断与维护',support:'问题反馈',about:'关于',agreement:'用户协议',
     supportDescription:'遇到组件不显示、材质失效、任务栏异常、壁纸卡顿或程序崩溃时，生成一份诊断报告发给我们，我们可以据此直接定位原因。',
     supportPrivacy:'报告包含系统与显卡信息、各组件状态、运行日志和崩溃记录，不包含账号密码、登录凭据和位置信息。报告只保存在你的桌面，由你决定发给谁。',
     supportCreate:'生成诊断报告',supportLogs:'打开日志文件夹',supportWorking:'正在生成诊断报告…',
@@ -23,7 +23,7 @@ const text={
     language:'语言',languageDescription:'选择 Lume 的显示语言。',balancedMode:'均衡模式',
     interfaceScale:'界面缩放',interfaceScaleRatio:'缩放比例',
     interfaceScaleDescription:'等比例调整管理界面的窗口、文字和控件大小，默认 75%。',
-    balancedDescription:'动态壁纸以 30 fps 播放。',autostartLabel:'开机时自动启动 Lume',
+    balancedDescription:'动态壁纸以 30 fps 播放；使用其他软件时停止播放器释放资源，回到桌面后恢复。',autostartLabel:'开机时自动启动 Lume',
     dataFolder:'用户数据目录',dataFolderDescription:'账号、待办、音乐库和设置保存在这里；更改后会在下次启动时搬移并生效。',
     wallpaperFolder:'壁纸下载目录',wallpaperFolderDescription:'壁纸文件保存在这里；更改后从下次启动开始，只影响之后下载的壁纸。',
     changeFolder:'更改…',
@@ -51,7 +51,7 @@ const text={
     diagnosticClearConfirm:'确定清除问题记录和运行事件吗？',
   },
   en:{
-    settings:'Settings',categories:'Settings categories',back:'Back',general:'General',user:'User settings',autostart:'Startup',diagnostics:'Diagnostics & maintenance',support:'Report a problem',about:'About',agreement:'User agreement',
+    settings:'Settings',categories:'Settings categories',back:'Back',general:'General',user:'User settings',autostart:'Startup',updateReminders:'Update reminders',diagnostics:'Diagnostics & maintenance',support:'Report a problem',about:'About',agreement:'User agreement',
     supportDescription:'If a component does not show, materials stop working, the taskbar misbehaves, the wallpaper stutters or Lume crashes, create a diagnostic report and send it to us so the cause can be found directly.',
     supportPrivacy:'The report contains system and graphics information, component states, runtime logs and crash records. It never includes passwords, sign-in credentials or your location. It is saved on your desktop and you decide who receives it.',
     supportCreate:'Create diagnostic report',supportLogs:'Open log folder',supportWorking:'Creating the diagnostic report…',
@@ -62,7 +62,7 @@ const text={
     language:'Language',languageDescription:'Choose the display language for Lume.',balancedMode:'Balanced mode',
     interfaceScale:'Interface scale',interfaceScaleRatio:'Scale',
     interfaceScaleDescription:'Scale the manager window, text and controls together. Default: 75%.',
-    balancedDescription:'Play animated wallpapers at 30 fps.',autostartLabel:'Start Lume with Windows',
+    balancedDescription:'Play video wallpapers at 30 fps. Release the player while other apps are active and resume on the desktop.',autostartLabel:'Start Lume with Windows',
     dataFolder:'User data folder',dataFolderDescription:'Account, to-dos, music library and settings are stored here. A change is moved and applied at the next launch.',
     wallpaperFolder:'Wallpaper folder',wallpaperFolderDescription:'Wallpaper files are stored here. A change applies from the next launch and only to wallpapers downloaded afterwards.',
     changeFolder:'Change…',
@@ -147,6 +147,8 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <select data-setting="language"><option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option><option value="en">English</option></select></label>
     <div class="application-settings__field"><label class="application-settings__switch-row"><span class="application-settings__label" data-settings-text="autostartLabel"></span>
     <input type="checkbox" role="switch" data-setting="autostart"></label></div>
+    <div class="application-settings__field"><label class="application-settings__switch-row"><span class="application-settings__label" data-settings-text="updateReminders"></span>
+    <input type="checkbox" role="switch" data-setting="updateReminders"></label></div>
     <div class="application-settings__field" data-interface-scale-control>
     <div class="application-settings__label" data-settings-text="interfaceScale"></div>
     ${settingsRange('application-interface-scale','缩放比例',75,50,75,'%',true,'app-settings','interfaceScale')}</div>
@@ -191,7 +193,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     </div>
     <div class="application-settings__panel application-settings__about" data-settings-panel="about" hidden>
     <div class="application-settings__brand"><div class="application-settings__logo">${LUME_LOGO}</div><div class="application-settings__brand-name">LumeDesktop</div>
-    <div class="application-settings__version"><span data-settings-text="version"></span> 1.1.5</div>
+    <div class="application-settings__version"><span data-settings-text="version"></span> 1.1.6</div>
     <div class="application-settings__update-actions">${['checkUpdate','downloadUpdate','installUpdate'].map(action=>`<button type="button" data-settings-action="${action}">${action==='checkUpdate'?REFRESH_ICON:`<span class="application-settings__glyph" aria-hidden="true">${action==='downloadUpdate'?'&#xE896;':'&#xE74E;'}</span>`}<span data-settings-text="${action}"></span></button>`).join('')}</div>
     <div data-update-status role="status" aria-live="polite"></div><progress data-update-progress max="100" hidden></progress></div>
     <div class="application-settings__copyright">Copyright 2026 LumeDesktop · <button type="button" class="application-settings__legal" data-settings-legal data-settings-text="agreement"></button></div><div class="application-settings__legal-text" data-settings-legal-text hidden></div></div></div>
@@ -199,8 +201,8 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
   host.replaceChildren(root);
   const $=selector=>root.querySelector(selector),panels=[...root.querySelectorAll('[data-settings-panel]')];
   const account=mountAccount($('[data-account-host]'),{bridge,onBusyChange:onAccountBusyChange});
-  let state={revision:-1,language:'zh-CN',balancedMode:true,autostart:true,busy:false,error:'',update:{status:'idle',version:'',progress:0}};
-  let confirmed={language:'zh-CN',balancedMode:true,autostart:true,interfaceScale:75};
+  let state={revision:-1,language:'zh-CN',balancedMode:true,autostart:true,updateReminders:true,busy:false,error:'',update:{status:'idle',version:'',progress:0}};
+  let confirmed={language:'zh-CN',balancedMode:true,autostart:true,updateReminders:true,interfaceScale:75};
   let section='general',pending=null,localError='',localNotice='',disposed=false,requested=false,
     displayLanguage='zh-CN',pendingDiagnosticClear=null;
   const scroll=new Map();
@@ -239,7 +241,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     $('[data-settings-path="data"]').textContent=state.dataDirectory || '—';
     $('[data-settings-path="wallpaper"]').textContent=state.wallpaperDirectory || '—';
     syncSettingsControlBusy($('[data-settings-action="chooseWallpaperDirectory"]'),busy);
-    for(const key of ['language','balancedMode','autostart']) {
+    for(const key of ['language','balancedMode','autostart','updateReminders']) {
       const control=root.querySelector('[data-setting="'+key+'"]');
       if(key==='language')control.value=effective(key);
       else {control.checked=effective(key);control.setAttribute('aria-checked',String(effective(key)));}
@@ -265,7 +267,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     message.setAttribute('role',error?'alert':'status');
     account.setLanguage(language);
     if(displayLanguage!==language) {displayLanguage=language;onLanguage(language);}
-    onUpdateChange({...u},updateBusy);
+    onUpdateChange({...u},updateBusy,effective('updateReminders'));
     if (diagnostics) {
       const note=diagnostics.note();
       for (const key of ['summary']) {
@@ -401,7 +403,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     state={...message,update:{...message.update}};
     // settled 快照始终携带 native 已确认值；回滚失败也必须显示实际值，不能捏造恢复成功。
     if(!message.busy)confirmed={language:message.language,balancedMode:message.balancedMode,
-      autostart:message.autostart,interfaceScale:message.interfaceScale??75};
+      autostart:message.autostart,updateReminders:message.updateReminders??true,interfaceScale:message.interfaceScale??75};
     if(pending && !message.busy && message.revision>pending.revision)pending=null;
     localError='';sync();
     return true;
@@ -498,7 +500,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
   };
   const onChange=event=>{
     const key=event.target.dataset.setting;
-    if(!['language','balancedMode','autostart'].includes(key))return;
+    if(!['language','balancedMode','autostart','updateReminders'].includes(key))return;
     if(event.target.getAttribute('aria-disabled')==='true') {sync();return;}
     const value=key==='language'?event.target.value:event.target.checked;
     if(key==='language' && !['zh-CN','zh-TW','en'].includes(value)) {sync();return;}

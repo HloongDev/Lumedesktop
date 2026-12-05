@@ -66,6 +66,9 @@ constexpr float HoverGrowWidth = 12, HoverGrowHeight = 3;
 constexpr float ExpandedWidth = 372, ExpandedHeight = 182;
 constexpr float PageWidth = 404, PageHeight = 208;  // Reminder page.
 constexpr float ReminderHeight = 228, ToolWidth = 360, ToolHeight = 184;
+constexpr float HistoryWidth = 460, HistoryHeight = 286;
+constexpr float HistoryTop = 62, HistoryBottom = 20, HistoryRowHeight = 64, HistoryRowStep = 70;
+constexpr int HistoryTabHit = 153, HistoryBackHit = 154, HistoryRowHit = 170;
 constexpr UINT CopyFeedbackDurationMs=1100;
 constexpr float NoticeWidth = 340, NoticeHeight = 62;
 constexpr UINT NoticeMilliseconds = 9000;
@@ -328,10 +331,24 @@ struct IslandWindow::Impl {
         std::function<float()> audioLevel{};
         std::function<bool()> audioPlaying{};
         std::function<std::wstring()> voiceCaption{};
+        std::function<void()> shown{};
+        bool update = false;
     };
     std::optional<Notice> notice;
     bool notificationDetail = false;
     float notificationScroll = 0, notificationContentHeight = 0;
+    std::shared_ptr<const std::vector<IslandHistoryEntry>> history;
+    std::function<bool(std::uint64_t)> openHistoryEntry;
+    std::function<void(std::uint64_t)> deleteHistoryEntry;
+    float historyScroll = 0;
+    std::uint64_t historyDetail = 0;
+    float historyDetailScroll = 0, historyDetailHeight = 0;
+    struct HistoryAction {
+        WidgetRect bounds;
+        std::uint64_t id;
+        bool remove;
+    };
+    std::vector<HistoryAction> historyActions;
     std::vector<Notice> reminders;  // Newest first, at most MaxReminders.
     std::deque<Notice> queued;      // Notices waiting for the current one to finish.
     NotificationIconCache notificationIcons;
@@ -449,13 +466,13 @@ struct IslandWindow::Impl {
         const float fit=std::min(1.f,available/desired);
         return {desired*fit,WorkspaceTop+(WorkspaceHeight()+WorkspaceBottom)*fit};
     }
-    float ToolPanelWidth() const {
+    float ToolPanelWidth(float panelWidth = ToolWidth) const {
         float available=CanvasWidth;
         MONITORINFO monitor{sizeof(monitor)};
         if(!sampleRendering&&ReadMonitor(monitor))
             available=std::max(280.f,static_cast<float>(monitor.rcWork.right-monitor.rcWork.left)*96.f/
                 (static_cast<float>(dpi)*Scale(display.size))-24);
-        return std::min(ToolWidth,std::min(available,CanvasWidth));
+        return std::min(panelWidth,std::min(available,CanvasWidth));
     }
     bool ToolPage() const {return page==IslandPage::Clipboard||page==IslandPage::Files;}
 
@@ -467,6 +484,7 @@ struct IslandWindow::Impl {
         else if (notificationDetail && notice) { width.target = PageWidth; height.target = PageHeight; }
         else if (notice && !expanded) { width.target = NoticeWidth; height.target = NoticeHeight; }
         else if (expanded && page == IslandPage::Reminder) { width.target = PageWidth; height.target = ReminderHeight; }
+        else if (expanded && page == IslandPage::History) { width.target = ToolPanelWidth(HistoryWidth); height.target = HistoryHeight; }
         else if (expanded && ToolPage()) { width.target = ToolPanelWidth(); height.target = ToolHeight; }
         else if (expanded) {
             const auto size=WorkspaceSize();
@@ -834,7 +852,8 @@ struct IslandWindow::Impl {
 
     float Expansion() const {
         const float full=notificationDetail?PageHeight:ToolPage()?ToolHeight:
-            page==IslandPage::Reminder?ReminderHeight:Workspace()&&page==IslandPage::Music?WorkspaceSize().height:ExpandedHeight;
+            page==IslandPage::History?HistoryHeight:page==IslandPage::Reminder?ReminderHeight:
+            Workspace()&&page==IslandPage::Music?WorkspaceSize().height:ExpandedHeight;
         return std::clamp((height.x - CompactHeight) / (full - CompactHeight), 0.f, 1.f);
     }
     void FadeImage(const std::shared_ptr<const WidgetBitmap>& image, WidgetRect r, float radius, float alpha) {
@@ -1047,6 +1066,15 @@ struct IslandWindow::Impl {
         if(tools->stashEnabled){
             c.ImageResource(page==IslandPage::Files?6212:6213,{next,6,16,16});
             if(page==IslandPage::Files)active=next+8;
+            next+=28;
+        }
+        if (history) {
+            const float cx = next + 8;
+            const float opacity = (page == IslandPage::History || hoverHit == HistoryTabHit ? 1.f : .48f) * alpha;
+            c.AnnularSector(cx, 14, 6, 7.5f, 0, 360, 0xffffff, opacity);
+            c.Line(cx, 10, cx, 14.5f, 0xffffff, opacity, 1.35f);
+            c.Line(cx, 14.5f, cx + 3.3f, 16.6f, 0xffffff, opacity, 1.35f);
+            if (page == IslandPage::History) active = cx;
         }
         c.Rounded({active-3,26,6,1},.5f,0xffffff,.65f*alpha);
     }
@@ -2008,9 +2036,15 @@ struct IslandWindow::Impl {
             VoiceBars(w - 57, cy, alpha, true);
             return;
         }
+        const bool update = notice->update;
+        if (update) {
+            c.Rounded({17, cy - 17, 34, 34}, 10, 0x546ff9, .75f * alpha);
+            c.ImageResource(IslandMarkResource, {25, cy - 9, 18, 18});
+            c.Line(w - 23, cy - 4, w - 19, cy, 0xffffff, .75f * alpha, 1.5f);
+            c.Line(w - 19, cy, w - 23, cy + 4, 0xffffff, .75f * alpha, 1.5f);
         // Bundled icons retain their own transparent silhouette. Todo notices
         // and unavailable assets keep the existing bell fallback.
-        if (!notice->transient || !notice->icon || !c.ImageBitmap(notice->icon, {17, cy - 17, 34, 34}, alpha)) {
+        } else if (!notice->transient || !notice->icon || !c.ImageBitmap(notice->icon, {17, cy - 17, 34, 34}, alpha)) {
             c.AnnularSector(34, cy, 0, 17, 0, 360, 0xff9f0a, alpha);
             c.AnnularSector(34, cy - 1.5f, 4.2f, 6.2f, -90, 180, 0xffffff, alpha);
             c.Rounded({27.8f, cy - 1.5f, 12.4f, 6}, 1.5f, 0xffffff, alpha);
@@ -2023,7 +2057,7 @@ struct IslandWindow::Impl {
             // transport state or a clock-driven imitation of an audio signal.
             VoiceBars(61, cy, alpha);
         }
-        const float left = voice ? 90.f : 62.f, right = w - 20;
+        const float left = voice ? 90.f : 62.f, right = w - (update ? 42.f : 20.f);
         const auto heading = notice->transient ? notice->time :
             (view.english ? L"To-do reminder" : L"待办提醒") + (notice->time.empty() ? std::wstring{} : L" · " + notice->time);
         c.Text(FitWeightedText(c, heading, right - left, 11.5f, WidgetTextWeight::Normal), {left, cy - 21, right - left, 16}, 11.5f,
@@ -2078,11 +2112,14 @@ struct IslandWindow::Impl {
         // Opening the reminder does not create another delivery or history entry.
         Expand(true);
     }
-    bool ShowNotice(const std::string& id, const std::wstring& title, const std::wstring& time) {
+    bool ShowNotice(const std::string& id, const std::wstring& title, const std::wstring& time,
+                    std::function<void()> shown) {
         // In the desktop layer windows may cover the island, so the reminder
         // would count as delivered unseen; the normal popup takes it instead.
         if (!hwnd || suppressed || window_layer::Suppressed(hwnd)) return false;
         if(window_layer::enabled && window_layer::ReadContext().foreignForeground)return false;
+        const bool waiting = notice && (notice->transient || notice->id != id);
+        if (waiting && queued.size() >= static_cast<std::size_t>(MaxReminders)) return false;
         copyFeedback=false;copiedHit=-1;KillTimer(hwnd,CopyFeedbackTimer);
         homeSelectedExplicitly=false;
         const Notice next{id, title, time, false, {}, 0, {}};
@@ -2090,16 +2127,15 @@ struct IslandWindow::Impl {
         reminders.insert(reminders.begin(), next);
         if (reminders.size() > static_cast<std::size_t>(MaxReminders)) reminders.resize(static_cast<std::size_t>(MaxReminders));
         // Several reminders due together are shown one after another.
-        if (notice && (notice->transient || notice->id != id)) {
-            if (queued.size() < static_cast<std::size_t>(MaxReminders)) queued.push_back(next);
+        if (waiting) {
+            queued.push_back(next);
+            queued.back().shown = std::move(shown);
             return true;
         }
         notice = next;
-        SyncNoticeLayer();
+        notice->shown = std::move(shown);
         if (expanded) Expand(false);
-        SetTimer(hwnd, NoticeTimer, NoticeMilliseconds, nullptr);
-        Activity(NoticeMilliseconds);
-        Animate();
+        ArmNotice();
         return true;
     }
     const char* NotificationBlockReason() const {
@@ -2166,6 +2202,10 @@ struct IslandWindow::Impl {
         Animate();
         if(notice&&notice->transient)diag::Log("island-notifications","capsule-start type="+
             (notice->coalesceKey.empty()?std::string("reminder"):notice->coalesceKey)+" durationMs="+std::to_string(duration));
+        if (notice) {
+            auto shown = std::exchange(notice->shown, {});
+            if (shown) shown();
+        }
     }
     void PresentNotice(bool present) {
         if (!notice || !notice->transient || notice->presentationActive == present) return;
@@ -2175,10 +2215,12 @@ struct IslandWindow::Impl {
     }
     bool ShowNotification(const IslandNotification& value) {
         if (!NotificationsAllowed() || value.id.empty() || value.id.size() > 256 || value.title.empty()) return false;
+        if (value.requireImmediate && notice) return false;
         if(value.coalesceKey.size()>32)return false;
         Notice next{value.id, value.body.substr(0, 512), value.title.substr(0, 128), true, value.activate,
             GetTickCount64() + 60000, notificationIcons.Load(value.icon),value.coalesceKey,
-            std::clamp(value.durationMs, 1000u, 60000u), value.presented, false, value.audioLevel, value.audioPlaying, value.voiceCaption};
+            std::clamp(value.durationMs, 1000u, 60000u), value.presented, false, value.audioLevel, value.audioPlaying,
+            value.voiceCaption, value.shown, value.icon == "update"};
         if (value.immediate && (!notice || notice->id != next.id)) {
             // Timed voice reminders show at their scheduled instant. Preserve
             // ordinary content to resume afterwards, without replaying a voice.
@@ -2262,6 +2304,7 @@ struct IslandWindow::Impl {
         pages.push_back(IslandPage::Music);
         if(tools->clipboardEnabled)pages.push_back(IslandPage::Clipboard);
         if(tools->stashEnabled)pages.push_back(IslandPage::Files);
+        if (history) pages.push_back(IslandPage::History);
         if (!reminders.empty()) pages.push_back(IslandPage::Reminder);
         return pages;
     }
@@ -2276,6 +2319,165 @@ struct IslandWindow::Impl {
             canvas->Rounded({x, h - 9, dot, 5}, 2.5f, 0xffffff, alpha * (current ? .85f : .3f));
             x += dot + 5;
         }
+    }
+    float HistoryScrollLimit() const {
+        if (!history || history->empty()) return 0;
+        const float contentHeight = static_cast<float>(history->size() - 1) * HistoryRowStep + HistoryRowHeight;
+        return std::max(0.f, contentHeight - (HistoryHeight - HistoryTop - HistoryBottom));
+    }
+    const IslandHistoryEntry* HistoryEntry(std::uint64_t id) const {
+        if (!history || !id) return nullptr;
+        const auto found = std::find_if(history->begin(), history->end(),
+            [id](const auto& row) { return row.id == id; });
+        return found == history->end() ? nullptr : &*found;
+    }
+    void SetHistoryDetail(std::uint64_t id) {
+        historyDetail = id;
+        historyDetailScroll = historyDetailHeight = 0;
+        historyActions.clear();
+        pressed = hoverHit = -1;
+    }
+    float HistoryDetailLimit() const {
+        return std::max(0.f, historyDetailHeight - (HistoryHeight - HistoryTop - HistoryBottom));
+    }
+    void DrawHistoryIcon(const IslandHistoryEntry& entry, float x, float y, float alpha) {
+        auto& c = *canvas;
+        if (const auto iconBitmap = notificationIcons.Load(entry.icon);
+            iconBitmap && c.ImageBitmap(iconBitmap, {x, y, 26, 26}, alpha)) return;
+
+        constexpr std::uint32_t ink = 0xffffff;
+        const auto line = [&](float x1, float y1, float x2, float y2) {
+            c.Line(x + x1, y + y1, x + x2, y + y2, ink, .92f * alpha, 1.4f);
+        };
+        const auto key = std::string_view(entry.icon);
+        const bool update = entry.update || key == "update";
+        const auto background = update ? 0x5472ed : key == "todo" ? 0x2f8c6a :
+            key == "pomodoro" ? 0xc04d53 : key == "countdown" ? 0x8264a5 : 0x6e778d;
+        c.Rounded({x, y, 26, 26}, 7, background, .75f * alpha);
+        if (update) {
+            line(13, 18, 13, 7); line(9, 11, 13, 7); line(13, 7, 17, 11);
+        } else if (key == "todo") {
+            line(7, 13, 11, 17); line(11, 17, 19, 9);
+        } else if (key == "pomodoro") {
+            c.AnnularSector(x + 13, y + 13, 5.5f, 7, 0, 360, ink, .92f * alpha);
+            line(13, 10, 13, 13); line(13, 13, 16, 13);
+        } else if (key == "countdown") {
+            c.Rounded({x + 7, y + 8, 12, 11}, 2, ink, .23f * alpha);
+            line(8, 11, 18, 11); line(10, 7, 10, 10); line(16, 7, 16, 10);
+            line(11, 15, 15, 15);
+        } else {
+            c.Rounded({x + 9, y + 7, 8, 10}, 4, ink, .92f * alpha);
+            line(8, 16, 18, 16); line(12, 19, 14, 19);
+        }
+    }
+    void HistoryDetailView(const IslandHistoryEntry& entry, float w, float h, float alpha) {
+        auto& c = *canvas;
+        const WidgetRect back{16, 34, 24, 24};
+        c.Rounded(back, 6, 0xffffff, (hoverHit == HistoryBackHit ? .16f : .07f) * alpha);
+        c.Line(31, 41, 26, 46, 0xffffff, .86f * alpha, 1.4f);
+        c.Line(26, 46, 31, 51, 0xffffff, .86f * alpha, 1.4f);
+        DrawHistoryIcon(entry, 46, 33, alpha);
+        const float timeWidth = std::min(132.f, w * .38f);
+        const float sourceWidth = std::max(1.f, w - 100 - timeWidth);
+        c.Text(FitWeightedText(c, entry.source, sourceWidth, 14, WidgetTextWeight::Semibold),
+               {78, 34, sourceWidth, 24}, 14, 0xffffff, .94f * alpha, WidgetTextWeight::Semibold);
+        c.Text(FitWeightedText(c, entry.time, timeWidth, 10.5f, WidgetTextWeight::Normal),
+               {w - 20 - timeWidth, 34, timeWidth, 24}, 10.5f, 0xffffff, .55f * alpha,
+               WidgetTextWeight::Normal, WidgetTextAlign::Right);
+        const WidgetRect viewport{20, HistoryTop, w - 40, std::max(0.f, h - HistoryTop - HistoryBottom)};
+        if (!c.PushClip(viewport)) return;
+        const float textWidth = viewport.width - 8;
+        const float titleHeight = c.MeasureWrappedText(entry.title, textWidth, 16, WidgetTextWeight::Semibold);
+        const float bodyHeight = entry.body.empty() ? 0.f : c.MeasureWrappedText(entry.body, textWidth, 13);
+        historyDetailHeight = titleHeight + (bodyHeight ? 8 + bodyHeight : 0.f);
+        const float limit = HistoryDetailLimit();
+        historyDetailScroll = std::clamp(historyDetailScroll, 0.f, limit);
+        const float top = HistoryTop - historyDetailScroll;
+        c.WrappedText(entry.title, {20, top, textWidth, titleHeight}, 16, 0xffffff, alpha,
+                      WidgetTextWeight::Semibold);
+        if (bodyHeight)
+            c.WrappedText(entry.body, {20, top + titleHeight + 8, textWidth, bodyHeight}, 13, 0xffffff, .82f * alpha);
+        c.PopClip();
+        DrawHistoryScroll(viewport, w, limit, historyDetailScroll, alpha);
+    }
+    void DrawHistoryScroll(const WidgetRect& viewport, float w, float limit, float scroll, float alpha) {
+        if (limit <= 0 || viewport.height <= 0) return;
+        const float thumb = std::max(12.f, viewport.height * viewport.height / (limit + viewport.height));
+        const float offset = (viewport.height - thumb) * scroll / limit;
+        canvas->Rounded({w - 16, viewport.y + offset, 2, thumb}, 1, 0xffffff, .3f * alpha);
+    }
+    void HistoryView(float w, float h, float alpha) {
+        historyActions.clear();
+        if (!history || alpha <= .01f || w < 120) return;
+        if (const auto* detail = HistoryEntry(historyDetail)) {
+            HistoryDetailView(*detail, w, h, alpha);
+            return;
+        }
+        auto& c = *canvas;
+        c.Text(view.english ? L"Reminder history" : L"提醒历史", {20, 34, w - 40, 24}, 15, 0xffffff,
+               alpha, WidgetTextWeight::Semibold);
+        if (history->empty()) {
+            c.Text(view.english ? L"No reminders yet" : L"暂无提醒记录", {20, h / 2, w - 40, 22}, 13,
+                   0xffffff, .5f * alpha, WidgetTextWeight::Normal, WidgetTextAlign::Center);
+            return;
+        }
+        const WidgetRect viewport{14, HistoryTop, w - 28, std::max(0.f, h - HistoryTop - HistoryBottom)};
+        if (!c.PushClip(viewport)) return;
+        const float limit = HistoryScrollLimit();
+        historyScroll = std::clamp(historyScroll, 0.f, limit);
+        const auto addAction = [&](WidgetRect bounds, std::uint64_t id, bool remove) {
+            const float bottom = std::min(bounds.y + bounds.height, viewport.y + viewport.height);
+            bounds.y = std::max(bounds.y, viewport.y);
+            if (bottom <= bounds.y) return;
+            bounds.height = bottom - bounds.y;
+            bounds.x += viewSlide;
+            historyActions.push_back({bounds, id, remove});
+        };
+        const auto start = static_cast<std::size_t>(historyScroll / HistoryRowStep);
+        for (std::size_t i = start; i < history->size(); ++i) {
+            const float y = HistoryTop + static_cast<float>(i) * HistoryRowStep - historyScroll;
+            if (y >= viewport.y + viewport.height) break;
+            if (y + HistoryRowHeight <= viewport.y) continue;
+            const auto& entry = (*history)[i];
+            const WidgetRect row{14, y, viewport.width - (limit > 0 ? 8.f : 0.f), HistoryRowHeight};
+            const bool removable = entry.id && deleteHistoryEntry;
+            const float actionWidth = removable ? 34.f : 0.f;
+            const auto hit = HistoryRowHit + static_cast<int>(historyActions.size());
+            if (entry.id) {
+                auto open = row;
+                open.width -= actionWidth;
+                addAction(open, entry.id, false);
+            }
+            const bool hot = entry.id && hoverHit == hit;
+            c.Rounded(row, 9, entry.update ? 0x5472ed : 0xffffff,
+                      (entry.update ? (hot ? .33f : .19f) : (hot ? .14f : .07f)) * alpha);
+            DrawHistoryIcon(entry, row.x + 12, y + 19, alpha);
+            const float right = row.x + row.width - 12 - actionWidth, left = row.x + 46;
+            const float timeWidth = std::min(132.f, std::max(1.f, right - left) * .5f);
+            const float sourceWidth = std::max(1.f, right - left - timeWidth - 6);
+            const float textWidth = std::max(1.f, right - left - (entry.update ? 19.f : 0.f));
+            c.Text(FitWeightedText(c, entry.source, sourceWidth, 10.5f, WidgetTextWeight::Normal),
+                   {left, y + 5, sourceWidth, 14}, 10.5f, 0xffffff, .55f * alpha);
+            c.Text(FitWeightedText(c, entry.time, timeWidth, 10.5f, WidgetTextWeight::Normal),
+                   {right - timeWidth, y + 5, timeWidth, 14}, 10.5f, 0xffffff, .55f * alpha,
+                   WidgetTextWeight::Normal, WidgetTextAlign::Right);
+            c.Text(FitWeightedText(c, entry.title, textWidth, 13, WidgetTextWeight::Semibold),
+                   {left, y + 19, textWidth, 19}, 13, 0xffffff, .96f * alpha, WidgetTextWeight::Semibold);
+            c.Text(FitWeightedText(c, entry.body, textWidth, 11, WidgetTextWeight::Normal),
+                   {left, y + 40, textWidth, 16}, 11, 0xffffff, .62f * alpha);
+            if (entry.update) {
+                c.Line(right - 6, y + 28, right - 2, y + 32, 0xffffff, .75f * alpha, 1.5f);
+                c.Line(right - 2, y + 32, right - 6, y + 36, 0xffffff, .75f * alpha, 1.5f);
+            }
+            if (removable) {
+                const WidgetRect remove{row.x + row.width - 31, y + 19, 28, 26};
+                const auto removeHit = HistoryRowHit + static_cast<int>(historyActions.size());
+                DrawToolDelete(remove, removeHit, alpha);
+                addAction(remove, entry.id, true);
+            }
+        }
+        c.PopClip();
+        DrawHistoryScroll(viewport, w, limit, historyScroll, alpha);
     }
     // Reminders shown this session, with their live todo state: complete one
     // with its circle, open it in the calendar by clicking the row.
@@ -2336,6 +2538,9 @@ struct IslandWindow::Impl {
         }
         pageDirection = direction;
         page = next;
+        hoverHit = -1;
+        SetHistoryDetail(0);
+        if (next == IslandPage::History) historyScroll = 0;
         SyncPerformance();
         pageFade.Snap(0);
         pageFade.target = 1;
@@ -2353,6 +2558,15 @@ struct IslandWindow::Impl {
         POINT local{GET_X_LPARAM(position),GET_Y_LPARAM(position)};
         ScreenToClient(hwnd,&local);
         const float scale=96.f/static_cast<float>(CanvasDpi());
+        if (expanded && page == IslandPage::History && !horizontal && local.y * scale >= HistoryTop) {
+            auto& scroll = historyDetail ? historyDetailScroll : historyScroll;
+            const float limit = historyDetail ? HistoryDetailLimit() : HistoryScrollLimit();
+            scroll = std::clamp(scroll - static_cast<float>(delta) * 48.f / WHEEL_DELTA, 0.f, limit);
+            hoverHit = -1;
+            pressed = -1;
+            if (!animating) Place();
+            return;
+        }
         const bool overToolContents=Inside({14,35,width.x-28,height.x-65},local.x*scale,local.y*scale);
         if(expanded&&ToolPage()&&!horizontal&&(overToolContents||toolInteraction.Dragging())){
             const bool files=page==IslandPage::Files;
@@ -2406,8 +2620,10 @@ struct IslandWindow::Impl {
         }
         if(expanded&&!notificationDetail){
             const float contentWidth=ToolPage()?ToolPanelWidth():
+                page==IslandPage::History?ToolPanelWidth(HistoryWidth):
                 page==IslandPage::Reminder?PageWidth:Workspace()?WorkspaceSize().width:ExpandedWidth;
             const float contentHeight=ToolPage()?ToolHeight:
+                page==IslandPage::History?HistoryHeight:
                 page==IslandPage::Reminder?ReminderHeight:Workspace()?WorkspaceSize().height:ExpandedHeight;
             canvasWidth=std::max(canvasWidth,std::min(CanvasWidth,std::ceil(contentWidth*1.18f)));
             canvasHeight=std::max(canvasHeight,std::min(CanvasHeight,std::ceil(contentHeight*1.18f)));
@@ -2466,6 +2682,7 @@ struct IslandWindow::Impl {
             else {canvas->Offset(slide,WorkspaceTop-18);Expanded(w,content);canvas->Offset(slide,0);}
             break;
         case IslandPage::Reminder: ReminderPage(w, h, content); break;
+        case IslandPage::History: HistoryView(w, h, content); break;
         case IslandPage::Clipboard: case IslandPage::Files: ToolsView(w,h,content); break;
         }
         canvas->Offset(0, 0);
@@ -2609,6 +2826,7 @@ struct IslandWindow::Impl {
         ClearNotifications();
         notificationDetail = false;
         notificationScroll = notificationContentHeight = 0;
+        SetHistoryDetail(0);
         expanded = false;
         // Join before destroying the HWND; late posted messages are ignored.
         performanceTarget = nullptr;
@@ -2667,7 +2885,7 @@ struct IslandWindow::Impl {
         if (!hwnd || expanded == next) return;
         if(next&&copyFeedback&&tools->clipboardEnabled){page=IslandPage::Clipboard;homeSelectedExplicitly=false;}
         copyFeedback=false;copiedHit=-1;KillTimer(hwnd,CopyFeedbackTimer);SyncNoticeLayer();
-        if(!next){ClearEditHint();hoveredWidget.reset();}
+        if(!next){ClearEditHint();hoveredWidget.reset();SetHistoryDetail(0);}
         StopClockFlip();GetLocalTime(&compactData.time);clockFlip.Observe(compactData.time,GetTickCount64(),false);
         if (next && notice && notice->transient && !notificationDetail) ClearNotifications();
         expanded = next;
@@ -2710,7 +2928,14 @@ struct IslandWindow::Impl {
             if(x>=12&&x<40)return 150;
             float next=40;
             if(tools->clipboardEnabled){if(x>=next&&x<next+28)return 151;next+=28;}
-            if(tools->stashEnabled&&x>=next&&x<next+28)return 152;
+            if(tools->stashEnabled){if(x>=next&&x<next+28)return 152;next+=28;}
+            if(history&&x>=next&&x<next+28)return HistoryTabHit;
+        }
+        if (page == IslandPage::History) {
+            if (historyDetail && Inside({16 + viewSlide, 34, 24, 24}, x, y)) return HistoryBackHit;
+            for (std::size_t i = 0; i < historyActions.size(); ++i)
+                if (Inside(historyActions[i].bounds, x, y)) return HistoryRowHit + static_cast<int>(i);
+            return 299;
         }
         if (page == IslandPage::Reminder) {
             if (y >= 54 && y < 78 && x >= width.x - 76) return 540;
@@ -2943,6 +3168,39 @@ struct IslandWindow::Impl {
         if(hit==150){SetPage(IslandPage::Music);return;}
         if(hit==151){SetPage(IslandPage::Clipboard);return;}
         if(hit==152){SetPage(IslandPage::Files);return;}
+        if (hit == HistoryTabHit && history) {
+            if (page == IslandPage::History && historyDetail) {
+                SetHistoryDetail(0);
+                Place();
+            } else SetPage(IslandPage::History);
+            return;
+        }
+        if (hit == HistoryBackHit && page == IslandPage::History && historyDetail) {
+            SetHistoryDetail(0);
+            Place();
+            return;
+        }
+        if (page == IslandPage::History && hit >= HistoryRowHit) {
+            const auto index = static_cast<std::size_t>(hit - HistoryRowHit);
+            if (index >= historyActions.size()) return;
+            const auto action = historyActions[index];
+            if (!HistoryEntry(action.id)) return;
+            if (action.remove) {
+                const auto remove = deleteHistoryEntry;
+                if (remove) remove(action.id);
+            } else {
+                const auto open = openHistoryEntry;
+                const HWND owner = hwnd;
+                const bool navigated = open && open(action.id);
+                if (reinterpret_cast<Impl*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this) return;
+                if (navigated) Expand(false);
+                else if (expanded && page == IslandPage::History && HistoryEntry(action.id)) {
+                    SetHistoryDetail(action.id);
+                    Place();
+                }
+            }
+            return;
+        }
         if(hit==202){tools->history.clear();clipboardOffset=0;copiedHit=-1;NotifyTools();Place();return;}
         if(hit==203){tools->files.clear();fileOffset=0;compactData.files=0;stagedCount=0;SyncFileIcons();NotifyTools();Place();return;}
         if(hit==204){CopyFiles(tools->files,hit);return;}
@@ -3300,7 +3558,10 @@ struct IslandWindow::Impl {
             const bool changed=widget!=self->hoveredWidget;
             self->UpdateEditHint(widget,l);
             const auto hit = self->Hit(l);
-            SetCursor(LoadCursorW(nullptr,(hit==150||hit==151||hit==152||hit==202||hit==203||hit==204||
+            SetCursor(LoadCursorW(nullptr,(hit==150||hit==151||hit==152||hit==HistoryTabHit||hit==HistoryBackHit||
+                (self->page==IslandPage::History&&hit>=HistoryRowHit&&hit<HistoryRowHit+static_cast<int>(self->historyActions.size()))||
+                (hit==400&&self->notice&&self->notice->update)||
+                hit==202||hit==203||hit==204||
                 (hit>=3100&&hit<3232)||(hit>=ClipboardItemFirst&&hit<ClipboardItemFirst+static_cast<int>(IslandClipboardMaxLimit))||
                 (hit>=ClipboardDeleteFirst&&hit<ClipboardDeleteFirst+static_cast<int>(IslandClipboardMaxLimit))||
                 (hit>=WorkspaceEditFirst&&hit<WorkspaceEditFirst+7))?IDC_HAND:IDC_ARROW));
@@ -3442,6 +3703,24 @@ void IslandWindow::Update(IslandPresentation view) {
 }
 void IslandWindow::Expand(bool expanded) { impl_->Expand(expanded); }
 void IslandWindow::SetTodoSource(IslandTodoSource source) { impl_->todos = std::move(source); impl_->todoCacheValid = false; }
+void IslandWindow::SetHistorySource(std::shared_ptr<const std::vector<IslandHistoryEntry>> history,
+                                    std::function<bool(std::uint64_t)> openEntry,
+                                    std::function<void(std::uint64_t)> deleteEntry) {
+    const bool similar = impl_->history == history &&
+        static_cast<bool>(impl_->deleteHistoryEntry) == static_cast<bool>(deleteEntry);
+    impl_->openHistoryEntry = std::move(openEntry);
+    impl_->deleteHistoryEntry = std::move(deleteEntry);
+    if (similar) return;
+    impl_->history = std::move(history);
+    if (impl_->page == IslandPage::History) {
+        impl_->historyActions.clear();
+        impl_->pressed = -1;
+        impl_->hoverHit = -1;
+        if (impl_->historyDetail && !impl_->HistoryEntry(impl_->historyDetail)) impl_->SetHistoryDetail(0);
+        if (!impl_->history) { impl_->SetPage(IslandPage::Music); return; }
+    }
+    if (impl_->hwnd && impl_->visible && impl_->expanded && !impl_->animating) impl_->Place();
+}
 void IslandWindow::SetWeather(dynamic_island::Weather value) {
     impl_->weather = std::move(value);
     // A running animation consumes the latest data on its next display frame.
@@ -3452,8 +3731,9 @@ void IslandWindow::RefreshTodos() {
     if (impl_->hwnd && impl_->visible && !impl_->animating && impl_->expanded && (impl_->page == IslandPage::Reminder || impl_->Workspace())) impl_->Place();
 }
 IslandPage IslandWindow::Page() const { return impl_->page; }
-bool IslandWindow::ShowNotice(const std::string& id, const std::wstring& title, const std::wstring& time) {
-    return impl_->ShowNotice(id, title, time);
+bool IslandWindow::ShowNotice(const std::string& id, const std::wstring& title, const std::wstring& time,
+                              std::function<void()> shown) {
+    return impl_->ShowNotice(id, title, time, std::move(shown));
 }
 bool IslandWindow::ShowNotification(const IslandNotification& value) { return impl_->ShowNotification(value); }
 void IslandWindow::ClearNotifications() { impl_->ClearNotifications(); }

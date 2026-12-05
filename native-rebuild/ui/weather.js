@@ -4,9 +4,12 @@ import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
 export const weatherStyles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')],['3',t('样式三','Style 3')],['4',t('样式四','Style 4')]];
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
 export const weatherCities=[['auto','自动定位'],['beijing','北京'],['shanghai','上海'],['guangzhou','广州'],
   ['shenzhen','深圳'],['hangzhou','杭州'],['chengdu','成都'],['wuhan','武汉'],['nanjing','南京']];
+const locationFailed=state=>state.weather.enabled&&state.weather.city==='auto'&&state.weatherData.error==='location';
+const locationButton=(action,label,hidden=false,disabled=false)=>
+  `<button type="button" class="settings-reset-button clock-position-button" data-action="${action}" ${hidden?'hidden':''} ${disabled?'disabled':''}>${h(label)}</button>`;
 export function weatherStatus(state) {
   if(state.weatherStatus==='saving')return '';
   if(state.weatherStatus==='loading')return t('正在读取设置...','Loading settings...');
@@ -18,11 +21,14 @@ export function weatherStatus(state) {
     rollback:t('天气组件恢复失败，请重新启用组件','Could not restore the weather widget. Enable it again.'),
   }[state.weatherError] || t('天气配置读取失败，当前使用默认设置；尚未保存','Could not load weather settings. Using defaults; not yet saved.');
   if(state.weatherLoadStatus==='recovered')return t('已从备份恢复天气配置，尚未保存到主配置','Weather settings restored from backup; not yet saved to the main configuration.');
-  if(state.weatherMaterialStatus==='transparent-fallback')return t('当前使用兼容材质','Using a compatible material.');
   if(!state.weather.enabled)return '';
-  if(state.weatherData.error)return state.weatherData.hasWeather?t('天气更新失败，显示上次天气','Weather update failed. Showing the last available weather.'):t('定位或天气不可用，请稍后刷新','Location or weather unavailable. Refresh later.');
   if(state.weatherData.loading)return t('正在获取天气...','Fetching weather...');
+  if(locationFailed(state))return state.weatherData.systemLocation==='off'?
+    t('自动定位失败。可开启 Windows 定位后重试。','Automatic location failed. Turn on Windows location and try again.'):
+    t('暂时无法自动定位，请重试。','Automatic location is temporarily unavailable. Try again.');
+  if(state.weatherData.error)return state.weatherData.hasWeather?t('天气更新失败，显示上次天气','Weather update failed. Showing the last available weather.'):t('天气暂不可用，请稍后刷新','Weather is temporarily unavailable. Refresh later.');
   if(state.weatherData.cacheWriteFailed)return t('天气已更新，本地缓存保存失败','Weather updated, but the local cache could not be saved.');
+  if(state.weatherMaterialStatus==='transparent-fallback')return t('当前使用兼容材质','Using a compatible material.');
   return '';
 }
 export function weatherNotice(state,{previousStatus,hasInlineStatus=false}={}) {
@@ -34,7 +40,9 @@ export function weatherNotice(state,{previousStatus,hasInlineStatus=false}={}) {
 export function weatherPage(state,tab='settings') {
   const description=t('在桌面显示当前天气。','Display current weather on your desktop.');
   const disabled=state.weatherStatus==='saving',p=state.weather;
+  const failed=locationFailed(state);
   const body=tab==='settings'?
+    `<div class="setting-row" data-weather-location-recovery ${failed?'':'hidden'}><label>${t('自动定位','Automatic location')}</label><div class="clock-position">${locationButton('weather-location-settings',t('打开定位设置','Open location settings'),state.weatherData.systemLocation!=='off')}${locationButton('weather-location-retry',t('重试定位','Retry location'),false,disabled||state.weatherData.loading)}</div></div>`+
     `<div class="setting-row"><label for="weather-style">${t('样式','Style')}</label>${settingsSelect('weather-style',t('样式','Style'),p.style||'1',weatherStyles(),disabled)}</div>`+
     `<div class="setting-row"><label for="weather-material">${t('材质设置','Material')}</label>${settingsSelect('weather-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`+
     glassSettingsSection('weather')+
@@ -51,6 +59,14 @@ export function syncWeatherControls(root,state) {
   });
   syncSettingsSelect(root,'weather-style',state.weather.style||'1',weatherStyles(),disabled);
   syncSettingsSelect(root,'weather-material',state.weather.material,materials(),disabled);
+  const recovery=root.querySelector('[data-weather-location-recovery]');
+  if(recovery) {
+    recovery.hidden=!locationFailed(state);
+    const settings=recovery.querySelector('[data-action="weather-location-settings"]');
+    if(settings)settings.hidden=state.weatherData.systemLocation!=='off';
+    const retry=recovery.querySelector('[data-action="weather-location-retry"]');
+    if(retry)retry.disabled=disabled||state.weatherData.loading;
+  }
   const reset=root.querySelector('[data-action="weather-reset"]');if(reset)reset.disabled=disabled;
   const status=root.querySelector('[data-settings-scope="weather"] .status');
   if(status) {

@@ -259,7 +259,6 @@ inline void IoFailureCases() {
                "restart recovers successful primary despite backup failure");
     }
     for (const auto &failure : std::vector<std::pair<std::string, Error>>{
-             {"read:data/local/todo-data.json", Error::ReadFailed},
              {"rename:data/local/todo-data.json:data/local/todo-data.json.corrupt", Error::IsolationFailed},
              {"read:data/local/todo-data.json.bak", Error::ReadFailed}}) {
         Files files;
@@ -270,6 +269,29 @@ inline void IoFailureCases() {
         auto loaded = repo.SwitchAccount("local");
         Expect(!loaded.snapshot.writable && loaded.error == failure.second, "load I/O failure fails closed");
         Expect(files.data.at("data/local/todo-data.json.bak") == seed, "load failure never changes backup");
+    }
+    {
+        const std::string primary = "data/local/todo-data.json";
+        const auto latest = Seed(utc, ",\"notes\":\"latest\"");
+        Files files;
+        files.data[primary] = latest;
+        files.data[primary + ".bak"] = seed;
+        files.fail = "read:" + primary;
+        TodoRepository repo(files, utc, "data", [] { return "retry"; });
+        const auto fallback = repo.SwitchAccount("local");
+        Expect(fallback.source == LoadSource::Backup && fallback.error == Error::ReadFailed &&
+                   !fallback.snapshot.writable && fallback.snapshot.tasks.size() == 1 &&
+                   fallback.snapshot.tasks.front().notes.empty(),
+               "unreadable primary shows the validated backup in read-only mode");
+        Expect(repo.Dispatch(Add(fallback.snapshot.scope), 0).error == Error::ReadOnly &&
+                   files.data.at(primary) == latest && files.data.at(primary + ".bak") == seed &&
+                   files.data.size() == 2,
+               "read-only fallback preserves the unreadable primary and valid backup");
+        files.fail.clear();
+        const auto retry = repo.SwitchAccount("local");
+        Expect(retry.source == LoadSource::Primary && retry.snapshot.writable &&
+                   retry.snapshot.tasks.size() == 1 && retry.snapshot.tasks.front().notes == "latest",
+               "retry returns to the latest primary and enables writes");
     }
     Files allBad;
     allBad.data["data/local/todo-data.json"] = "bad";

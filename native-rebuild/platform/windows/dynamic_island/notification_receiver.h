@@ -31,8 +31,10 @@ struct ReceivedIslandNotification {
 bool IsQQNotificationSource(std::wstring_view appUserModelId);
 bool IsQQExecutablePath(std::wstring_view path);
 bool IsWeChatExecutablePath(std::wstring_view path);
+bool MatchesInstalledNotificationApp(std::string_view source, std::wstring_view identity, std::wstring_view target);
 enum class QQNotificationAccess { Unspecified, Allowed, Denied, Unavailable };
 enum class QQNotificationChannel { Disabled, System, Attention, AccessRequired, Denied, Unavailable };
+enum class NotificationOpenOrigin { Popup, History };
 // Only existing Windows access can expose notification content. Every other
 // state uses content-free Shell attention without requesting permission.
 QQNotificationChannel SelectQQNotificationChannel(bool enabled, bool packaged,
@@ -66,9 +68,9 @@ public:
     bool RequestAccess();
     NotificationReceiverState Snapshot() const;
     std::vector<ReceivedIslandNotification> Drain();
-    // Restores an existing, verified application window. Does not execute
-    // notification-provided commands or attempt to select a conversation.
-    bool OpenApp(std::string_view source);
+    // Restores an existing application window. A history click can also open
+    // its verified Windows Start entry using locally discovered metadata.
+    bool OpenApp(std::string_view source, NotificationOpenOrigin origin = NotificationOpenOrigin::Popup);
     void Shutdown();
 private:
     struct Impl;

@@ -1,6 +1,6 @@
 # Lume health sampler - captures the state when the app feels slow.
 #
-# Lume is healthy while idle (see docs/current/memory-leak-audit-20261101.md),
+# A healthy idle sample can miss a stall that appears after long use,
 # so "slow after long use" has to be caught while it is happening. This records:
 #   - dedicated / shared GPU memory (the only visible signal of the glass WGC leak)
 #   - GDI / USER handles, kernel handles, thread count (resource-exhaustion stalls)

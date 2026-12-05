@@ -140,6 +140,16 @@ void NativeCalendarWindow::AgendaScroll(float delta){
     view_.agendaScroll=std::clamp(view_.agendaScroll+delta,0.0f,agenda_.maxScroll);Paint();
 }
 bool NativeCalendarWindow::AgendaKey(UINT key){
+    if(preferences_.theme==calendar::Theme::Todo){
+        if(key!=VK_RETURN&&key!=VK_SPACE)return false;
+        const int focus=view_.agendaFocus;
+        if(focus<0||static_cast<std::size_t>(focus/3)>=agenda_.rows.size())return false;
+        const auto& row=agenda_.rows[static_cast<std::size_t>(focus/3)];
+        const auto& target=focus%3==0?row.check:focus%3==1?row.edit:row.remove;
+        if(target.width<=0||target.height<=0)return false;
+        AgendaAction(focus);
+        return true;
+    }
     if(!view_.agendaOpen||!AgendaPane()||view_.agendaFocus<0||agenda_.rows.empty())return false;
     if(key==VK_RETURN||key==VK_SPACE){AgendaAction(view_.agendaFocus);return true;}
     const int delta=key==VK_UP?-3:key==VK_DOWN?3:key==VK_LEFT?-1:key==VK_RIGHT?1:0;

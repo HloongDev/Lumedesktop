@@ -1,6 +1,6 @@
 import {enterMusic, leaveMusic} from "./music-navigation.js";
 import {initialIslandState,reduceIslandState,unavailableIslandState} from './island-state.js';
-import {dockAnimationDurationDefault,dockReflectionDefaults,dockSummonShortcutDefault} from './dock.js';
+import {dockAnimationDurationDefault,dockReflectionDefaults,dockSummonModeDefault,dockSummonShortcutDefault} from './dock.js';
 import {initialSystemFeatureState,reduceSystemFeatureState,unavailableSystemFeatureState} from './system-feature-state.js';
 export {taskbarDisplayedPreferences} from './system-feature-state.js';
 
@@ -24,14 +24,14 @@ export const initialState = () => ({
   calendarLoadStatus: "loaded",
   reminderAvailable: null,
   calendarMaterialStatus: "inactive",
-  performance: {enabled:false,running:false,locked:false,material:"frosted-glass",width:320,height:152,style:"1",color:"#ffffff"},
-  pomodoro:{enabled:false,running:false,locked:false,material:"frosted-glass",width:320,height:152,style:"1",color:"#ffffff",
+  performance: {enabled:false,running:false,locked:false,material:"frosted-glass",width:400,height:190,style:"1",color:"#ffffff"},
+  pomodoro:{enabled:false,running:false,locked:false,material:"frosted-glass",width:400,height:190,style:"1",color:"#ffffff",
     focus:25,shortBreak:5,longBreak:15,rounds:4,autoStart:true,sound:true,phase:"focus",timing:false,round:1,completed:0,remaining:1500,instance:1,instances:1},
   pomodoroStatus:"loading",pomodoroError:"",pomodoroLoadStatus:"fresh",pomodoroMaterialStatus:"inactive",
-  countdown:{enabled:false,running:false,locked:false,material:"frosted-glass",width:320,height:152,style:"1",color:"#ffffff",accent:"#ffffff",
+  countdown:{enabled:false,running:false,locked:false,material:"frosted-glass",width:400,height:190,style:"1",color:"#ffffff",accent:"#ffffff",
     preset:"springFestival",title:"春节",date:0,yearly:false,mode:"down",days:0,set:false,instance:1,instances:1},
   countdownStatus:"loading",countdownError:"",countdownLoadStatus:"fresh",countdownMaterialStatus:"inactive",
-  moments:{enabled:false,running:false,locked:false,material:"frosted-glass",width:320,height:152,style:"1",interval:8,shuffle:false,items:[],instance:1,instances:1},
+  moments:{enabled:false,running:false,locked:false,material:"frosted-glass",width:400,height:190,style:"1",interval:8,shuffle:false,items:[],instance:1,instances:1},
   momentsStatus:"loading",momentsError:"",momentsLoadStatus:"fresh",momentsMaterialStatus:"inactive",
   performanceStatus:"loading",
   performanceError:"",
@@ -43,14 +43,14 @@ export const initialState = () => ({
   spectrumError:"",
   spectrumLoadStatus:"fresh",
   resourceSnapshot:null,
-  todayTodo:{enabled:false,running:false,locked:false,material:"frosted-glass",width:320,height:152},
+  todayTodo:{enabled:false,running:false,locked:false,material:"frosted-glass",width:400,height:190},
   todayTodoStatus:"loading",todayTodoError:"",todayTodoLoadStatus:"fresh",todayTodoMaterialStatus:"inactive",
-  almanac: {enabled:false,running:false,locked:false,material:"frosted-glass",width:320,height:152},
+  almanac: {enabled:false,running:false,locked:false,material:"frosted-glass",width:400,height:190},
   almanacStatus:"loading",
   almanacError:"",
   almanacLoadStatus:"fresh",
   almanacMaterialStatus:"inactive",
-  weather: {enabled:false,running:false,locked:false,material:"frosted-glass",city:"auto",style:"1",width:320,height:152},
+  weather: {enabled:false,running:false,locked:false,material:"frosted-glass",city:"auto",style:"1",width:400,height:190},
   weatherStatus:"loading",
   weatherError:"",
   weatherLoadStatus:"fresh",
@@ -67,7 +67,7 @@ export const initialState = () => ({
   ...initialSystemFeatureState(),
   radial:{enabled:false,running:false,visible:false,material:"liquid-glass",shortcutCode:9},
   radialStatus:"loading",radialError:"",radialLoadStatus:"fresh",radialMaterialStatus:"inactive",
-  dock:{enabled:false,running:false,material:"liquid-glass",reflection:false,...dockReflectionDefaults,screen:1,screenCount:1,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:dockAnimationDurationDefault,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,summonEnabled:false,summonShortcutCode:dockSummonShortcutDefault,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:0,added:0},
+  dock:{enabled:false,running:false,material:"liquid-glass",reflection:false,...dockReflectionDefaults,screen:1,screenCount:1,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:dockAnimationDurationDefault,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,summonEnabled:false,summonMode:dockSummonModeDefault,summonShortcutCode:dockSummonShortcutDefault,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:0,added:0},
   dockStatus:"loading",dockError:"",dockLoadStatus:"fresh",dockMaterialStatus:"inactive",
   ...initialIslandState(),
   wallpaper:{revision:-1,status:"idle",error:"",loadStatus:"fresh",playerAvailable:false,
@@ -197,7 +197,11 @@ export function reduce(state, event) {
     case "request":
       if(event.scope==="radial")return {...state,radialStatus:"saving"};
       if(event.scope==="dock")return {...state,dockStatus:"saving"};
-      if(event.scope==="wallpaper") return {...state,wallpaperStatus:"saving",wallpaperRequestRevision:state.wallpaper.revision};
+      if(event.scope==="wallpaper") {
+        if (["refresh","refreshVideos"].includes(event.key))
+          return {...state,wallpaper:{...state.wallpaper,catalogStatus:"loading",catalogError:""}};
+        return {...state,wallpaperStatus:"saving",wallpaperRequestRevision:state.wallpaper.revision};
+      }
       if (event.scope === "weather") return {...state,weatherStatus:"saving"};
       if (event.scope === "organizer") return {...state,organizerStatus:"saving",
         organizerPending:event.key==='enabled'&&typeof event.value==='boolean'?event.value:null};
@@ -233,7 +237,7 @@ export function reduce(state, event) {
         return {...state,dock:{enabled,running,material,reflection,screen:m.screen??1,screenCount:m.screenCount??1,
           reflectionRatio:m.reflectionRatio??dockReflectionDefaults.reflectionRatio,
           reflectionTransparency:m.reflectionTransparency??dockReflectionDefaults.reflectionTransparency,
-          showRunning:m.showRunning??true,runningPreview:m.runningPreview??false,animation:m.animation??false,animateRestore:m.animateRestore??true,animateLaunch:m.animateLaunch??true,animateClose:m.animateClose??true,animationDuration:m.animationDuration??dockAnimationDurationDefault,showStartMenu:m.showStartMenu??true,launchpadEnabled:m.launchpadEnabled??true,edge:m.edge??'bottom',systemTray,summonEnabled:m.summonEnabled??false,summonShortcutCode:m.summonShortcutCode??dockSummonShortcutDefault,summonHotkeyRegistered:m.summonHotkeyRegistered??false,iconScale,position,positionMode:m.positionMode??'center',positionOffset:m.positionOffset??0,bottomOffset,iconSpacing,launchpadScale:m.launchpadScale??100,launchpadIconScale:m.launchpadIconScale??100,pinned,added},
+          showRunning:m.showRunning??true,runningPreview:m.runningPreview??false,animation:m.animation??false,animateRestore:m.animateRestore??true,animateLaunch:m.animateLaunch??true,animateClose:m.animateClose??true,animationDuration:m.animationDuration??dockAnimationDurationDefault,showStartMenu:m.showStartMenu??true,launchpadEnabled:m.launchpadEnabled??true,edge:m.edge??'bottom',systemTray,summonEnabled:m.summonEnabled??false,summonMode:m.summonMode??dockSummonModeDefault,summonShortcutCode:m.summonShortcutCode??dockSummonShortcutDefault,summonHotkeyRegistered:m.summonHotkeyRegistered??false,iconScale,position,positionMode:m.positionMode??'center',positionOffset:m.positionOffset??0,bottomOffset,iconSpacing,launchpadScale:m.launchpadScale??100,launchpadIconScale:m.launchpadIconScale??100,pinned,added},
           dockError:m.error,dockLoadStatus:m.loadStatus,dockMaterialStatus:m.materialStatus,
           dockStatus:pending?"saving":failed?"error":m.saved?"saved":m.loadStatus==="recovered"?"recovered":"idle"};
       }
@@ -284,7 +288,7 @@ export function reduce(state, event) {
       }
       if(m.type==="organizer-state") {
         const pending=state.organizerStatus==="saving"&&m.result==="snapshot";
-        return {...state,organizer:{enabled:m.enabled,running:m.running,locked:m.locked,material:m.material,width:m.width,height:m.height,title:m.title,count:m.count,mode:m.mode,layout:m.layout,iconScale:m.iconScale??100,iconSpacing:m.iconSpacing??8,showNames:m.showNames??true,instance:m.instance??1,instances:m.instances??1,collectNew:m.collectNew??true,collections:m.collections.map(collection=>({...collection}))},
+        return {...state,organizer:{enabled:m.enabled,running:m.running,locked:m.locked,material:m.material,width:m.width,height:m.height,title:m.title,count:m.count,mode:m.mode,layout:m.layout,iconScale:m.iconScale??100,iconSpacing:m.iconSpacing??8,showNames:m.showNames??true,instance:m.instance??1,instances:m.instances??1,collectNew:m.collectNew??true,selectedCollectionId:m.selectedCollectionId??'default',collections:m.collections.map(collection=>({...collection}))},
           organizerError:m.error,organizerLoadStatus:m.loadStatus,organizerMaterialStatus:m.materialStatus,
           organizerPending:pending?state.organizerPending:null,
           organizerStatus:pending?"saving":m.error||m.loadStatus==="failed"?"error":m.saved?"saved":m.loadStatus==="recovered"?"recovered":"idle"};

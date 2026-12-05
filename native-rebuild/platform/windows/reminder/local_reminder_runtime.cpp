@@ -206,12 +206,13 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
                     }
                     bool committed = false;
                     bool attempted = false;
-                    const bool shown = presenter->Show(Notice(task, *ports.time, now), appearance, [&] {
+                    const auto notice = Notice(task, *ports.time, now);
+                    const bool shown = presenter->Show(notice, appearance, [&] {
                         attempted = true;
                         if (!Allowed()) quietKeys.push_back({task.id, *task.reminderAt});
                         committed = ledger.MarkHandled({{task.id, *task.reminderAt}});
                         return committed;
-                    });
+                    }, [&] { if (ports.presented) ports.presented(notice); });
                     if (!shown) {
                         error = !attempted || committed
                             ? LocalReminderError::PresenterFailed : LocalReminderError::LedgerWriteFailed;

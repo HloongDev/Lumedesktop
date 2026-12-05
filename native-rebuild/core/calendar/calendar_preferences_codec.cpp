@@ -155,6 +155,21 @@ bool CalendarPreferencesCodec::Decode(const std::string& text, Preferences& out)
         for (std::size_t i = 0; i < kProfilesBeforeSquares; ++i) parsed.appearances[i] = legacyShared;
         parsed.appearances[island] = legacyIsland;
     }
+    // Keep the geometry that older files displayed in 1.1.5. The larger
+    // defaults in Preferences are for newly created calendars.
+    constexpr int previousCompactWidth = 320;
+    constexpr int previousCompactHeight = 152;
+    constexpr int previousSquareSize = 152;
+    const auto island = ThemeProfileIndex(Theme::Island);
+    if (profileFields[island] == 0) {
+        parsed.profiles[island].width = previousCompactWidth;
+        parsed.profiles[island].height = previousCompactHeight;
+    }
+    for (std::size_t i = kProfilesBeforeSquares; i < profileFields.size(); ++i) {
+        if (profileFields[i] != 0) continue;
+        parsed.profiles[i].width = previousSquareSize;
+        parsed.profiles[i].height = previousSquareSize;
+    }
     if (schemaVersion == 1) {
         for (auto& profile : parsed.profiles) {
             if (profile.hasPosition && profile.width == 320 && profile.height == 320)
@@ -162,24 +177,22 @@ bool CalendarPreferencesCodec::Decode(const std::string& text, Preferences& out)
         }
     }
     if (schemaVersion < 4) {
-        // Before version 4 these two themes started at 820x500. A calendar
-        // still at that size was never resized, so it takes the new one.
+        // Preserve the historical 1.1.5 mapping of the old 820x500 start.
         for (const auto theme : {Theme::Spacious, Theme::Split}) {
             auto& profile = parsed.profiles[static_cast<std::size_t>(ThemeProfileIndex(theme))];
             if (profile.width == 820 && profile.height == 500) {
-                profile.width = kCompactWidth;
-                profile.height = kCompactHeight;
+                profile.width = previousCompactWidth;
+                profile.height = previousCompactHeight;
             }
         }
     }
     if (schemaVersion < 5) {
-        // Version 4 started every theme but the todo board at 480x260. One
-        // still at that size was never resized, so it takes the shared strip.
+        // Keep the strip size that 1.1.5 showed for the version 4 default.
         for (const auto theme : {Theme::Spacious, Theme::Split, Theme::Island}) {
             auto& profile = parsed.profiles[static_cast<std::size_t>(ThemeProfileIndex(theme))];
             if (profile.width == 480 && profile.height == 260) {
-                profile.width = kCompactWidth;
-                profile.height = kCompactHeight;
+                profile.width = previousCompactWidth;
+                profile.height = previousCompactHeight;
             }
         }
     }

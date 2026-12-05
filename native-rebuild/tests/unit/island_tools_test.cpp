@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -228,11 +229,73 @@ void ToolsPreferencesScenario(){
      std::filesystem::remove(embedded);std::filesystem::remove_all(images);if(com)CoUninitialize();}
     std::filesystem::remove(file);std::filesystem::remove(folder);
 }
+void PendingImagesScenario(){
+    const auto folder=std::filesystem::temp_directory_path()/(L"LumeToolsPending-"+std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::create_directory(folder);
+    const auto file=folder/L"history.dat";
+    const auto images=folder/L"history.dat.images";
+    const auto addImage=[](IslandToolsData& tools,unsigned char shade){
+        BITMAPINFOHEADER header{};
+        header.biSize=sizeof(header);header.biWidth=1;header.biHeight=-1;header.biPlanes=1;header.biBitCount=32;header.biSizeImage=4;
+        IslandClip clip;clip.kind=IslandClip::Kind::Image;clip.imageWidth=clip.imageHeight=1;
+        clip.image.resize(sizeof(header)+header.biSizeImage,shade);
+        std::memcpy(clip.image.data(),&header,sizeof(header));
+        auto thumbnail=std::make_shared<WidgetBitmap>();
+        thumbnail->width=thumbnail->height=1;
+        thumbnail->pixels.push_back(0xff000000u|static_cast<std::uint32_t>(shade)*0x010101u);
+        clip.thumbnail=std::move(thumbnail);
+        Check(tools.Remember(std::move(clip)),"pending image fixture records");
+        return tools.history.front();
+    };
+    const auto blockImages=[&]{
+        std::ofstream blocker(images,std::ios::binary);
+        Check(static_cast<bool>(blocker),"fixture blocks creation of the image directory");
+    };
+    blockImages();
+    std::uint64_t survivingId=0;
+    std::vector<unsigned char> expected;
+    {
+        IslandToolsData tools(file);
+        tools.ApplyPreferences(true,true,1);
+        const auto evicted=addImage(tools,0x11);
+        tools.Flush();
+        Check(!evicted->ImageData().empty(),"a retained image is readable after a failed write");
+        const auto removed=addImage(tools,0x22);
+        Check(!tools.FindClip(evicted->id)&&evicted->ImageData().empty(),"eviction releases a failed pending image");
+        Check(tools.RemoveClip(removed->id)&&removed->ImageData().empty(),"deleting an image releases its pending bytes");
+        const auto cleared=addImage(tools,0x33);
+        tools.history.clear();
+        tools.Changed();
+        Check(cleared->ImageData().empty(),"clearing history releases pending images");
+        const auto survivor=addImage(tools,0x44);
+        tools.Flush();
+        survivingId=survivor->id;
+        expected=survivor->ImageData();
+        Check(!expected.empty(),"the latest failed write retains its image for retry");
+        Check(std::filesystem::remove(images),"fixture unblocks the image directory");
+        tools.Changed();
+        tools.Flush();
+        Check(std::filesystem::is_regular_file(images/(std::to_wstring(survivingId)+L".bin"))&&
+              survivor->ImageData()==expected,"the worker retries and preserves the surviving image bytes");
+        Check(std::distance(std::filesystem::directory_iterator(images),std::filesystem::directory_iterator{})==1,
+              "recovery does not write evicted or deleted images");
+    }
+    {
+        IslandToolsData restored(file);
+        const auto image=restored.FindClip(survivingId);
+        Check(restored.history.size()==1&&image&&image->ImageData()==expected,"the retried image survives restart");
+    }
+    std::filesystem::remove(images/(std::to_wstring(survivingId)+L".bin"));
+    std::filesystem::remove(images);
+    std::filesystem::remove(file);
+    std::filesystem::remove(folder);
+}
 void Scenario(){
     Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM initializes");
     Gdiplus::GdiplusStartupInput graphics;ULONG_PTR token=0;
     Check(Gdiplus::GdiplusStartup(&token,&graphics,nullptr)==Gdiplus::Ok,"PNG encoder starts");
     ToolsPreferencesScenario();
+    PendingImagesScenario();
     {
         WidgetCanvas canvas;WidgetBitmap mark;
         Check(canvas.Begin(32,32,192)&&canvas.ImageResource(6209,{0,0,32,32})&&canvas.Finish(mark),"extracted Lume mark decodes from the product resource");

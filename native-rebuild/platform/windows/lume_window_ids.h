@@ -20,7 +20,7 @@ inline constexpr wchar_t DesktopBottomProp[] = L"LumeDesktopBottom";
 // above every ordinary widget and below the Dock, whatever was clicked last.
 inline constexpr wchar_t DesktopShelfProp[] = L"LumeDesktopShelf";
 // A Lume window that takes dropped files (the island's file tray, the 时光
-// widget): an icon dragged out of the organizer is handed to it as a file,
+// widget, the Dock icon layer): an icon dragged out of the organizer is handed to it as a file,
 // as to another program, instead of being kept back as over the desktop.
 inline constexpr wchar_t FileDropProp[] = L"LumeFileDrop";
 // On a click-through display window: the desktop widget it draws for. It
@@ -32,6 +32,9 @@ inline constexpr wchar_t GlassOwnerProp[] = L"LumeGlassOwner";
 inline constexpr wchar_t GlassSurfaceOwnerProp[] = L"LumeGlassSurfaceOwner";
 // Coalesces UI requests while the material's own thread is busy rendering.
 inline constexpr wchar_t GlassRestackPendingProp[] = L"LumeGlassRestackPending";
+// The icon HWND supplies the stable length of the Dock's frosted canvas.
+inline constexpr wchar_t DockHorizontalStageProp[] = L"LumeDockHorizontalStage";
+inline constexpr wchar_t DockVerticalStageProp[] = L"LumeDockVerticalStage";
 // Runtime-only display policy; never changes the persisted enabled preference.
 inline constexpr wchar_t LayerSuppressedProp[] = L"LumeLayerSuppressed";
 inline constexpr wchar_t LayerRoleProp[] = L"LumeLayerRole";

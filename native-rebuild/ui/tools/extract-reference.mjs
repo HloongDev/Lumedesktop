@@ -103,8 +103,9 @@ fs.copyFileSync(
   output + "/assets/black-texture.webp",
 );
 for (const [skin, fonts] of [
-  ["Mond", ["Quicksand.otf"]],
-  ["Inside Dream", ["Allura.otf"]],
+  ["Welfare", ["GeosansLight.ttf", "Ruthligos.ttf"]],
+  ["Mond", ["Anurati.otf", "Quicksand.otf"]],
+  ["Inside Dream", ["Allura.otf", "Futurist Fixed-width.ttf"]],
 ])
   for (const font of fonts)
     fs.copyFileSync(
@@ -116,5 +117,5 @@ for (const [skin, fonts] of [
       output + "/assets/fonts/" + font,
     );
 console.log(
-  "Extracted original titlebar and card CSS, texture and two clock fonts. Official covers are loaded from the catalog at runtime.",
+  "Extracted original titlebar and card CSS, texture and six clock fonts. Official covers are loaded from the catalog at runtime.",
 );

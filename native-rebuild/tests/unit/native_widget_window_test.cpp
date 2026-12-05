@@ -728,8 +728,9 @@ int main(int argc,char** argv){
     if(std::getenv("LUME_WIDGET_DRAG_TRACE"))
         std::cout<<"widget DPI awareness before="<<initialAwareness
             <<" after="<<GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext())<<'\n';
-    if(argc==2&&std::string(argv[1])=="--compatible-fallback"){
-        Expect(!GetModuleHandleW(L"LumeGlass.dll"),"fallback probe starts without material DLL");
+    const bool materialHit=argc==2&&std::string(argv[1])=="--material-hit";
+    if(materialHit||(argc==2&&std::string(argv[1])=="--compatible-fallback")){
+        if(!materialHit)Expect(!GetModuleHandleW(L"LumeGlass.dll"),"fallback probe starts without material DLL");
         const auto previous=GetThreadDesktop(GetCurrentThreadId());
         const auto name=L"LumeFallbackTest-"+std::to_wstring(GetCurrentProcessId());
         const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
@@ -739,11 +740,13 @@ int main(int argc,char** argv){
         {
             lume::widget::Limits limits{220,160,220,160,220,160};
             WidgetWindowPorts ports;ports.materialBottomInset=[](float,float){return 20u;};ports.showCloseButton=false;
+            bool menuOpened=false;
+            ports.menu=[&](HWND,POINT,const auto& current){menuOpened=current.transparent;return 0u;};
             NativeWidgetWindow window(GetModuleHandleW(nullptr),L"Transparent fallback test",limits,ports);
             auto prefs=lume::widget::Defaults(limits);prefs.enabled=true;
             Expect(window.Configure(prefs)&&window.Start(),"real widget starts when capture backend is unavailable");
             for(int i=0;i<30;++i){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(5);}
-            Expect(window.MaterialState()==WidgetMaterialState::TransparentFallback&&!GetModuleHandleW(L"LumeGlass.dll"),"missing backend reports transparent fallback");
+            if(!materialHit)Expect(window.MaterialState()==WidgetMaterialState::TransparentFallback&&!GetModuleHandleW(L"LumeGlass.dll"),"missing backend reports transparent fallback");
             RECT size{};GetClientRect(window.Handle(),&size);BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
             info.bmiHeader.biWidth=size.right;info.bmiHeader.biHeight=-size.bottom;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
             void* bits=nullptr;const auto dc=CreateCompatibleDC(nullptr);const auto dib=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);const auto old=SelectObject(dc,dib);
@@ -757,10 +760,34 @@ int main(int argc,char** argv){
                 Expect(SendMessageW(window.Handle(),WM_NCHITTEST,0,MAKELPARAM(center.x,center.y))==HTCLIENT,"blank widget body accepts mouse input");
                 Expect((pixels[0]>>24)==0&&(pixels[(size.bottom-1)*size.right+size.right/2]>>24)==0,"fallback preserves rounded corners and the reserved bottom strip");
             }
+            if(materialHit){
+                const HWND hwnd=window.Handle();
+                RECT before{},after{};GetWindowRect(hwnd,&before);
+                const auto glassBounds=window.PreferredBounds();
+                prefs=glassBounds;prefs.transparent=true;prefs.frosted=false;
+                Expect(window.Configure(prefs)&&window.MaterialState()==WidgetMaterialState::Detached,"no glass backend is active for none");
+                GetWindowRect(hwnd,&after);Expect(EqualRect(&before,&after),"switching material preserves widget placement");
+                const POINT client{size.right/2,size.bottom/2};POINT point=client;ClientToScreen(hwnd,&point);
+                const LPARAM here=MAKELPARAM(point.x,point.y),local=MAKELPARAM(client.x,client.y);
+                Expect(WindowFromPoint(point)==hwnd,"Windows routes empty panel space to the widget");
+                SendMessageW(hwnd,WM_MOUSEMOVE,0,local);
+                SendMessageW(hwnd,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);GdiFlush();
+                const auto* pixels=static_cast<const unsigned*>(bits);
+                Expect((pixels[client.y*size.right+client.x]>>24)==1&&(pixels[0]>>24)==0&&
+                    (pixels[(size.bottom-1)*size.right+client.x]>>24)==0,"empty body stays visually clear on hover; corners and bottom strip remain open");
+                SendMessageW(WindowFromPoint(point),WM_CONTEXTMENU,reinterpret_cast<WPARAM>(hwnd),here);
+                Expect(menuOpened,"context menu opens on empty space with the current material");
+                originalProcedure=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwnd,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(ObserveDrag)));
+                SendMessageW(WindowFromPoint(point),WM_LBUTTONDOWN,MK_LBUTTON,local);
+                SetWindowLongPtrW(hwnd,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(originalProcedure));
+                Expect(dragCount==1&&dragPoint==here,"empty space starts a system drag at the pointer");
+            }
             SelectObject(dc,old);DeleteObject(dib);DeleteDC(dc);window.Stop();
         }
         CoUninitialize();SetThreadDesktop(previous);CloseDesktop(desktop);
-        std::cout<<"COMPATIBLE_WIDGET_PASS missingCapture=verified bodyAlpha=1 hitTest=client cornersAndBottom=transparent\n";return 0;
+        if(materialHit)std::cout<<"MATERIAL_HIT_PASS geometry=unchanged bodyAlpha=1 menu=1 drag=1 glass=detached\n";
+        else std::cout<<"COMPATIBLE_WIDGET_PASS missingCapture=verified bodyAlpha=1 hitTest=client cornersAndBottom=transparent\n";
+        return 0;
     }
     Expect(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM");
     if(argc==2&&std::string(argv[1])=="--desktop-level"){

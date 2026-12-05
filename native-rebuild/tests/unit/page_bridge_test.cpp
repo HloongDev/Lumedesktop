@@ -18,6 +18,13 @@ void Expect(bool value, const char* message) {
 }
 
 void TestExactVersionedCommands() {
+    Expect(ParsePageCommand(L"v1|organizer|instance|1") == PageCommand::OrganizerInstanceFirst &&
+           lume::ui::ParsePageJson(L"\"v1|organizer|instance|64\"") == PageCommand::OrganizerInstanceLast,
+           "organizer instance commands reach every collection the model can store");
+    Expect(ParsePageCommand(L"v1|organizer|instance|0") == PageCommand::Invalid &&
+           ParsePageCommand(L"v1|organizer|instance|65") == PageCommand::Invalid &&
+           ParsePageCommand(L"v1|clock|instance|17") == PageCommand::Invalid,
+           "organizer capacity changes neither protocol bounds nor other widgets' limits");
     Expect(ParsePageCommand(L"v1|dynamicIsland|calendarStyle|chinese-almanac") == PageCommand::IslandCalendarChineseAlmanac,
            "calendar style is accepted by the maximum message length guard");
     Expect(ParsePageCommand(L"v1|dynamicIsland|countdownStyle|standard") == PageCommand::IslandCountdownStandard &&
@@ -30,6 +37,14 @@ void TestExactVersionedCommands() {
            "Dock summon enable command");
     Expect(ParsePageCommand(L"v1|dock|summonEnabled|false") == PageCommand::DockSummonDisable,
            "Dock summon disable command");
+    Expect(ParsePageCommand(L"v1|dock|summonMode|shortcut") == PageCommand::DockSummonShortcutMode &&
+           lume::ui::ParsePageJson(L"\"v1|dock|summonMode|edge\"") == PageCommand::DockSummonEdgeMode,
+           "Dock summon accepts shortcut and edge modes through the page bridge");
+    for (const auto* message : {L"v1|dock|summonMode|both", L"v1|dock|summonMode|Edge",
+                                L"v1|dock|summonMode|edge|extra"}) {
+        Expect(ParsePageCommand(message) == PageCommand::Invalid,
+               "Dock summon rejects unknown modes, wrong case, and trailing fields");
+    }
     Expect(ParsePageCommand(L"v1|dock|summonCapture|true") == PageCommand::DockSummonCaptureBegin &&
            ParsePageCommand(L"v1|dock|summonCapture|false") == PageCommand::DockSummonCaptureEnd,
            "Dock shortcut recording pauses and resumes global registration");
@@ -164,7 +179,8 @@ void TestExactVersionedCommands() {
     Expect(ParsePageCommand(L"v1|organizer|iconSpacing|0")==PageCommand::OrganizerIconSpacingFirst&&
            ParsePageCommand(L"v1|organizer|iconSpacing|24")==PageCommand::OrganizerIconSpacingLast&&
            ParsePageCommand(L"v1|organizer|showNames|true")==PageCommand::OrganizerShowNamesOn&&
-           ParsePageCommand(L"v1|organizer|showNames|false")==PageCommand::OrganizerShowNamesOff,
+           ParsePageCommand(L"v1|organizer|showNames|false")==PageCommand::OrganizerShowNamesOff&&
+           ParsePageCommand(L"v1|organizer|rename")==PageCommand::OrganizerRename,
            "organizer spacing and name visibility commands map to their native settings");
     for(const auto* message:{L"v1|organizer|iconSpacing|-1",L"v1|organizer|iconSpacing|25",
         L"v1|organizer|iconSpacing|08",L"v1|organizer|showNames|1",L"v1|organizer|showNames|False"})

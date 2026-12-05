@@ -294,6 +294,7 @@ public:
     } catch (const winrt::hresult_error& error) {
       capture->retryAfter = GetTickCount64() + 1000;
       capture->failed = true;
+      lume_glass::StopOnPersistentCaptureFailure(error.code());
       LogNative("WindowCapture", error.code());
       return capture;
     } catch (...) {
@@ -378,6 +379,7 @@ public:
     } catch (const winrt::hresult_error& error) {
       capture->retryAfter=GetTickCount64()+1000;
       capture->failed = true;
+      lume_glass::StopOnPersistentCaptureFailure(error.code());
       LogNative("WindowCaptureUpdate", error.code());
       return false;
     } catch (...) {

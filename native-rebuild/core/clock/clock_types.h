@@ -5,8 +5,8 @@
 #include <string_view>
 
 namespace lume::clock {
-// From AnalogClassic on they are square card clocks: they always sit on a
-// material. CityCard shows the time, the time zone's city and the date.
+// From AnalogClassic on they are square card clocks. CityCard shows the time,
+// the time zone's city and the date.
 // SevenSegment and Pixel are retired: their slots stay so that saved profiles
 // keep their places, and a clock still set to one of them shows Simple.
 enum class Style { Welfare, Mond, InsideDream, SevenSegment, Pixel, Simple, LargeDate,
@@ -24,6 +24,7 @@ struct Appearance {
     bool customColor = false;
     bool locked = false;
     int material = kMaterialNone;
+    bool legacySize = false;
 };
 // Create asks for another time widget; like OpenSettings it is answered by
 // the widget's session, not its controller.
@@ -41,7 +42,7 @@ constexpr bool ShowsSeconds(Style style) {
         style == Style::AnalogClassic || style == Style::AnalogMinimal || style == Style::AnalogSquare;
 }
 constexpr bool ValidMaterial(Style style, int material) {
-    return material >= (IsCard(style) ? kMaterialLiquid : kMaterialNone) && material <= kMaterialFrosted;
+    return Index(style) < kStyleCount && material >= kMaterialNone && material <= kMaterialFrosted;
 }
 inline bool ValidStyle(std::string_view value) {
     return value == "welfare" || value == "mond" || value == "insideDream" || value == "sevenSegment" ||

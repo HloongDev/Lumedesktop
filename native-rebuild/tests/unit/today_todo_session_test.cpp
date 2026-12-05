@@ -110,7 +110,7 @@ int main(int argc,char** argv){try{
  port.dispatch=[&](const todo::Command& c){++dispatched;if(failTask){todo::CommandResult result;result.error=todo::Error::WriteFailed;return result;}return dispatch(c);};
  const bool preview=argc>1&&std::string(argv[1])=="--preview";
  if(preview)menuPreview=root/"today-todo-menu.bmp";
- HWND background=nullptr;auto prefs=widget::Defaults({320,152,320,152,720,720});
+ HWND background=nullptr;auto prefs=widget::Defaults({400,190,320,152,720,720});
  if(preview){
   WNDCLASSW cls{};cls.lpfnWndProc=Backdrop;cls.hInstance=GetModuleHandleW(nullptr);cls.lpszClassName=L"LumeTodayTodoPreviewBackdrop";RegisterClassW(&cls);
   const int x=GetSystemMetrics(SM_CXSCREEN)/2-210,y=GetSystemMetrics(SM_CYSCREEN)/2-190;
@@ -124,7 +124,7 @@ int main(int argc,char** argv){try{
   Check(session.Restore()&&!session.Running(),"disabled widget creates no window or timer");
   Check(!session.HandlePage(ui::PageCommand::WeatherEnable),"independent command boundary");
   auto reply=session.HandlePage(ui::PageCommand::TodayTodoEnable);Check(reply&&session.Running()&&session.DisplayedDate()==today,"enable today native window");
-  Check(session.Snapshot().width==320&&session.Snapshot().height==152,"same weather default");
+  Check(session.Snapshot().width==400&&session.Snapshot().height==190,"same enlarged weather default");
   if(preview){
    SetWindowPos(background,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
    desktop_level::Select(session.Handle());
@@ -136,12 +136,14 @@ int main(int argc,char** argv){try{
    SetWindowPos(background,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
    std::cout<<"PREVIEW="<<(root/"today-todo.bmp").u8string()<<'\n';}
   const auto markComplete=[&]{todo::Command c;c.scope=repository.Read().scope;c.id=completed;c.type=todo::CommandType::Complete;Check(repository.Dispatch(c).ok,"restore completed scroll target");};
+  // The last row's checkbox is at y=150 when the 190-DIP viewport is scrolled to its end.
+  constexpr int lastCheckboxY=150;
   SendMessageW(session.Handle(),WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-WHEEL_DELTA)),0);
-  Click(session.Handle(),31,112);Check(completeCount()==0,"wheel scroll maps last visible checkbox to completed task");markComplete();
+  Click(session.Handle(),31,lastCheckboxY);Check(completeCount()==0,"wheel scroll maps last visible checkbox to completed task");markComplete();
   SendMessageW(session.Handle(),WM_KEYDOWN,VK_HOME,0);
   SendMessageW(session.Handle(),WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-WHEEL_DELTA/2)),0);
   SendMessageW(session.Handle(),WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-WHEEL_DELTA/2)),0);
-  Click(session.Handle(),31,112);Check(completeCount()==0,"fractional wheel deltas scroll directly without a scrollbar");markComplete();
+  Click(session.Handle(),31,lastCheckboxY);Check(completeCount()==0,"fractional wheel deltas scroll directly without a scrollbar");markComplete();
   const auto resizeDpi=GetDpiForWindow(session.Handle());SendMessageW(session.Handle(),WM_ENTERSIZEMOVE,0,0);
   SetWindowPos(session.Handle(),nullptr,0,0,MulDiv(480,resizeDpi,96),MulDiv(300,resizeDpi,96),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
   SendMessageW(session.Handle(),WM_EXITSIZEMOVE,0,0);
@@ -175,6 +177,8 @@ int main(int argc,char** argv){try{
   SheetSave(editor,"add",R"({"title":"菜单新建的今日待办","date":")"+todo::SheetDate(today)+R"(","allDay":true,"days":1})");Pump(60);
   Check(!IsWindow(editor)&&repository.Read().tasks.size()==countBeforeCreate+1,"new task saves directly into shared repository");
   Check(repository.Read().tasks.back().day==std::optional<calendar::Date>{today},"new task defaults to today");
+  reply=session.HandlePage(ui::PageCommand::TodayTodoFrostedGlass);
+  Check(reply&&session.Snapshot().frosted,"save a known material before testing a write failure");
   files.fail=true;reply=session.HandlePage(ui::PageCommand::TodayTodoLiquidGlass);Check(reply&&reply->find(L"\"error\":\"save\"")!=std::wstring::npos&&session.Snapshot().frosted&&session.Running(),"preference failure rolls back material");files.fail=false;
   const auto total=repository.Read().tasks.size();session.HandlePage(ui::PageCommand::TodayTodoReset);Check(repository.Read().tasks.size()==total,"reset never removes calendar tasks");
   Menu(session.Handle(),true,0);const auto closingEditor=Editor(session.Handle());Check(closingEditor!=nullptr,"editor opened before disabling widget");
@@ -193,12 +197,14 @@ int main(int argc,char** argv){try{
  }
  {
   Files routedFiles;widget::PreferencesStore routedStore(routedFiles,{320,152,320,152,720,720});
-  auto routedPrefs=widget::Defaults({320,152,320,152,720,720});routedPrefs.enabled=true;
+  auto routedPrefs=widget::Defaults({320,152,320,152,720,720});routedPrefs.enabled=true;routedPrefs.frosted=true;
   Check(routedStore.Save("routed",routedPrefs),"seed routed checklist");
   struct Request{std::string id;calendar::Date date{};HWND owner=nullptr;};std::vector<Request> requests;
   shell::TodayTodoSession routed(GetModuleHandleW(nullptr),"routed",{},[]{},port,&routedFiles,
    [&](const std::string& id,calendar::Date date,HWND owner){requests.push_back({id,date,owner});});
   Check(routed.Restore()&&Checklists().size()==1,"restore checklist with shared-editor routing");
+  Check(routed.Snapshot().width==320&&routed.Snapshot().height==152&&routed.Snapshot().frosted,
+        "1.1.5 checklist restores its existing size and material");
   const auto owner=routed.Handle();Menu(owner,false,0);
   Check(requests.size()==1&&requests.back().id.empty()&&requests.back().date==today&&requests.back().owner==owner,
         "new task routes to the shared editor with its date and checklist owner");

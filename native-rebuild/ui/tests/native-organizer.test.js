@@ -25,12 +25,12 @@ test('temporarily hidden radial menu and notes stay out of catalogs and search',
 });
 test('organizer bridge and state use a strict native contract',()=>{
   const sent=[];const bridge=createBridge({postMessage:value=>sent.push(value)});
-  for(const c of [['enabled',true],['enabled',false],['material','frosted-glass'],['material','liquid-glass'],['reset']])
+  for(const c of [['enabled',true],['enabled',false],['material','frosted-glass'],['material','liquid-glass'],['reset'],['rename']])
     assert.equal(bridge.send('organizer',...c),true);
   assert.equal(validHostMessage(message()),true);assert.equal(validHostMessage({version:1,type:'navigate',page:'organizer'}),true);
   for(const fields of [{width:119},{width:1201},{height:215},{count:-1},{count:1.5},{count:Number.MAX_SAFE_INTEGER+1},{mode:'other'},{layout:'grid'},{title:''},{extra:true},{saved:true},
     {material:'solid'},{error:'arbitrary'}])assert.equal(validHostMessage(message(fields)),false,JSON.stringify(fields));
-  assert.deepEqual(sent,['v1|organizer|enabled|true','v1|organizer|enabled|false','v1|organizer|material|frosted-glass','v1|organizer|material|liquid-glass','v1|organizer|reset']);
+  assert.deepEqual(sent,['v1|organizer|enabled|true','v1|organizer|enabled|false','v1|organizer|material|frosted-glass','v1|organizer|material|liquid-glass','v1|organizer|reset','v1|organizer|rename']);
   let state=reduce(initialState(),{type:'request',scope:'organizer'});assert.equal(state.organizerStatus,'saving');
   state=reduce(state,{type:'host',message:message({enabled:true,running:true,count:3,title:'资料'})});
   assert.equal(state.organizerStatus,'saving');
@@ -127,6 +127,28 @@ test('large organizer counts reach subscribers and finish pending requests',()=>
   }
   unsubscribe();
 });
+test('organizer validates selected collection data separately from the module switch',()=>{
+  const primary={id:'default',title:'桌面',enabled:true,running:true,count:3};
+  const files={id:'d0c00000-0000-4000-8000-000000000002',title:'文件',enabled:true,running:true,count:7};
+  const selected=message({title:files.title,count:files.count,instance:2,instances:2,
+    enabled:true,running:true,selectedCollectionId:files.id,collections:[primary,files]});
+  let receive;
+  const bridge=createBridge({addEventListener:(_,listener)=>{receive=listener;},removeEventListener:()=>{}});
+  const delivered=[];
+  const unsubscribe=bridge.subscribe(host=>delivered.push(host));
+  receive({data:selected});
+  assert.deepEqual(delivered,[selected],'selection must reach the page with both independent collection records');
+  for(const invalid of [
+    {selectedCollectionId:'default'},{selectedCollectionId:'d0c00000-0000-4000-8000-000000000003'},
+    {selectedCollectionId:null},{selectedCollectionId:2},{title:primary.title},{count:primary.count},
+    {enabled:false},{collections:[files]},
+  ]) assert.equal(validHostMessage({...selected,...invalid}),false,JSON.stringify(invalid));
+  const legacy={...selected,title:primary.title,count:primary.count,instance:1};
+  delete legacy.selectedCollectionId;
+  assert.equal(validHostMessage(legacy),true,'legacy snapshots still describe the default collection');
+  assert.equal(validHostMessage({...legacy,title:files.title,count:files.count}),false);
+  unsubscribe();
+});
 test('organizer settings explain reference-only removal and confirmed state',()=>{
   const state=reduce(initialState(),{type:'host',message:message({enabled:true,running:true,count:7,locked:true,material:'frosted-glass',width:520,height:400})});
   const html=organizerPage(state);
@@ -135,7 +157,7 @@ test('organizer settings explain reference-only removal and confirmed state',()=
   assert.match(html,/data-select-value="frosted-glass"/);
   const details=organizerPage(state,'details');
   assert.match(details,/显示方式.*折叠或展开.*列表或图标/);
-  assert.match(details,/删除设置.*移除图标.*原文件保留/);
+  assert.match(details,/右键图标.*删除设置.*移出收纳.*保留原文件/);
   assert.match(details,/删除图标.*确认.*回收站/);
   assert.doesNotMatch(html,/未接入/);
   const pending=reduce(state,{type:'request',scope:'organizer'});
@@ -154,7 +176,9 @@ test('organizer settings omit collected-item statistics while retaining controls
       const html=organizerPage(state);
       assert.equal(state.organizer.count,count,'native count data is still retained');
       assert.doesNotMatch(html,/已收纳项目|Collected items|\d+ 个项目|\d+ items?/);
-      assert.equal((html.match(/class="setting-row"/g)||[]).length,5,'settings expose material, size, spacing, name visibility and collecting new icons');
+      assert.equal((html.match(/class="setting-row(?:\s|")/g)||[]).length,6,'settings expose name, material, size, spacing, name visibility and collecting new icons');
+      assert.match(html,/data-organizer-title[\s\S]*id="organizer-material"/);
+      assert.doesNotMatch(html,/data-action="organizer-rename"/);
       assert.ok(html.indexOf('id="organizer-material"')<html.indexOf('id="organizer-icon-scale"'));
       assert.ok(html.indexOf('id="organizer-icon-scale"')<html.indexOf('id="organizer-icon-spacing"'));
       assert.ok(html.indexOf('id="organizer-icon-spacing"')<html.indexOf('data-action="organizer-show-names"'));

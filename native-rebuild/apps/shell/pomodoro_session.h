@@ -22,6 +22,7 @@ public:
     bool Restore();
     void SetMaterialSelectionHandler(MaterialSelectionHandler);
     void SetCreateHandler(std::function<void()>);
+    void SetCompletionHandler(std::function<void(pomodoro::Phase)>);
     void SetGlassScope(uint32_t scope);
     std::optional<std::wstring> HandlePage(ui::PageCommand);
     // The settings page's 组件颜色: a colour picker over owner.

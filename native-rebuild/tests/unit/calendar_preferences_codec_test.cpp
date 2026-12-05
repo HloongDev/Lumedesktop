@@ -26,17 +26,40 @@ void RoundTripAndKeyOrder() {
     std::string encoded;
     Expect(codec.Encode(p,encoded), "valid preferences encode");
     Expect(encoded.find("\"version\":6") != std::string::npos && encoded.find("schemaVersion") == std::string::npos,
-        "calendar owns independent version 5 format");
+        "calendar owns independent version 6 format");
     {
-        // A calendar never resized from the old 820x500 start takes the new size.
-        Preferences original; original.profiles[0] = {1,2,820,500,true}; original.profiles[1] = {3,4,640,400,true};
+        Preferences original;
+        original.profiles[0] = {1,2,820,500,true};
+        original.profiles[1] = {3,4,640,400,true};
+        original.profiles[2] = {5,6,480,260,true};
+        original.appearances[2].material = Material::FrostedGlass;
         std::string current; Expect(codec.Encode(original,current), "old sizes encode");
-        std::string older = current; older.replace(older.find("\"version\":6"),11,"\"version\":3");
         Preferences upgraded, kept;
-        Expect(codec.Decode(older,upgraded) && upgraded.profiles[0].width == 320 && upgraded.profiles[0].height == 152 &&
+        Expect(codec.Decode(Replace(current,"\"version\":6","\"version\":3"),upgraded) &&
+            upgraded.profiles[0].width == 320 && upgraded.profiles[0].height == 152 &&
             upgraded.profiles[0].x == 1 && upgraded.profiles[1].width == 640 && upgraded.profiles[3].width == 820,
-            "version 3 calendars at the old default take the compact size");
-        Expect(codec.Decode(current,kept) && kept.profiles[0].width == 820, "a size chosen under version 4 is kept");
+            "version 3 calendars retain their 1.1.5 display geometry");
+        Expect(codec.Decode(Replace(current,"\"version\":6","\"version\":4"),upgraded) &&
+            upgraded.profiles[2].width == 320 && upgraded.profiles[2].height == 152 &&
+            upgraded.profiles[2].x == 5 && upgraded.appearances[2].material == Material::FrostedGlass,
+            "version 4 calendars retain their 1.1.5 display geometry and material");
+        Expect(codec.Decode(current,kept) && kept.profiles[0].width == 820, "explicit current sizes are kept");
+    }
+    {
+        Preferences saved;
+        saved.enabled = true;
+        saved.theme = Theme::Tile;
+        saved.profiles[0] = {24,80,320,152,true};
+        saved.profiles[4] = {-500,50,152,152,true};
+        saved.ActiveAppearance().material = Material::Solid;
+        std::string bytes;
+        Preferences restored;
+        Expect(codec.Encode(saved,bytes) && codec.Decode(bytes,restored) && restored.enabled &&
+            restored.profiles[0].width == 320 && restored.profiles[0].height == 152 &&
+            restored.Active()->width == 152 && restored.Active()->height == 152 &&
+            restored.Active()->x == -500 && restored.Active()->y == 50 &&
+            restored.MaterialChoice() == Material::Solid,
+            "1.1.5 saved strip and square sizes remain valid with the larger new defaults");
     }
     Expect(encoded.find("#123abc10") != std::string::npos && encoded.find("#aabbcc00") != std::string::npos,
         "colors persist in canonical RGBA format");
@@ -61,7 +84,9 @@ void LegacyMigration() {
     Expect(codec.Decode(ordered,decoded) && decoded.Active()->x == 3 && decoded.TextColor().rgb == 0xabcdef &&
         decoded.TextColor().alpha == 8 && decoded.HighlightColor().alpha == 255, "all object keys accept reordered input");
     Expect(decoded.profiles[2].width==320&&decoded.profiles[2].height==152&&decoded.appearances[2].highlightColor.rgb==0xff453a,
-        "legacy two-profile files receive island defaults without changing old settings");
+        "legacy two-profile files retain their old island defaults");
+    Expect(decoded.profiles[4].width==152&&decoded.profiles[4].height==152,
+        "profiles absent from a legacy file retain their 1.1.5 display defaults");
     const std::string squareV1 = R"({"version":1,"enabled":true,"theme":"spacious","material":"solid","textColor":"#ffffff","highlightColor":"#0a84ff","locked":false,"profiles":{"spacious":{"x":10,"y":20,"width":320,"height":320,"hasPosition":true},"split":{"x":30,"y":40,"width":640,"height":320,"hasPosition":true}}})";
     Expect(codec.Decode(squareV1,decoded) && decoded.profiles[0].width == 320 && decoded.profiles[0].height == 240 &&
         decoded.profiles[1].height == 320 && decoded.profiles[3].height == 320,
@@ -83,12 +108,14 @@ void LegacyMigration() {
     std::string migrated;
     Expect(codec.Encode(decoded,migrated) && migrated.find("\"version\":6") != std::string::npos &&
         codec.Decode(migrated,decoded) && decoded.theme == Theme::Todo && decoded.PanelColor().rgb == 0x010203,
-        "legacy migration is written and read in v4");
+        "legacy migration is written and read in version 6");
     Expect(codec.Decode(ordered + std::string(8192-ordered.size(),' '),decoded), "exactly 8192 bytes accepted");
 }
 void StrictRejectionAndPreservedOutput() {
     CalendarPreferencesCodec codec; std::string valid;
     Preferences fixture; fixture.ActiveAppearance().material = Material::FrostedGlass;
+    fixture.profiles[0].width = 320;
+    fixture.profiles[0].height = 152;
     Expect(codec.Encode(fixture,valid), "encode default fixture");
     std::vector<std::string> invalid = {
         valid.substr(0,valid.size()-1), valid + "x", "x" + valid, valid + ",", "{}", "[]",

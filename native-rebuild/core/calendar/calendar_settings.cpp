@@ -14,6 +14,7 @@ std::string_view MaterialName(Material material) noexcept {
     case Material::LiquidGlass: return "liquid-glass";
     case Material::FrostedGlass: return "frosted-glass";
     case Material::Solid: return "solid";
+    case Material::None: return "none";
     }
     return {};
 }
@@ -21,6 +22,7 @@ std::optional<Material> ParseMaterial(std::string_view name) noexcept {
     if (name == "liquid-glass") return Material::LiquidGlass;
     if (name == "frosted-glass") return Material::FrostedGlass;
     if (name == "solid") return Material::Solid;
+    if (name == "none") return Material::None;
     return std::nullopt;
 }
 bool ValidRgba(Rgba value) noexcept {
@@ -28,7 +30,7 @@ bool ValidRgba(Rgba value) noexcept {
 }
 bool ValidProfile(const Profile& p) noexcept {
     return p.x >= -32768 && p.x <= 32767 && p.y >= -32768 && p.y <= 32767 &&
-        p.width >= kSquareSize && p.width <= kMaximumWidth &&
+        p.width >= kSquareMinimumSize && p.width <= kMaximumWidth &&
         p.height >= kMinimumHeight && p.height <= kMaximumHeight;
 }
 bool ValidPreferences(const Preferences& value) noexcept {

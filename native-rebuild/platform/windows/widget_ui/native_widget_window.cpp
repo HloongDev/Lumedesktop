@@ -179,7 +179,7 @@ struct NativeWidgetWindow::State {
         // A bottom widget (the spectrum) has no hit surface at all: only what it
         // draws catches the mouse, and clicks elsewhere reach the Dock or icons.
         // With a hitShape its frames go to the display window instead.
-        else if(!ports.bottom&&!display)canvas->Rounded(pane,radius,0xffffff,!ports.glass&&ports.hoverPane&&(hover||pressed)?.08f:1.f/255);
+        else if(!ports.bottom&&!display)canvas->Rounded(pane,radius,0xffffff,!prefs.transparent&&!ports.glass&&ports.hoverPane&&(hover||pressed)?.08f:1.f/255);
         const bool clipped=reveal&&canvas->PushClip(pane);
         if(clipped)canvas->Offset(pane.x,pane.y);
         if(ports.draw)ports.draw(*canvas,w,h);
@@ -220,7 +220,7 @@ struct NativeWidgetWindow::State {
     }
     void UpdateMaterial(){
         if(!window||stopping)return;
-        if(prefs.solid||!ports.glass){if(material.State()!=WidgetMaterialState::Detached)material.Detach();return;}
+        if(prefs.solid||prefs.transparent||!ports.glass){if(material.State()!=WidgetMaterialState::Detached)material.Detach();return;}
         LumeMaterialParameters p{};p.size=sizeof(p);p.owner=window;p.frosted=prefs.frosted?1u:0u;
         p.opticalProfile=prefs.frosted?1u:6u;p.lightForeground=1;p.studioScope=ports.glassScope;
         p.cornerRadius=CornerRadius(Width(),Height());
@@ -269,7 +269,7 @@ struct NativeWidgetWindow::State {
         menu=true;
         const auto result=ports.menu?ports.menu(window,point,Bounds()):
             LumeWidgetMenu::ShowActions(window,point,ports.canRefresh,false,false,false,prefs.frosted,ports.glass,prefs.locked,
-                false,0,false,ports.createLabel.empty()?nullptr:ports.createLabel.c_str());
+                false,0,false,ports.createLabel.empty()?nullptr:ports.createLabel.c_str(),prefs.transparent,ports.supportsNoMaterial);
         menu=false;
         Gdiplus::GdiplusShutdown(token);
         if(stopping||!window)return;
@@ -278,6 +278,7 @@ struct NativeWidgetWindow::State {
             case LumeWidgetMenu::CreateCommand:Action(WidgetAction::Create);break;
             case 1:Action(WidgetAction::Close);break;case 8:Action(WidgetAction::Liquid);break;case 9:Action(WidgetAction::Frosted);break;
             case 10:Action(WidgetAction::Reset);break;case 11:Action(WidgetAction::Settings);break;case 12:Action(WidgetAction::Lock);break;
+            case 7:Action(WidgetAction::Transparent);break;
             default:if(result&&ports.menu&&ports.command){const auto callback=ports.command;callback(result,Bounds());}break;
         }
     }
@@ -329,11 +330,16 @@ struct NativeWidgetWindow::State {
         }
         if(message==WM_SETTINGCHANGE&&w==SPI_SETWORKAREA)s->WorkAreaChanged();
         if(!s->stopping&&s->ports.event){
+            // Shell drag-image queries are registered messages, outside the
+            // ordinary input-message switch below. Let the source supply its icon.
+            static const UINT dragImageMessage=RegisterWindowMessageW(L"ShellGetDragImage");
+            if(dragImageMessage&&message==dragImageMessage)
+                if(const auto result=s->ports.event(hwnd,message,w,l))return *result;
             switch(message){
                 case WM_TIMER:case WM_TIMECHANGE:case WM_SETTINGCHANGE:case WM_POWERBROADCAST:
                 case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:case WM_KEYDOWN:case WM_SYSKEYDOWN:
                 case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:case WM_SETFOCUS:case WM_KILLFOCUS:
-                case WM_MOUSEMOVE:case WM_MOUSEHOVER:case WM_MOUSELEAVE:case WM_LBUTTONUP:case WM_CAPTURECHANGED:
+                case WM_MOUSEMOVE:case WM_MOUSEHOVER:case WM_MOUSELEAVE:case WM_LBUTTONUP:case WM_CAPTURECHANGED:case WM_SETCURSOR:
                 case WM_DROPFILES:case WM_COMMAND:case WM_CONTEXTMENU:case WM_GETMINMAXINFO:case WM_CTLCOLOREDIT:
                     if(const auto result=s->ports.event(hwnd,message,w,l))return *result;
                     break;

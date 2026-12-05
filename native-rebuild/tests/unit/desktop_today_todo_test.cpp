@@ -17,6 +17,39 @@ HWND TodayTodoWindow(){
     },reinterpret_cast<LPARAM>(&result));
     return result;
 }
+HWND ThreadWindow(const wchar_t* className){
+    struct Search { const wchar_t* name; HWND found=nullptr; } search{className};
+    EnumThreadWindows(GetCurrentThreadId(),[](HWND hwnd,LPARAM data)->BOOL{
+        auto& result=*reinterpret_cast<Search*>(data);
+        wchar_t name[80]{};GetClassNameW(hwnd,name,80);
+        if(std::wstring(name)!=result.name)return TRUE;
+        result.found=hwnd;return FALSE;
+    },reinterpret_cast<LPARAM>(&search));
+    return search.found;
+}
+void CALLBACK ChooseNewTodo(HWND,UINT,UINT_PTR timer,DWORD){
+    const auto menu=ThreadWindow(L"LumeWidgetMenuWindow");
+    if(!menu)return;
+    KillTimer(nullptr,timer);
+    PostMessageW(menu,WM_KEYDOWN,VK_HOME,0);
+    PostMessageW(menu,WM_KEYDOWN,VK_RETURN,0);
+}
+void CheckEditorOwner(shell::DesktopApplication& app,HWND widget){
+    app.Dispatch(ui::PageCommand::IslandEnable);
+    const auto island=ThreadWindow(L"LumeWindowsDynamicIsland");
+    Check(island!=nullptr,"island is enabled alongside the checklist");
+    const auto timer=SetTimer(nullptr,0,10,ChooseNewTodo);
+    Check(timer!=0,"create checklist menu timer");
+    if(timer){
+        POINT point{120,24};ClientToScreen(widget,&point);
+        SendMessageW(widget,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(widget),MAKELPARAM(point.x,point.y));
+        KillTimer(nullptr,timer);
+        const auto editor=ThreadWindow(L"LumeTodoSheetWindow");
+        Check(editor&&GetWindow(editor,GW_OWNER)==widget,"checklist new task editor stays with its source when the island is open");
+        if(editor)SendMessageW(editor,WM_CLOSE,0,0);
+    }
+    app.Dispatch(ui::PageCommand::IslandDisable);
+}
 struct Probe {
     shell::DesktopApplication* app=nullptr;
     int stage=0,ready=0;
@@ -42,6 +75,8 @@ struct Probe {
                 widget=TodayTodoWindow();
                 Check(sawEnabled&&sawMaterial&&widget,"real page toggle and material controls configure native window");
                 if(!widget){app->Exit();stage=3;return;}
+                stage=3; // The popup menu pumps messages while open.
+                CheckEditorOwner(*app,widget);
             }else Check(sawEnabled&&TodayTodoWindow()==widget,"reopened page restores native session state");
             Check(!app->ClockRunning()&&!app->CalendarRunning(),"todayTodo does not start other widgets");
             stage=1;app->CloseManager();closedAt=GetTickCount64();
@@ -64,6 +99,7 @@ int main(){
     options.clockPreferencesPath=(root/L"clock.json").u8string();
     options.calendarPreferencesPath=(root/L"calendar.json").u8string();
     options.todayTodoPreferencesPath=(root/L"today-todo.json").u8string();
+    options.dynamicIslandPreferencesPath=(root/L"island.json").u8string();
     const auto todayTodoPath=options.todayTodoPreferencesPath;
     Probe state;options.verification=true;options.onMessage=[&](const auto& message){state.Message(message);};
     options.readyScript=LR"JS((()=>{

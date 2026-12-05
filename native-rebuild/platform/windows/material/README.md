@@ -24,6 +24,13 @@ material preference is retained. A later explicit detach/attach can try again.
 Normal source/device failures keep their existing retry handling. No system
 capture permission is bypassed or changed by this fallback.
 
+`capture_compatibility.h` records known persistent Windows capture failures.
+When Windows reports `0x80070422` (the capture service is disabled), the worker
+stops automatic retries and keeps the foreground transparent. Diagnostic exports
+include `CaptureUnavailable` with the original error and
+`reason=capture-service-disabled`. Windows service settings are managed outside
+Lume.
+
 ## Build and stage
 
 The main application uses MinGW; the capture DLL uses installed MSVC x64 Build

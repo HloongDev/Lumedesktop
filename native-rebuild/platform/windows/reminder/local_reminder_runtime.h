@@ -16,6 +16,8 @@ struct LocalReminderPorts {
     // Optional alternative surface (the dynamic island). Returning true means it
     // took the notice; the classic popup is then not shown for that reminder.
     std::function<bool(const ReminderNotice&)> deliver;
+    // Called after the standalone reminder becomes visible.
+    std::function<void(const ReminderNotice&)> presented{};
 };
 enum class LocalReminderError {
     None, InvalidPorts, WindowCreationFailed, LedgerLoadFailed,

@@ -46,7 +46,38 @@ if (-not $reuse) {
 }
 
 if ($DependenciesOnly) { Write-Output 'FOLIA_RUNTIME_DEPENDENCIES_READY'; exit 0 }
-& $NodePath (Join-Path $runtimeRoot 'provider\build.cjs') *> (Join-Path $evidenceRoot 'provider-build.log')
+$buildDependencyRoot = Join-Path $evidenceRoot 'provider-build-dependencies'
+New-Item -ItemType Directory -Force -Path $buildDependencyRoot | Out-Null
+Copy-Item -LiteralPath (Join-Path $runtimeRoot 'package.json'),(Join-Path $runtimeRoot 'package-lock.json') -Destination $buildDependencyRoot -Force
+$buildReceipt = Join-Path $buildDependencyRoot 'dependency-receipt.json'
+$buildEsbuild = Join-Path $buildDependencyRoot 'node_modules\esbuild'
+$buildReuse = $false
+if (Test-Path -LiteralPath $buildReceipt) {
+    $previousBuild = Get-Content -LiteralPath $buildReceipt -Raw | ConvertFrom-Json
+    $buildReuse = $previousBuild.lockHash -eq $lockHash -and
+        (Test-Path -LiteralPath (Join-Path $buildEsbuild 'package.json')) -and
+        (Test-Path -LiteralPath (Join-Path $buildDependencyRoot 'node_modules\@neteasecloudmusicapienhanced\api\package.json'))
+}
+if (-not $buildReuse) {
+    & $NodePath $npmCli ci --prefix $buildDependencyRoot --ignore-scripts --no-audit --no-fund *> (Join-Path $evidenceRoot 'provider-build-dependencies.log')
+    if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'provider-build-dependencies.log') -Tail 35; throw 'Locked provider build dependency install failed.' }
+    @{ lockHash = $lockHash; nodeVersion = $nodeVersion } | ConvertTo-Json | Set-Content -LiteralPath $buildReceipt -Encoding utf8
+}
+$buildEsbuildVersion = (Get-Content -LiteralPath (Join-Path $buildEsbuild 'package.json') -Raw | ConvertFrom-Json).version
+$expectedEsbuildVersion = (Get-Content -LiteralPath (Join-Path $runtimeRoot 'package.json') -Raw | ConvertFrom-Json).devDependencies.esbuild
+if ($buildEsbuildVersion -ne $expectedEsbuildVersion) { throw "Expected locked esbuild $expectedEsbuildVersion, found $buildEsbuildVersion" }
+$previousEsbuildPath = $env:LUME_ESBUILD_PATH
+$previousProviderNodeModules = $env:LUME_PROVIDER_NODE_MODULES
+$env:LUME_ESBUILD_PATH = $buildEsbuild
+$env:LUME_PROVIDER_NODE_MODULES = Join-Path $buildDependencyRoot 'node_modules'
+try {
+    & $NodePath (Join-Path $runtimeRoot 'provider\build.cjs') *> (Join-Path $evidenceRoot 'provider-build.log')
+} finally {
+    if ($null -eq $previousEsbuildPath) { Remove-Item Env:\LUME_ESBUILD_PATH -ErrorAction SilentlyContinue }
+    else { $env:LUME_ESBUILD_PATH = $previousEsbuildPath }
+    if ($null -eq $previousProviderNodeModules) { Remove-Item Env:\LUME_PROVIDER_NODE_MODULES -ErrorAction SilentlyContinue }
+    else { $env:LUME_PROVIDER_NODE_MODULES = $previousProviderNodeModules }
+}
 if ($LASTEXITCODE -ne 0) { throw 'Provider bundle build failed.' }
 & $NodePath (Join-Path $PSScriptRoot 'stage-folia-runtime.cjs') $runtimeRoot $stage $dependencyRoot $NodePath $nodeLicense *> (Join-Path $evidenceRoot 'runtime-stage.log')
 if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'runtime-stage.log') -Tail 35; throw 'Runtime assembly failed.' }

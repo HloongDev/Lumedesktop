@@ -22,7 +22,7 @@ const components=[
   ['weather',weatherPage,['weather-material']],
   ['almanac',almanacPage,['almanac-material']],
   ['performance',performancePage,['performance-material']],
-  ['organizer',organizerPage,['organizer-material','organizer-icon-scale','organizer-icon-spacing','organizer-show-names']],
+  ['organizer',organizerPage,['organizer-title','organizer-material','organizer-icon-scale','organizer-icon-spacing','organizer-show-names']],
   ['icons',desktopIconsPage,['icons-autoHide','icons-delay','icons-restoreOnInput']],
   ['taskbar',taskbarPage,['taskbar-transparent','taskbar-autoHide']],
   ['minimize',minimizePage,['minimize-durationMs','minimize-restore','minimize-launch','minimize-multiMonitor',

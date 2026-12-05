@@ -12,16 +12,17 @@ inline constexpr int kMinimumHeight = 152;
 inline constexpr int kBoardMinimumHeight = 240;
 constexpr int MinimumHeight(Theme theme) noexcept { return theme == Theme::Todo ? kBoardMinimumHeight : kMinimumHeight; }
 // The square themes start, and may stay, as narrow as they are high.
-inline constexpr int kSquareSize = 152;
-constexpr int MinimumWidth(Theme theme) noexcept { return IsSquare(theme) ? kSquareSize : kMinimumWidth; }
+inline constexpr int kSquareMinimumSize = 152;
+constexpr int MinimumWidth(Theme theme) noexcept { return IsSquare(theme) ? kSquareMinimumSize : kMinimumWidth; }
 inline constexpr int kMaximumWidth = 1440;
 inline constexpr int kMaximumHeight = 720;
 // The size every theme except the todo board starts with: the strip shared
 // by the rectangular widgets (weather, almanac, performance, music).
-inline constexpr int kCompactWidth = 320;
-inline constexpr int kCompactHeight = 152;
+inline constexpr int kCompactWidth = 400;
+inline constexpr int kCompactHeight = 190;
+inline constexpr int kSquareSize = 190;
 // Solid is an opaque dark panel without glass ("普通"). New calendars start on liquid glass.
-enum class Material { LiquidGlass, FrostedGlass, Solid };
+enum class Material { LiquidGlass, FrostedGlass, Solid, None };
 struct Rgba { int rgb = 0xffffff; int alpha = 255; };
 struct Profile {
     int x = 0;

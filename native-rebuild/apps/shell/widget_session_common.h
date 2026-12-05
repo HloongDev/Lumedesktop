@@ -60,9 +60,10 @@ inline std::optional<widget::Preferences> ActionPreferences(platform::windows::W
     switch (action) {
         case WidgetAction::Close: next.enabled = false; break;
         case WidgetAction::Lock: next.locked = !next.locked; break;
-        case WidgetAction::Liquid: next.frosted = false; if (hasSolid) next.solid = false; break;
-        case WidgetAction::Frosted: next.frosted = true; if (hasSolid) next.solid = false; break;
-        case WidgetAction::Solid: if (hasSolid) next.solid = true; break;
+        case WidgetAction::Liquid: next.frosted = false; next.transparent = false; if (hasSolid) next.solid = false; break;
+        case WidgetAction::Frosted: next.frosted = true; next.transparent = false; if (hasSolid) next.solid = false; break;
+        case WidgetAction::Solid: if (hasSolid) { next.solid = true; next.transparent = false; } break;
+        case WidgetAction::Transparent: next.frosted = false; next.transparent = true; if (hasSolid) next.solid = false; break;
         case WidgetAction::Reset: next = widget::Defaults(limits); next.enabled = current.enabled; break;
         case WidgetAction::Bounds:
             next.x = bounds.x; next.y = bounds.y; next.width = bounds.width; next.height = bounds.height; next.placed = true; break;

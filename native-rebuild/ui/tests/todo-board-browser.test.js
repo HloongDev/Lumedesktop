@@ -23,8 +23,11 @@ function fixture({language,page}){
   tasks=tasks.map(task=>({...base,...task,endDate:task.date,allDay:!task.time,frequency:task.repeat?'daily':'none'}));
   tasks[0].subtasks=[{id:'s1',title:language==='en'?'Draft agenda':'准备议程',completed:true},{id:'s2',title:language==='en'?'Book room':'预订会议室',completed:false}];
   const emit=value=>listeners.forEach(listener=>listener({data:value}));
-  const state=(result='snapshot',error='')=>({version:1,type:'todo-board-state',result,error,available:true,writable:true,today:key(now),tasks:structuredClone(tasks)});
-  window.todoFixture={commands,tasks:()=>tasks};
+  const state=(result='snapshot',error='',requestId)=>({version:1,type:'todo-board-state',result,error,available:true,writable:true,
+    today:key(now),tasks:structuredClone(tasks),...(requestId===undefined?{}:{requestId})});
+  const rejected=[];
+  const fixture=window.todoFixture={commands,tasks:()=>tasks,holdNextAdd:false,
+    snapshot:()=>emit(state()),reject:()=>emit(state('error','save',rejected.shift()))};
   window.chrome={webview:{
     addEventListener(name,listener){if(name==='message')listeners.add(listener);},
     removeEventListener(name,listener){if(name==='message')listeners.delete(listener);},
@@ -35,18 +38,18 @@ function fixture({language,page}){
         emit({version:1,type:'navigate',page});
       });
       if(command?.scope!=='todo-board')return;
-      const {action,id,...fields}=command;
+      const {version,scope,action,id,requestId,...fields}=command;
       queueMicrotask(()=>{
         if(action==='snapshot')return emit(state());
+        if(action==='add'&&fixture.holdNextAdd){fixture.holdNextAdd=false;rejected.push(requestId);return;}
         const task=tasks.find(item=>item.id===id);
-        const clean=Object.fromEntries(Object.entries(fields).filter(([name])=>!['version','scope'].includes(name)));
-        if(action==='add')tasks=[{...base,id:String(next++),...clean,repeat:!!clean.frequency&&clean.frequency!=='none',endDate:clean.date},...tasks];
-        else if(!task)return emit(state('error','not-found'));
+        if(action==='add')tasks=[{...base,id:String(next++),...fields,repeat:!!fields.frequency&&fields.frequency!=='none',endDate:fields.date},...tasks];
+        else if(!task)return emit(state('error','not-found',requestId));
         else if(action==='complete')task.completed=true;
         else if(action==='restore')task.completed=false;
         else if(action==='delete')tasks=tasks.filter(item=>item!==task);
-        else if(action==='update')Object.assign(task,Object.fromEntries(Object.entries(fields).filter(([name])=>!['version','scope'].includes(name))));
-        emit(state('applied'));
+        else if(action==='update')Object.assign(task,fields);
+        emit(state('applied','',requestId));
       });
     },
   }};
@@ -76,8 +79,15 @@ test('shared to-do board in the island and to-do list pages',{
         await tab.waitForTimeout(400);
         await tab.screenshot({path:path.join(output,`${page}-${width}-${language}.png`)});
         // Quick add into Today.
+        await tab.evaluate(()=>{window.todoFixture.holdNextAdd=true;});
         await board.locator('[data-tb-column="today"] .tb-ghost').click();
-        await tab.keyboard.type(language==='en'?'Call the bank':'给银行打电话');await tab.keyboard.press('Enter');
+        const quick=board.locator('[data-tb-quick-input]'),bank=language==='en'?'Call the bank':'给银行打电话';
+        await quick.fill(bank);await quick.press('Enter');
+        await tab.waitForFunction(()=>document.querySelector('[data-tb-quick-input]')?.readOnly);
+        await tab.evaluate(()=>window.todoFixture.reject());
+        await tab.waitForFunction(()=>document.querySelector('[data-tb-quick-input]')?.readOnly===false);
+        assert.equal(await quick.inputValue(),bank,'quick add retains its title after rejection');
+        await quick.press('Enter');
         await tab.waitForFunction(()=>document.querySelectorAll('[data-tb-card]').length===7);
         // Complete from the card checkbox.
         await board.locator('[data-tb-toggle="a"]').first().click();
@@ -92,8 +102,9 @@ test('shared to-do board in the island and to-do list pages',{
         await tab.screenshot({path:path.join(output,`${page}-${width}-${language}-sheet.png`)});
         await sheet.locator('button[type="submit"]').click();
         await tab.waitForFunction(()=>window.todoFixture.tasks().find(task=>task.id==='d').color==='blue');
+        await sheet.waitFor({state:'hidden'});
         const update=(await tab.evaluate(()=>window.todoFixture.commands)).find(command=>command?.action==='update');
-        assert.deepEqual(Object.keys(update).sort(),['action','color','id','scope','title','version'],'only changed fields are sent');
+        assert.deepEqual(Object.keys(update).sort(),['action','color','id','requestId','scope','title','version'],'only changed fields are sent');
         // Drag onto a calendar day reschedules.
         await board.locator('[data-tb-card="e"]').dragTo(board.locator('[data-tb-day="2026-11-12"]'));
         await tab.waitForFunction(()=>window.todoFixture.tasks().find(task=>task.id==='e').date==='2026-11-12');
@@ -112,13 +123,15 @@ test('shared to-do board in the island and to-do list pages',{
         await form.locator('[data-tb-quick-date="1"]').click();
         await form.locator('[data-tb-allday="false"]').click();
         const choose=async(field,value)=>{
-          await form.locator(`.settings-choice:has([data-tb-field="${field}"]) [data-settings-choice-trigger]`).click();
+          const trigger=form.locator(`.settings-choice:has([data-tb-field="${field}"]) [data-settings-choice-trigger]`);
+          await trigger.click();
+          const popup=tab.locator(`[id="${await trigger.getAttribute('aria-controls')}"]`);
           if(value.includes(':')){
             const [hour,minute]=value.split(':');
-            await tab.locator(`[data-settings-choice-hour="${hour}"]`).click();
-            await tab.locator(`[data-settings-choice-minute="${minute}"]`).click();
-            await tab.locator('[data-settings-choice-apply]').click();
-          }else await tab.locator(`[data-settings-choice-option="${value}"]`).click();
+            await popup.locator(`[data-settings-choice-hour="${hour}"]`).click();
+            await popup.locator(`[data-settings-choice-minute="${minute}"]`).click();
+            await popup.locator('[data-settings-choice-apply]').click();
+          }else await popup.locator(`[data-settings-choice-option="${value}"]`).click();
         };
         await choose('time','18:30');await choose('end','20:00');
         await choose('reminder','30');await choose('frequency','weekly');
@@ -131,9 +144,20 @@ test('shared to-do board in the island and to-do list pages',{
         assert.match(await form.locator('[data-tb-span]').textContent(),/18:30 – 20:00/);
         await tab.waitForTimeout(400);
         await tab.screenshot({path:path.join(output,`${page}-${width}-${language}-add-sheet.png`)});
+        await tab.evaluate(()=>{window.todoFixture.holdNextAdd=true;});
         await form.locator('[data-tb-field="title"]').press('Control+Enter');
-        await tab.waitForFunction(()=>window.todoFixture.commands.some(command=>command?.action==='add'&&command.subtasks));
-        const added=(await tab.evaluate(()=>window.todoFixture.commands)).find(command=>command?.action==='add'&&command.subtasks);
+        await tab.waitForFunction(()=>document.querySelector('[data-tb-form]')?.getAttribute('aria-busy')==='true');
+        await tab.evaluate(()=>window.todoFixture.snapshot());
+        assert.equal(await form.locator('[data-tb-save]').isDisabled(),true,'unsolicited snapshot does not acknowledge the save');
+        await tab.evaluate(()=>window.todoFixture.reject());
+        await form.locator('[data-tb-sheet-error]').waitFor({state:'visible'});
+        assert.equal(await form.locator('[data-tb-field="notes"]').inputValue(),language==='en'?'Somewhere quiet':'找个安静的地方');
+        assert.equal(await form.locator('[data-tb-steps] li').count(),2,'rejection leaves the draft in place');
+        await form.locator('[data-tb-save]').click();
+        await form.waitFor({state:'hidden'});
+        const attempts=(await tab.evaluate(()=>window.todoFixture.commands)).filter(command=>command?.action==='add'&&command.subtasks);
+        assert.equal(attempts.length,2,'rejected form can be retried exactly once');
+        const added=attempts[1];
         assert.equal(added.allDay,false);assert.equal(added.time,'18:30');assert.equal(added.end,'20:00');assert.equal(added.days,1);
         assert.equal(added.date,'2026-11-06');assert.equal(added.reminder,30);assert.equal(added.frequency,'weekly');
         assert.equal(added.subtasks.length,2);assert.equal(added.subtasks[0].completed,false);
@@ -144,6 +168,7 @@ test('shared to-do board in the island and to-do list pages',{
         assert.match(await form.locator('[data-tb-span]').textContent(),language==='en'?/3 days/:/共 3 天/);
         await form.locator('[data-tb-save]').click();
         await tab.waitForFunction(()=>window.todoFixture.commands.some(command=>command?.action==='add'&&command.days===3&&command.allDay===true));
+        await form.waitFor({state:'hidden'});
         // Selecting a day shows its agenda.
         await board.locator('[data-tb-day="2026-11-06"]').click();
         assert.match(await board.locator('.tb-agenda').textContent(),language==='en'?/Design review/:/设计评审/);

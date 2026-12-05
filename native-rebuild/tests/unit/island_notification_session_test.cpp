@@ -4,6 +4,7 @@
 #include <objbase.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <map>
@@ -79,6 +80,12 @@ void ClickMiddle(HWND window) {
     RECT area{}; Check(GetClientRect(window, &area) != FALSE, "notification has a client area");
     const auto point = MAKELPARAM((area.right - area.left) / 2, (area.bottom - area.top) / 2);
     SendMessageW(window, WM_LBUTTONDOWN, 0, point); SendMessageW(window, WM_LBUTTONUP, 0, point);
+}
+void ClickHistory(HWND window, int x, int y) {
+    const auto dpi = static_cast<int>(std::lround(GetDpiForWindow(window) * 1.2f));
+    const auto point = MAKELPARAM(MulDiv(x, dpi, 96), MulDiv(y, dpi, 96));
+    SendMessageW(window, WM_LBUTTONDOWN, 0, point);
+    SendMessageW(window, WM_LBUTTONUP, 0, point);
 }
 void Advance(shell::DynamicIslandSession& session, shell::IslandReminderTick& context, unsigned minutes) {
     for (unsigned i = 0; i < minutes; ++i) {
@@ -321,6 +328,109 @@ void CheckSquidwardPresentation(layer::Context& policy) {
     Check(IslandWindows().empty() && voiceStarts == 6 && voiceStops == 6,
         "shutdown leaves no mirrored windows or outstanding voice leases");
 }
+void CheckReminderHistory() {
+    Files files;
+    shell::IslandReminderTick context;
+    context.localDay = 20000;
+    context.minuteOfDay = 12 * 60;
+    unsigned opened = 0;
+    std::string openedTask;
+    shell::DynamicIslandSessionOptions options;
+    options.preferencesPath = "history-island.json";
+    options.notificationContext = [&] { return context; };
+    options.monotonicMillis = [&] { return context.nowMs; };
+    options.notificationAllowed = [&] { return !context.locked; };
+    options.openUpdateSettings = [&] { ++opened; };
+    options.todos.openTask = [&](const std::string& task) { openedTask = task; };
+    const std::string path = "history-island-reminder-history.json";
+    {
+        shell::DynamicIslandSession session(GetModuleHandleW(nullptr), options, &files);
+        Check(session.Restore() && !session.ShowUpdateNotice("9.3.0") && !files.Exists(path),
+            "the disabled island neither displays nor records an update");
+        session.HandlePage(PageCommand::IslandEnable);
+        session.HandlePage(PageCommand::IslandAutoHideOff);
+        context.locked = true;
+        Check(!session.ShowUpdateNotice("9.3.0") && !files.Exists(path),
+            "a locked session cannot consume an update reminder");
+        context.locked = false;
+        Check(session.UpdateRemindersEnabled() && session.ShowUpdateNotice("9.3.0"),
+            "an enabled island presents update reminders by default");
+        const auto history = Json::parse(files.values.at(path));
+        Check(history["entries"].size() == 1 && history["entries"][0]["kind"] == "update" &&
+            history["entries"][0]["body"].get<std::string>().find("9.3.0") != std::string::npos,
+            "one actual update popup creates one durable history row");
+        Check(!session.ShowUpdateNotice("9.3.1") && Json::parse(files.values.at(path)) == history,
+            "a busy island defers the next update without recording it");
+        Pump(200);
+        ClickMiddle(session.Handle());
+        Check(opened == 1, "clicking the update popup opens the update settings callback once");
+        Saved(session, "updateEnabled", false);
+        Check(!session.UpdateRemindersEnabled() && !session.ShowUpdateNotice("9.3.1"),
+            "turning off update reminders blocks future popups");
+        Saved(session, "waterIntervalMinutes", 15);
+        Saved(session, "waterEnabled", true);
+        Advance(session, context, 15);
+        const auto updated = Json::parse(files.values.at(path));
+        Check(updated["entries"].size() == 2 && updated["entries"][0]["kind"] == "water" &&
+            updated["entries"][1] == history["entries"][0], "history includes the newest care reminder first");
+    }
+    {
+        shell::DynamicIslandSession session(GetModuleHandleW(nullptr), options, &files);
+        Check(session.Restore() && !session.UpdateRemindersEnabled(), "restart restores the reminder preferences");
+        const auto history = Json::parse(files.values.at(path));
+        Saved(session, "updateEnabled", true);
+        Check(session.ShowUpdateNotice("9.3.1"), "enabling update reminders allows the next popup");
+        const auto updated = Json::parse(files.values.at(path));
+        Check(updated["entries"].size() == 3 && updated["entries"][0]["kind"] == "update" &&
+            updated["entries"][1] == history["entries"][0] && updated["entries"][2] == history["entries"][1],
+            "reopening the island reloads history and keeps it when appending a new reminder");
+        session.HandlePage(PageCommand::IslandDisable);
+        session.RecordPomodoroReminder(pomodoro::Phase::Focus);
+        session.RecordPomodoroReminder(pomodoro::Phase::ShortBreak);
+        const auto withPomodoro = Json::parse(files.values.at(path))["entries"];
+        Check(withPomodoro.size() == 5 && withPomodoro[0]["kind"] == "pomodoro" &&
+            withPomodoro[1]["kind"] == "pomodoro" && withPomodoro[0]["title"] != withPomodoro[1]["title"],
+            "audible focus and rest completions can be recorded with the island closed");
+        session.RecordTodoReminder(L"Calendar task", L"12:30", "task-17");
+        Check(Json::parse(files.values.at(path))["entries"][0]["taskId"] == "task-17",
+            "new to-do history preserves the task destination");
+    }
+    auto older = Json::parse(files.values.at(path));
+    const auto oldRow = older["entries"].back();
+    while (older["entries"].size() < 25) older["entries"].push_back(oldRow);
+    files.values[path] = older.dump();
+    {
+        shell::DynamicIslandSession session(GetModuleHandleW(nullptr), options, &files);
+        Check(session.Restore(), "restore an existing oversized history");
+        const auto trimmed = Json::parse(files.values.at(path))["entries"];
+        Check(trimmed.size() == 20 && trimmed[0] == older["entries"][0] &&
+            trimmed[19] == older["entries"][19], "migration keeps the newest twenty rows and prunes the file");
+        session.RecordTodoReminder(L"Newest", L"12:31", "task-18");
+        const auto appended = Json::parse(files.values.at(path))["entries"];
+        Check(appended.size() == 20 && appended[0]["taskId"] == "task-18" && appended[19] == trimmed[18],
+            "adding a twenty-first reminder evicts the oldest");
+        session.Open();
+        Pump(320);
+        ClickHistory(session.Handle(), 110, 14);
+        Pump(250);
+        RECT client{};
+        Check(GetClientRect(session.Handle(), &client) != FALSE, "expanded history has a client area");
+        const auto dpi = static_cast<int>(std::lround(GetDpiForWindow(session.Handle()) * 1.2f));
+        const int panelWidth = MulDiv(client.right, 96, dpi);
+        files.fail = true;
+        ClickHistory(session.Handle(), panelWidth - 39, 92);
+        Check(Json::parse(files.values.at(path))["entries"] == appended && openedTask.empty(),
+            "a failed deletion leaves the record in storage and does not open it");
+        files.fail = false;
+        ClickHistory(session.Handle(), panelWidth - 39, 92);
+        const auto remaining = Json::parse(files.values.at(path))["entries"];
+        Check(remaining.size() == 19 && remaining[0]["taskId"] == "task-17" && openedTask.empty(),
+            "deleting one row removes just that entry durably");
+        Pump(200);
+        ClickHistory(session.Handle(), 100, 92);
+        Check(openedTask == "task-17", "clicking the remaining to-do opens the task restored from history");
+    }
+}
 void Scenario() {
     Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize isolated COM apartment");
     layer::Context policy; policy.foreignForeground = true;
@@ -474,6 +584,7 @@ void Scenario() {
     Check(defaultVoiceCalls == 0, "ordinary care, weather and default work reminders never request voice playback");
     CheckSquidwardPresentation(policy);
     CheckNotificationDispatcher();
+    CheckReminderHistory();
     layer::Stop(); layer::contextReader = {}; CoUninitialize();
 }
 } // namespace

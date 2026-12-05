@@ -85,6 +85,7 @@ export function createComponentSettingsCommands({getState,request,send,showNotic
       const instance=/^(weather|performance|almanac|calendar|clock|spectrum|organizer|pomodoro|countdown|moments)-instance-(\d+)$/.exec(typeof action==='string'?action:'');
       if(instance){send(instance[1],'instance',Number(instance[2]));return true;}
       if(action==='weather-location-settings'){send('weather','location-settings');return true;}
+      if(action==='weather-location-retry'){send('weather','refresh');return true;}
       if(action==='dock-summon-clear'){request('dock','summonShortcut',0);return true;}
       if(typeof action==='string'&&action.startsWith('dynamicIsland-')) {
         const key=action.slice('dynamicIsland-'.length);

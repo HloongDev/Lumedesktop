@@ -3,7 +3,7 @@ import {settingsFrame,settingsSelect,syncSettingsSelect,settingsReset} from './s
 import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
 export function almanacStatus(state) {
   if(state.almanacStatus==='saving')return '';
   if(state.almanacStatus==='loading')return t('正在读取设置...','Loading settings...');

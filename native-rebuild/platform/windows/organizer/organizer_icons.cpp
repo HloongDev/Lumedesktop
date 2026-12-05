@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <string_view>
 #include <thread>
 
 namespace lume::platform::windows {
@@ -32,11 +33,25 @@ struct OrganizerIconCache::Impl {
         ULONGLONG retryAfter=0;
         std::uint64_t used=0;
     };
-    explicit Impl(Loader loader,bool keepRecent):loader(std::move(loader)),keepRecent(keepRecent){}
+    Impl(Loader loader,bool keepRecent,std::size_t maxWanted)
+        : loader(std::move(loader)),keepRecent(keepRecent),maxWanted(maxWanted){}
     ~Impl(){Stop();}
     // Called under mutex. Active paths never lose their pixels to another tab.
     void Trim(){
-        while(cache.size()>MaxIconPaths){
+        const auto budget=std::max(MaxIconPaths,wanted.size());
+        if(cache.size()>budget+1){
+            std::vector<decltype(cache)::iterator> inactive;
+            for(auto it=cache.begin();it!=cache.end();++it)
+                if(!wanted.count(it->first))inactive.push_back(it);
+            const auto expired=std::min(inactive.size(),cache.size()-budget);
+            std::partial_sort(inactive.begin(),inactive.begin()+expired,inactive.end(),
+                [](auto a,auto b){return a->second.used<b->second.used;});
+            for(std::size_t i=0;i<expired;++i){
+                attempts.erase(inactive[i]->first);
+                cache.erase(inactive[i]);
+            }
+        }
+        while(cache.size()>budget){
             auto oldest=cache.end();
             for(auto it=cache.begin();it!=cache.end();++it)
                 if(!wanted.count(it->first)&&(oldest==cache.end()||it->second.used<oldest->second.used))oldest=it;
@@ -54,7 +69,7 @@ struct OrganizerIconCache::Impl {
         // Count unique paths: the Dock often supplies the same executable via
         // pinned, running and launchpad entries. Validate before touching the
         // live cache so a rejected update keeps the previous icons.
-        if(nextWanted.size()>MaxIconPaths)return false;
+        if(nextWanted.size()>maxWanted)return false;
         if(nextWanted.empty()&&!keepRecent){Stop();return true;}
         bool launch=false,reap=false;
         {
@@ -65,15 +80,17 @@ struct OrganizerIconCache::Impl {
                 if(!keepRecent&&!wanted.count(it->first))it=cache.erase(it);
                 else{if(wanted.count(it->first))it->second.used=++useSerial;++it;}
             }
+            Trim();
             for(auto it=attempts.begin();it!=attempts.end();){
                 if(!wanted.count(it->first)&&(!keepRecent||!cache.count(it->first)))it=attempts.erase(it);else ++it;
             }
             queue.clear();
+            std::set<std::wstring_view> queued;
             for(const auto& path:paths){
                 const auto found=cache.find(path);
                 if((found==cache.end()||found->second.requestedSize!=requestedSize)&&
                    !(path==loading&&loadingSize==requestedSize)&&
-                   std::find(queue.begin(),queue.end(),path)==queue.end())queue.push_back(path);
+                   queued.insert(path).second)queue.push_back(path);
             }
             // The worker changes accepting under this same lock before ending
             // an empty batch. No enqueue can fall between that check and exit.
@@ -162,7 +179,7 @@ struct OrganizerIconCache::Impl {
         std::lock_guard<std::mutex> lock(mutex);
         const auto it=cache.find(path);return it==cache.end()?nullptr:it->second.pixels;
     }
-    Loader loader;const bool keepRecent;Notify notify;std::thread worker;
+    Loader loader;const bool keepRecent;const std::size_t maxWanted;Notify notify;std::thread worker;
     mutable std::mutex mutex;bool accepting=false;
     std::atomic_bool cancelled{false};
     std::set<std::wstring> wanted;
@@ -172,7 +189,8 @@ struct OrganizerIconCache::Impl {
     unsigned requestedSize=64,loadingSize=0;
     std::uint64_t useSerial=0;
 };
-OrganizerIconCache::OrganizerIconCache(Loader loader,bool keepRecent):impl_(std::make_unique<Impl>(std::move(loader),keepRecent)){}
+OrganizerIconCache::OrganizerIconCache(Loader loader,bool keepRecent,std::size_t maxWanted)
+    :impl_(std::make_unique<Impl>(std::move(loader),keepRecent,maxWanted)){}
 OrganizerIconCache::~OrganizerIconCache()=default;
 bool OrganizerIconCache::SetPaths(const std::vector<std::wstring>& paths,Notify notify,unsigned pixelSize){return impl_->SetPaths(paths,std::move(notify),pixelSize);}
 bool OrganizerIconCache::RetryMissing(){return impl_->RetryMissing();}

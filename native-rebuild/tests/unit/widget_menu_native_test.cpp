@@ -1,4 +1,5 @@
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
+#include "core/clock/clock_types.h"
 
 #include <windows.h>
 
@@ -101,6 +102,7 @@ int main()
         for(int i=0;i<row;++i)PostMessageW(window,WM_KEYDOWN,VK_DOWN,1);
     };
     const auto selectOrganizer=[&](bool canDelete,bool canRemove,int rootRow,int childRow,UINT expected){
+        bool openedChild=false;
         std::thread menuDriver([&]{
             HWND root=waitForMenu(owner);
             if(!root)return;
@@ -110,33 +112,42 @@ int main()
                 PostMessageW(root,WM_KEYDOWN,VK_RIGHT,1);
                 target=waitForMenu(root);
                 if(!target){PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);return;}
+                openedChild=true;
                 focusRow(target,childRow);
             }
             PostMessageW(target,WM_KEYDOWN,VK_RETURN,1);
+            if(childRow>=0&&expected==0){
+                PostMessageW(target,WM_KEYDOWN,VK_ESCAPE,1);
+                PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);
+                return;
+            }
             // If a direct row unexpectedly opens a submenu, end the failed case.
             const auto deadline=GetTickCount64()+2000;
             while(IsWindow(root)&&GetTickCount64()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(2));
             if(HWND child=findOwned(root))PostMessageW(child,WM_KEYDOWN,VK_ESCAPE,1);
             if(IsWindow(root))PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);
         });
-        const auto selected=LumeWidgetMenu::ShowOrganizer(owner,{200,200},childRow%2==0,childRow>=2,true,false,canDelete,canRemove);
+        const auto selected=LumeWidgetMenu::ShowOrganizer(owner,{200,200},childRow%2==0,childRow>=2,true,false,
+            canDelete,canRemove);
         menuDriver.join();
-        if(selected==expected)return true;
-        std::cerr<<"FAIL organizer menu row "<<rootRow<<", child "<<childRow<<": expected "<<expected<<", got "<<selected<<'\n';
+        if(selected==expected&&(childRow<0||openedChild))return true;
+        std::cerr<<"FAIL organizer menu row "<<rootRow<<", child "<<childRow<<", opened submenu "<<openedChild
+            <<": expected "<<expected<<", got "<<selected<<'\n';
         return false;
     };
     bool organizerMenus=true;
     for(int option=0;option<4;++option)
         organizerMenus=selectOrganizer(false,false,0,option,static_cast<UINT>(4+option))&&organizerMenus;
-    organizerMenus=selectOrganizer(true,false,2,0,8)&&organizerMenus; // Material immediately precedes deletion.
+    organizerMenus=selectOrganizer(false,false,2,0,8)&&organizerMenus;
+    organizerMenus=selectOrganizer(false,false,2,2,LumeWidgetMenu::OrganizerMaterialNone)&&organizerMenus;
+    organizerMenus=selectOrganizer(false,false,3,0,0)&&organizerMenus; // Both deletion choices are disabled on the background.
+    organizerMenus=selectOrganizer(false,false,4,-1,11)&&organizerMenus;
+    organizerMenus=selectOrganizer(false,false,5,-1,12)&&organizerMenus;
+    organizerMenus=selectOrganizer(false,false,6,-1,1)&&organizerMenus;
     organizerMenus=selectOrganizer(true,true,3,0,LumeWidgetMenu::OrganizerRemoveIcon)&&organizerMenus;
     organizerMenus=selectOrganizer(true,true,3,1,LumeWidgetMenu::OrganizerDeleteIcon)&&organizerMenus;
-    organizerMenus=selectOrganizer(false,true,3,1,LumeWidgetMenu::OrganizerRemoveIcon)&&organizerMenus; // Disabled delete is skipped.
-    organizerMenus=selectOrganizer(false,false,3,0,0)&&organizerMenus; // Empty background still shows, but disables, deletion actions.
-    organizerMenus=selectOrganizer(true,true,3,0,LumeWidgetMenu::OrganizerRemoveIcon)&&organizerMenus;
-    organizerMenus=selectOrganizer(true,true,3,1,LumeWidgetMenu::OrganizerDeleteIcon)&&organizerMenus;
-    organizerMenus=selectOrganizer(false,false,4,-1,11)&&organizerMenus; // Settings follows the always-visible deletion submenu.
-    organizerMenus=selectOrganizer(true,true,6,-1,1)&&organizerMenus; // Close follows lock directly.
+    // For an icon from outside the desktop, Down skips the disabled recycling action.
+    organizerMenus=selectOrganizer(false,true,3,1,LumeWidgetMenu::OrganizerRemoveIcon)&&organizerMenus;
 
     const auto selectBeforeClose=[&](const char* label,const std::function<UINT()>& show,UINT expected){
         std::atomic<UINT> selected{0};
@@ -158,6 +169,59 @@ int main()
         return false;
     };
     bool compactMenus=true;
+    // Sample the painted check column, so an unchecked "none" row with the
+    // right command cannot pass. WM_PRINTCLIENT works even on a covered desktop.
+    const auto checkedMask=[](HWND child,int rows){
+        RECT r{};GetClientRect(child,&r);
+        const auto scale=[&](int dip){return MulDiv(dip,r.bottom,16+32*rows);};
+        HDC screen=GetDC(child),dc=CreateCompatibleDC(screen);
+        HBITMAP image=CreateCompatibleBitmap(screen,r.right,r.bottom);
+        auto old=SelectObject(dc,image);
+        SendMessageW(child,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);
+        unsigned mask=0;
+        for(int i=0;i<rows;++i){
+            const int y=scale(24+32*i);
+            const auto background=GetPixel(dc,r.right-scale(40),y);
+            for(int dy=-scale(7);dy<=scale(7);++dy)for(int dx=scale(18);dx<=scale(34);++dx){
+                const auto pixel=GetPixel(dc,r.right-dx,y+dy);
+                if(abs(int(GetRValue(pixel))-int(GetRValue(background)))>32)mask|=1u<<i;
+            }
+        }
+        SelectObject(dc,old);DeleteObject(image);DeleteDC(dc);ReleaseDC(child,screen);
+        return mask;
+    };
+    const auto checkMaterialMenu=[&](const char* label,const std::function<UINT()>& show,int rootRow,int rows,int expectedRow,UINT expectedLast){
+        unsigned mask=0;
+        std::thread driver([&]{
+            if(HWND root=waitForMenu(owner)){
+                focusRow(root,rootRow);PostMessageW(root,WM_KEYDOWN,VK_RIGHT,1);
+                if(HWND child=waitForMenu(root)){
+                    mask=checkedMask(child,rows);
+                    PostMessageW(child,WM_KEYDOWN,VK_END,1);PostMessageW(child,WM_KEYDOWN,VK_RETURN,1);
+                }else PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);
+            }
+        });
+        const auto selected=show();driver.join();
+        if(selected==expectedLast&&mask==(1u<<expectedRow))return true;
+        std::cerr<<"FAIL "<<label<<" material check mask "<<mask<<", last command "<<selected<<'\n';return false;
+    };
+    compactMenus=checkMaterialMenu("almanac",[&]{return LumeWidgetMenu::ShowActions(owner,{200,200},false,false,false,false,false,true,false,false,0,false,L"新建黄历",true);},1,3,2,7)&&compactMenus;
+    compactMenus=checkMaterialMenu("today todo",[&]{return LumeWidgetMenu::ShowTodayTodo(owner,{200,200},false,true,false,true,false,false,true);},1,4,3,7)&&compactMenus;
+    compactMenus=checkMaterialMenu("notes",[&]{return LumeWidgetMenu::ShowNotes(owner,{200,200},false,false);},1,2,0,9)&&compactMenus;
+    {
+        std::thread menuDriver([&]{
+            if(HWND root=waitForMenu(owner)){
+                focusRow(root,2);PostMessageW(root,WM_KEYDOWN,VK_RIGHT,1);
+                if(HWND child=waitForMenu(root)){
+                    focusRow(child,0);PostMessageW(child,WM_KEYDOWN,VK_RETURN,1);
+                }else PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);
+            }
+        });
+        const auto selected=LumeWidgetMenu::Show(owner,{200,200},0,0,100,false,
+            static_cast<int>(lume::clock::Style::AnalogSquare),lume::clock::kMaterialFrosted);
+        menuDriver.join();
+        if(selected!=7){std::cerr<<"FAIL frosted square clock must offer no material\n";compactMenus=false;}
+    }
     for(int theme=0;theme<4;++theme){
         std::thread menuDriver([&]{
             if(HWND root=waitForMenu(owner)){
@@ -189,7 +253,7 @@ int main()
     compactMenus=selectBeforeClose("today todo",[&]{return LumeWidgetMenu::ShowTodayTodo(owner,{200,200},false,true,true,false,false,false);},12)&&compactMenus;
     DestroyWindow(owner);
     if(!organizerMenus||!compactMenus)return 1;
-	std::cout << "PASS organizer display choices, deletion submenu, disabled delete and root menu order\n";
+	std::cout << "PASS organizer display choices, background and icon menus, and desktop-only recycling\n";
 	std::cout << "PASS component context menus omit reset and retain their compact trailing actions\n";
 	return 0;
 }

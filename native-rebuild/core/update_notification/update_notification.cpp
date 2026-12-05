@@ -6,6 +6,10 @@
 
 namespace lume::update_notification {
 namespace {
+constexpr std::int64_t MaxTimestamp = 253402300799999LL;
+bool ValidTimestamp(std::int64_t utcMillis) {
+    return utcMillis > 0 && utcMillis <= MaxTimestamp;
+}
 bool ValidDay(int day) {
     const int year = day / 10000, month = day / 100 % 100, date = day % 100;
     if (year < 1601 || year > 9999 || month < 1 || month > 12 || date < 1) return false;
@@ -16,7 +20,8 @@ bool ValidDay(int day) {
 LedgerState Decode(const std::string& bytes) {
     if (bytes.size() > 4096) throw std::runtime_error("size");
     const auto json = application_settings::detail::ParseObject(bytes);
-    if (json.size() != 5 || !json.at("version").is_number_integer() || json.at("version") != 1)
+    const auto& schema = json.at("version");
+    if (json.size() != 5 || !schema.is_number_integer() || (schema != 1 && schema != 2))
         throw std::runtime_error("schema");
     LedgerState state;
     const auto entry = [&](const char* dayKey, const char* versionKey, int& day, std::string& version) {
@@ -29,13 +34,29 @@ LedgerState Decode(const std::string& bytes) {
             !application_settings::CompareVersions(version, version)))) throw std::runtime_error("entry");
     };
     entry("checkedDay", "checkedForVersion", state.checkedDay, state.checkedForVersion);
-    entry("notifiedDay", "notifiedVersion", state.notifiedDay, state.notifiedVersion);
+    if (schema == 1) {
+        // The old scheduler could record a reminder even when it showed no UI.
+        // Validate the old entry, but start tracking actual delivery with v2.
+        int notifiedDay = 0;
+        std::string notifiedVersion;
+        entry("notifiedDay", "notifiedVersion", notifiedDay, notifiedVersion);
+    } else {
+        const auto& timestamp = json.at("notifiedAt");
+        const auto& version = json.at("notifiedVersion");
+        if (!timestamp.is_number_integer() || timestamp < 0 || timestamp > MaxTimestamp || !version.is_string())
+            throw std::runtime_error("type");
+        state.notifiedAt = timestamp.get<std::int64_t>();
+        state.notifiedVersion = version.get<std::string>();
+        if ((state.notifiedAt == 0) != state.notifiedVersion.empty() || (state.notifiedAt &&
+            !application_settings::CompareVersions(state.notifiedVersion, state.notifiedVersion)))
+            throw std::runtime_error("entry");
+    }
     return state;
 }
 std::string Encode(const LedgerState& state) {
-    return nlohmann::json{{"version", 1}, {"checkedForVersion", state.checkedForVersion},
+    return nlohmann::json{{"version", 2}, {"checkedForVersion", state.checkedForVersion},
         {"checkedDay", state.checkedDay}, {"notifiedVersion", state.notifiedVersion},
-        {"notifiedDay", state.notifiedDay}}.dump();
+        {"notifiedAt", state.notifiedAt}}.dump();
 }
 Notice Classify(bool manual, const application_settings::ManifestResult& result, const std::string& current) {
     Notice notice{NoticeKind::Error, result.update.version, current, result.error, manual};
@@ -74,15 +95,22 @@ bool Policy::AutomaticDue(ClockSample now) const {
     return loaded_ && writable_ && storageError_ != "notification-read" && ValidDay(now.localDay) &&
         (state_.checkedForVersion != currentVersion_ || now.localDay > state_.checkedDay);
 }
+bool Policy::ReminderCheckDue(ClockSample now, std::int64_t lastProbe) const {
+    if (!loaded_ || !writable_ || storageError_ == "notification-read" || !ValidTimestamp(now.utcMillis) ||
+        !state_.notifiedAt || application_settings::CompareVersions(state_.notifiedVersion, currentVersion_).value_or(0) <= 0)
+        return false;
+    const auto deadline = state_.notifiedAt + ReminderInterval;
+    return lastProbe < deadline && now.utcMillis >= deadline;
+}
 bool Policy::Complete(bool manual, const application_settings::ManifestResult& result,
-                      ClockSample now, const Show& show) {
+                      ClockSample now, const Show& show, bool remindersEnabled) {
     const auto notice = Classify(manual, result, currentVersion_);
     if (!manual && notice.kind == NoticeKind::Error) return true;
     if (!loaded_) Load();
-    if (!manual && (!writable_ || !ValidDay(now.localDay))) return false;
+    if (!manual && (!writable_ || !ValidDay(now.localDay) || !ValidTimestamp(now.utcMillis))) return false;
     const bool newer = notice.kind == NoticeKind::Incompatible || notice.kind == NoticeKind::Disabled || notice.kind == NoticeKind::Available;
-    const bool display = manual || (newer && (now.localDay > state_.notifiedDay ||
-        (now.localDay == state_.notifiedDay && notice.version != state_.notifiedVersion)));
+    const bool reminderDue = !state_.notifiedAt || now.utcMillis >= state_.notifiedAt + ReminderInterval;
+    const bool display = manual || (remindersEnabled && newer && reminderDue);
     if (display) {
         try {
             if (!show || !show(notice)) { error_ = "notification-present"; return false; }
@@ -94,8 +122,8 @@ bool Policy::Complete(bool manual, const application_settings::ManifestResult& r
     error_.clear();
     // Keep memory committed once visible, even if persistence fails. Only a
     // successful atomic write can extend that guarantee across process restarts.
-    if (newer && display) {
-        state_.notifiedDay = std::max(state_.notifiedDay, now.localDay);
+    if (!manual && display) {
+        state_.notifiedAt = now.utcMillis;
         state_.notifiedVersion = notice.version;
         dirty_ = true;
     }

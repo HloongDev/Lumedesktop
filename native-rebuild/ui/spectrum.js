@@ -40,7 +40,7 @@ export function spectrumPage(state,tab='settings') {
     // Only 样式二 is drawn in one colour.
     `<div data-spectrum-color${s.style==='blocks'?'':' hidden'}>${settingsColor('spectrum-color',t('组件颜色','Component color'),s.color,disabled)}</div>`+
     settingsReset('spectrum-reset',disabled,{currentStyle:true}):
-    `<div class="settings-details"><h3>${t('功能说明','About this widget')}</h3><p>${h(description)}</p><p>${t('频谱读取系统正在输出的声音，任何播放器都能驱动；没有声音时样式一只剩一条线，样式二留一排短条，样式三留一排小圆点。拖动组件移动位置，拖动边缘或用「组件大小」调整大小；右键可切换音频样式、调整大小或锁定。每种样式的线条宽度和间隔分别保存。','The spectrum listens to the system sound output, so any player drives it. Drag to move; drag an edge or use Widget size to resize. Right-click to switch style, resize or lock. Each style keeps its own bar width and spacing.')}</p></div>`;
+    `<div class="settings-details"><h3>${t('功能说明','About this widget')}</h3><p>${h(description)}</p><p>${t('频谱读取系统正在输出的声音，任何播放器都能驱动；没有声音时样式一只剩一条线，样式二留一排短条，样式三留一排小圆点。解锁后可从频谱内部的空白处拖动，拖动边缘或用「组件大小」调整大小。锁定后，右键频谱横线即可打开菜单。每种样式的线条宽度和间隔分别保存。','The spectrum listens to the system sound output, so any player drives it. When unlocked, drag from anywhere inside the spectrum, including blank space. Drag an edge or use Widget size to resize. When locked, right-click the line of bars to open the menu. Each style keeps its own bar width and spacing.')}</p></div>`;
   return settingsFrame({title:t('音频频谱','Audio spectrum'),description,tab,body,status:spectrumStatus(state),
     error:state.spectrumStatus==='error',scope:'spectrum'});
 }

@@ -69,6 +69,63 @@ void Scheduling() {
     session.OnCheckCompleted(true, Newer()); session.Tick();
     Check(f.notices.empty() && f.closed == 1 && !session.RequestManual(), "no late delivery or work after shutdown");
 }
+void AutomaticIslandDelivery() {
+    Fixture f;
+    auto options = f.Options();
+    bool ready = false;
+    int attempts = 0, shown = 0;
+    options.showAutomatic = [&](const Notice& notice) {
+        Check(!notice.manual && notice.version == "1.2.0", "automatic island reminder receives native release metadata");
+        ++attempts;
+        if (ready) ++shown;
+        return ready;
+    };
+    {
+        UpdateNotificationSession session(nullptr, options, {});
+        Check(session.Start(), "start island reminder fixture");
+        session.OnCheckCompleted(false, Newer());
+        Check(attempts == 1 && shown == 0 && f.file->writes == 0,
+              "unavailable island does not consume update reminder");
+        ready = true;
+        f.now.utcMillis += 60000;
+        session.RetryPresentation();
+        Check(shown == 1 && f.requests.size() == 1 && f.file->writes == 1 && f.notices.empty(),
+              "a ready island displays the reminder without using the manual presenter or checking again");
+    }
+    UpdateNotificationSession restarted(nullptr, options, {});
+    Check(restarted.Start(), "restart island reminder fixture");
+    restarted.OnCheckCompleted(false, Newer());
+    Check(shown == 1, "restart does not repeat a delivered reminder");
+    f.now.utcMillis += ReminderInterval - 60000;
+    restarted.Tick(); restarted.OnCheckCompleted(false, Newer());
+    Check(shown == 1, "periodic check shortly before delivery deadline stays silent");
+    const auto probes = f.requests.size();
+    f.now.utcMillis += 60000;
+    restarted.Tick();
+    Check(f.requests.size() == probes + 1, "six-hour timer requests fresh metadata before another regular poll is due");
+    restarted.OnCheckCompleted(false, Newer());
+    Check(shown == 2, "same release appears again six hours after real display");
+}
+void ToggleIslandReminders() {
+    Fixture f;
+    auto options = f.Options();
+    bool enabled = true;
+    int shown = 0;
+    options.automaticEnabled = [&] { return enabled; };
+    options.showAutomatic = [&](const Notice&) { ++shown; return true; };
+    UpdateNotificationSession session(nullptr, options, {});
+    Check(session.Start(), "start preference-controlled reminder fixture");
+    enabled = false;
+    session.OnCheckCompleted(false, Newer());
+    Check(shown == 0, "turning reminders off while a check is in progress suppresses its popup");
+    session.Tick();
+    Check(f.requests.size() == 1, "disabled preference does not trigger another check immediately");
+    enabled = true;
+    session.Wake(); Pump();
+    Check(f.requests.size() == 2, "turning reminders back on refreshes metadata immediately");
+    session.OnCheckCompleted(false, Newer());
+    Check(shown == 1, "disabled period does not consume the first visible reminder");
+}
 void BusyAndManual() {
     Fixture f; f.busy = true;
     UpdateNotificationSession session(nullptr, f.Options(), {});
@@ -217,7 +274,8 @@ void InAppDelivery() {
 int main(int argc, char** argv) {
     int failures = 0;
     for (const auto& test : std::vector<std::pair<const char*, void(*)()>>{
-        {"scheduling", Scheduling}, {"busy-and-manual", BusyAndManual}, {"coalescing-and-resume", CoalescingAndResume},
+        {"scheduling", Scheduling}, {"automatic-island", AutomaticIslandDelivery}, {"toggle-island", ToggleIslandReminders},
+        {"busy-and-manual", BusyAndManual}, {"coalescing-and-resume", CoalescingAndResume},
         {"presentation-and-storage", PresentationAndStorageFailure}, {"silent-offline", SilentOffline},
         {"reentrant-shutdown", ReentrantShutdown}, {"receiver-lifecycle", ReceiverLifecycle},
         {"destruction-and-retry-clock", DestructionAndRetryClock}, {"fresh-manual-and-next-day", FreshManualAndNextDay},

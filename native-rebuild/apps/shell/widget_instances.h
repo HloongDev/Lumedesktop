@@ -189,13 +189,13 @@ private:
         return index ? path_ + ".instance-" + std::to_string(index) + ".json" : path_;
     }
     bool Active(std::size_t index) const {
-        return index < Limit && items_[index] && (index == 0 || enabled_(*items_[index]));
+        return index < Limit && items_[index] && enabled_(*items_[index]);
     }
     // The widget the page shows: the chosen one while it is on the desktop,
     // else the first that is, so that the list's switch reads "on" as long as
     // any widget of the kind is there.
     std::size_t Shown() const {
-        if (Active(selected_) && (selected_ != 0 || enabled_(*items_[0]))) return selected_;
+        if (Active(selected_)) return selected_;
         for (std::size_t index = 0; index < Limit; ++index)
             if (items_[index] && enabled_(*items_[index])) return index;
         return 0;
@@ -280,6 +280,7 @@ private:
             ++count;
             if (index == shown) position = count;
         }
+        if (count == 0) count = 1;
         state.pop_back();
         return state + L",\"instance\":" + std::to_wstring(position) + L",\"instances\":" + std::to_wstring(count) + L"}";
     }

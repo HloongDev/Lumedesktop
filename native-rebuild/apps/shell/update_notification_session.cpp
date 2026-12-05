@@ -82,6 +82,7 @@ struct UpdateNotificationSession::Impl : std::enable_shared_from_this<Impl> {
     std::optional<Pending> pending;
     Backoff networkBackoff, presentationBackoff;
     std::optional<ClockSample> lastProbe;
+    bool remindersWereEnabled = false;
     std::string error;
 
     Impl(HINSTANCE module, UpdateNotificationOptions value, RequestCheck check, Changed callback)
@@ -91,6 +92,9 @@ struct UpdateNotificationSession::Impl : std::enable_shared_from_this<Impl> {
     ~Impl() { Stop(); }
     bool OnThread() const { return GetCurrentThreadId() == owner; }
     ClockSample Clock() const { return options.testPorts.now ? options.testPorts.now() : Now(); }
+    bool RemindersEnabled() const {
+        return options.showAutomatic && (!options.automaticEnabled || options.automaticEnabled());
+    }
     void ChangedError(std::string value) {
         if (error == value) return;
         error = std::move(value);
@@ -143,9 +147,9 @@ struct UpdateNotificationSession::Impl : std::enable_shared_from_this<Impl> {
     }
     bool Show(const Notice& notice) {
         if (stopped) return false;
-        // Background checks only refresh application-settings state. Consume the
-        // result without a presenter or a deferred popup, including after resume.
-        if (!notice.manual) return true;
+        if (!notice.manual) {
+            return options.showAutomatic && options.showAutomatic(notice) && !stopped;
+        }
         if (!options.testPorts.show && options.showInApp) {
             const bool shown = options.showInApp(notice);
             return shown && !stopped;
@@ -175,7 +179,7 @@ struct UpdateNotificationSession::Impl : std::enable_shared_from_this<Impl> {
         const bool ok = policy->Complete(value.manual, value.result, now, [&](const Notice& notice) {
             classifiedError = notice.kind == NoticeKind::Error;
             return Show(notice);
-        });
+        }, value.manual || RemindersEnabled());
         delivering = false;
         if (stopped) return;
         const auto policyError = policy->Error();
@@ -199,9 +203,20 @@ struct UpdateNotificationSession::Impl : std::enable_shared_from_this<Impl> {
         const auto now = Clock();
         policy->Flush();
         ChangedError(policy->Error());
-        if (stopped || inFlight) return;
+        if (stopped) return;
+        const bool remindersEnabled = RemindersEnabled();
+        if (remindersEnabled && !remindersWereEnabled) {
+            lastProbe.reset();
+            networkBackoff = {};
+        }
+        remindersWereEnabled = remindersEnabled;
+        if (inFlight) return;
         if (pending) {
-            if (manualPending || now.localDay != presentationBackoff.since.localDay) {
+            // Keep the last verified result for a short retry window while the
+            // island is busy. Refresh it at the next regular probe or on re-enable.
+            const bool staleAutomatic = !pending->manual && (!remindersEnabled ||
+                !lastProbe || now.utcMillis < lastProbe->utcMillis || now.utcMillis - lastProbe->utcMillis >= RetryNetwork);
+            if (staleAutomatic || manualPending || now.localDay != presentationBackoff.since.localDay) {
                 manualPending = manualPending || pending->manual;
                 pending.reset();
                 networkBackoff = {};
@@ -213,8 +228,9 @@ struct UpdateNotificationSession::Impl : std::enable_shared_from_this<Impl> {
         }
         const bool manual = manualPending;
         const bool pollDue = !lastProbe || now.localDay != lastProbe->localDay ||
-            now.utcMillis - lastProbe->utcMillis >= 15 * Minute;
-        if (!manual && (!networkBackoff.Due(now) || (!policy->AutomaticDue(now) && !pollDue))) return;
+            now.utcMillis - lastProbe->utcMillis >= RetryNetwork;
+        const bool reminderDue = remindersEnabled && policy->ReminderCheckDue(now, lastProbe ? lastProbe->utcMillis : 0);
+        if (!manual && (!networkBackoff.Due(now) || (!policy->AutomaticDue(now) && !pollDue && !reminderDue))) return;
         inFlight = true;
         // Set flight before calling the port: injected ports can complete synchronously.
         bool accepted = false;

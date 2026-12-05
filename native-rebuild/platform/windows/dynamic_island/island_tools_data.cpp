@@ -131,11 +131,31 @@ struct ImageFiles {
     using Bytes=std::shared_ptr<const std::vector<unsigned char>>;
     std::filesystem::path folder;std::mutex mutex;
     std::unordered_map<std::uint64_t,Bytes> pending;
+    std::size_t pendingBytes=0;
     explicit ImageFiles(std::filesystem::path value):folder(std::move(value)){}
     std::filesystem::path File(std::uint64_t id) const {return folder/(std::to_wstring(id)+L".bin");}
-    void Put(std::uint64_t id,std::vector<unsigned char> bytes){
-        auto shared=std::make_shared<const std::vector<unsigned char>>(std::move(bytes));
-        std::lock_guard<std::mutex> lock(mutex);pending[id]=std::move(shared);
+    bool Put(std::uint64_t id,std::vector<unsigned char>& bytes){
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found=pending.find(id);
+        const auto oldSize=found==pending.end()?0:found->second->size();
+        const auto retained=pendingBytes-oldSize;
+        if(bytes.size()>HistoryBudget-retained)return false;
+        auto image=std::make_shared<const std::vector<unsigned char>>(std::move(bytes));
+        const auto size=image->size();
+        pending.insert_or_assign(id,std::move(image));
+        pendingBytes=retained+size;
+        return true;
+    }
+    void DiscardRemoved(const std::unordered_set<std::uint64_t>& keep){
+        std::lock_guard<std::mutex> lock(mutex);
+        for(auto it=pending.begin();it!=pending.end();){
+            if(keep.count(it->first)){
+                ++it;
+                continue;
+            }
+            pendingBytes-=it->second->size();
+            it=pending.erase(it);
+        }
     }
     bool Waiting(std::uint64_t id){std::lock_guard<std::mutex> lock(mutex);return pending.count(id)!=0;}
     bool Has(std::uint64_t id){
@@ -150,17 +170,23 @@ struct ImageFiles {
         ReadProtected(File(id),MaxImage+65536,[&](const BYTE* data,std::size_t size){if(size<=MaxImage)result.assign(data,data+size);});
         return result;
     }
-    void Write(){
-        std::vector<std::pair<std::uint64_t,Bytes>> batch;
-        {std::lock_guard<std::mutex> lock(mutex);batch.assign(pending.begin(),pending.end());}
-        for(const auto& item:batch){
-            if(!WriteProtected(File(item.first),item.second->data(),item.second->size()))continue;
+    void Write(std::uint64_t id){
+        Bytes image;
+        {
             std::lock_guard<std::mutex> lock(mutex);
-            if(const auto found=pending.find(item.first);found!=pending.end()&&found->second==item.second)pending.erase(found);
+            const auto found=pending.find(id);
+            if(found==pending.end())return;
+            image=found->second;
+        }
+        // Keep only the image actually being written alive outside the queue.
+        if(!WriteProtected(File(id),image->data(),image->size()))return;
+        std::lock_guard<std::mutex> lock(mutex);
+        if(const auto found=pending.find(id);found!=pending.end()&&found->second==image){
+            pendingBytes-=image->size();
+            pending.erase(found);
         }
     }
-    // Runs before Write in the same worker pass: every file present was
-    // written for an earlier snapshot, so one this snapshot dropped is stale.
+    // Runs before writing this snapshot. All files present belong to earlier passes.
     void Collect(const std::unordered_set<std::uint64_t>& keep){
         std::error_code error;
         for(std::filesystem::directory_iterator it(folder,error),end;!error&&it!=end;it.increment(error)){
@@ -263,15 +289,21 @@ struct IslandToolsData::Storage {
     std::thread worker;
     std::shared_ptr<ImageFiles> images;
     explicit Storage(std::filesystem::path value):file(std::move(value)),images(std::make_shared<ImageFiles>(file.wstring()+L".images")){}
-    // Queues the full image for its own file and returns the light entry.
-    std::shared_ptr<const IslandClip> Externalize(IslandClip clip){
-        SealImage(clip);images->Put(clip.id,std::move(clip.image));clip.image=std::vector<unsigned char>{};
+    // Valid history fits the queue after removed entries have been discarded.
+    // Retain the embedded format if the bytes cannot enter the pending queue.
+    void Externalize(IslandClip& clip){
+        if(!images->Put(clip.id,clip.image))return;
+        clip.image=std::vector<unsigned char>{};
         clip.loadImage=[files=images,id=clip.id]{return files->Get(id);};
-        return std::make_shared<const IslandClip>(std::move(clip));
     }
     static bool Stored(const IslandClip& clip){return clip.kind==IslandClip::Kind::Image&&clip.image.empty()&&clip.loadImage;}
     ~Storage(){if(worker.joinable()){{std::lock_guard<std::mutex> lock(mutex);stop=true;}wake.notify_one();worker.join();}}
-    void Queue(Snapshot next){
+    void Queue(Snapshot next,IslandClip* image){
+        std::unordered_set<std::uint64_t> keep;
+        for(const auto& clip:next.history)if(clip->kind==IslandClip::Kind::Image)keep.insert(clip->id);
+        images->DiscardRemoved(keep);
+        // The new entry is still private to the UI thread at this point.
+        if(image)Externalize(*image);
         std::lock_guard<std::mutex> lock(mutex);pending=std::move(next);dirty=true;
         if(!worker.joinable())worker=std::thread([this]{Run();});wake.notify_one();
     }
@@ -282,7 +314,9 @@ struct IslandToolsData::Storage {
              snapshot=pending;dirty=false;busy=true;}
             try{
                 std::unordered_set<std::uint64_t> keep;for(const auto& clip:snapshot.history)if(Stored(*clip))keep.insert(clip->id);
-                images->Collect(keep);images->Write();Save(snapshot);
+                images->Collect(keep);
+                for(const auto& clip:snapshot.history)if(Stored(*clip))images->Write(clip->id);
+                Save(snapshot);
             }catch(...){}
             {std::lock_guard<std::mutex> lock(mutex);busy=false;}idle.notify_all();
         }
@@ -354,7 +388,13 @@ IslandToolsData::IslandToolsData(std::filesystem::path file){
     }
     history.erase(std::remove_if(history.begin(),history.end(),[](const auto& clip){return clip->kind==IslandClip::Kind::Image&&clip->image.empty()&&!clip->loadImage;}),history.end());
     // Older files embed every image; move them out so they stop occupying RAM.
-    if(storage_)for(auto& entry:history)if(entry->kind==IslandClip::Kind::Image&&!entry->image.empty()){entry=storage_->Externalize(IslandClip(*entry));migrated=true;}
+    if(storage_)for(auto& entry:history)if(entry->kind==IslandClip::Kind::Image&&!entry->image.empty()){
+        auto clip=std::make_shared<IslandClip>(*entry);
+        SealImage(*clip);
+        storage_->Externalize(*clip);
+        entry=std::move(clip);
+        migrated=true;
+    }
     if(migrated)Changed();
 }
 IslandToolsData::~IslandToolsData()=default;
@@ -390,11 +430,17 @@ bool IslandToolsData::Remember(IslandClip clip){
     const auto previous=std::find_if(history.begin(),history.end(),[&](const auto& item){return item->Same(clip);});
     clip.id=previous==history.end()?AllocateClipId():(*previous)->id;
     history.erase(std::remove_if(history.begin(),history.end(),[&](const auto& item){return item->Same(clip);}),history.end());
-    if(storage_&&clip.kind==IslandClip::Kind::Image&&!clip.image.empty())history.push_front(storage_->Externalize(std::move(clip)));
-    else history.push_front(std::make_shared<const IslandClip>(std::move(clip)));
+    auto entry=std::make_shared<IslandClip>(std::move(clip));
+    history.push_front(entry);
     TrimHistory();
-    Changed();return true;
+    const bool admitImage=!history.empty()&&history.front()==entry&&entry->kind==IslandClip::Kind::Image&&!entry->image.empty();
+    Changed(admitImage?entry.get():nullptr);
+    return true;
 }
-void IslandToolsData::Changed(){if(storage_)storage_->Queue({history,files});if(onChanged)onChanged();}
+void IslandToolsData::Changed(){Changed(nullptr);}
+void IslandToolsData::Changed(IslandClip* image){
+    if(storage_)storage_->Queue({history,files},image);
+    if(onChanged)onChanged();
+}
 void IslandToolsData::Flush(){if(storage_)storage_->Flush();}
 }

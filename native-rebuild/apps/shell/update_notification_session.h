@@ -23,6 +23,10 @@ struct UpdateNotificationOptions {
     // Manual results only. Return true to consume silently when the user has
     // left the page; returning false requests a presentation retry.
     std::function<bool(const update_notification::Notice&)> showInApp;
+    // Automatic reminders use the island. Return true after the popup is shown.
+    std::function<bool(const update_notification::Notice&)> showAutomatic;
+    // Defaults to enabled. The callback is evaluated again when a check completes.
+    std::function<bool()> automaticEnabled;
 };
 class UpdateNotificationSession final {
 public:

@@ -29,6 +29,10 @@ inline constexpr int MinLaunchpadIconScale=50,MaxLaunchpadIconScale=120,DefaultL
 inline constexpr unsigned DefaultSummonShortcutCode=2093; // Win+Insert
 inline constexpr int PositionCenter=0,PositionLeft=1,PositionRight=2;
 enum class Edge { Bottom, Top, Left, Right };
+enum class SummonMode { Shortcut, Edge };
+constexpr const char* SummonModeName(SummonMode mode) {
+    return mode == SummonMode::Edge ? "edge" : "shortcut";
+}
 constexpr bool Vertical(Edge edge) { return edge == Edge::Left || edge == Edge::Right; }
 constexpr bool ValidEdge(Edge edge) { return edge >= Edge::Bottom && edge <= Edge::Right; }
 inline constexpr const char* EdgeName(Edge edge) {
@@ -69,6 +73,7 @@ struct Preferences {
     Edge edge = Edge::Bottom;
     int screen = -1;
     bool summonEnabled = false;
+    SummonMode summonMode = SummonMode::Shortcut;
     unsigned summonShortcutCode = DefaultSummonShortcutCode;
     int iconScale = DefaultIconScale;
     int position = DefaultPosition;  // horizontal percentage of available desktop space

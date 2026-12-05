@@ -99,6 +99,8 @@ int main(){
     {
         Files files;std::int64_t now=0;
         lume::shell::PomodoroSession session(instance,"pomodoro.json",{},[]{},&files);
+        unsigned completionAlerts=0;
+        session.SetCompletionHandler([&](lume::pomodoro::Phase){++completionAlerts;});
         session.SetClockForTest([&]{return now;});
         Expect(session.Restore()&&!session.Running(),"a timer that is off opens no window");
         Expect(!session.HandlePage(PageCommand::CalendarEnable),"it leaves other widgets' commands alone");
@@ -106,11 +108,11 @@ int main(){
         Expect(reply&&session.Running()&&Has(*reply,L"\"type\":\"pomodoro-state\"")&&Has(*reply,L"\"saved\":true")&&
             Has(*reply,L"\"style\":\"1\"")&&Has(*reply,L"\"focus\":25")&&Has(*reply,L"\"timing\":false")&&Has(*reply,L"\"remaining\":1500"),
             "turned on: a strip, 25 minutes, waiting");
-        Expect(session.Snapshot().width==320&&session.Snapshot().height==152,"a strip to begin with");
+        Expect(session.Snapshot().width==400&&session.Snapshot().height==190,"a strip to begin with");
         reply=session.HandlePage(PageCommand::PomodoroStyleLast);
-        Expect(reply&&Has(*reply,L"\"style\":\"2\"")&&session.Snapshot().width==152&&session.Snapshot().height==152,"the square style makes the window square");
+        Expect(reply&&Has(*reply,L"\"style\":\"2\"")&&session.Snapshot().width==190&&session.Snapshot().height==190,"the square style makes the window square");
         reply=session.HandlePage(PageCommand::PomodoroStyleFirst);
-        Expect(reply&&session.Snapshot().width==320&&session.Snapshot().height==152,"and the strip style a strip again");
+        Expect(reply&&session.Snapshot().width==400&&session.Snapshot().height==190,"and the strip style a strip again");
         Expect(session.HandlePage(PageCommand::PomodoroStyleLast).has_value(),"the square style is chosen again");
         reply=session.HandlePage(Plus(PageCommand::PomodoroFocusFirst,9));
         Expect(reply&&Has(*reply,L"\"focus\":10")&&Has(*reply,L"\"remaining\":600"),"the focus length is changed from the page");
@@ -119,6 +121,7 @@ int main(){
         Expect(reply&&session.Timer().running,"the page starts the timer");
         now=10*60000;session.TickForTest();
         Expect(session.Timer().phase==lume::pomodoro::Phase::ShortBreak&&session.Timer().completed==1,"ten minutes later the break has begun and a tomato is counted");
+        Expect(completionAlerts==0,"a muted timer completion does not report an audible reminder");
         Expect(files.values.count("pomodoro.json.timer")&&files.values["pomodoro.json.timer"].find("\"completed\":1")!=std::string::npos,"the day's count is kept");
         reply=session.HandlePage(PageCommand::PomodoroDisable);
         Expect(reply&&!session.Running()&&!session.Timer().running,"closing the widget pauses the timer");
@@ -146,7 +149,7 @@ int main(){
         Expect(reply&&session.Running()&&Has(*reply,L"\"preset\":\"springFestival\"")&&Has(*reply,L"\"days\":68")&&Has(*reply,L"\"mode\":\"down\"")&&
             Has(*reply,L"\"set\":true")&&Has(*reply,L"\"accent\":\"#ffffff\""),"turned on: the Spring Festival, 68 days away");
         reply=session.HandlePage(Plus(PageCommand::CountdownStyleFirst,2),nullptr);
-        Expect(reply&&Has(*reply,L"\"style\":\"3\"")&&session.Snapshot().width==152,"the calendar style is square");
+        Expect(reply&&Has(*reply,L"\"style\":\"3\"")&&session.Snapshot().width==190,"the calendar style is square");
         reply=session.HandlePage(Plus(PageCommand::CountdownPresetFirst,6),nullptr);
         Expect(reply&&Has(*reply,L"\"preset\":\"nationalDay\"")&&Has(*reply,L"\"days\":305"),"National Day is chosen from the page");
         const int day=lume::calendar::DaysSinceUnixEpoch({2026,12,25});

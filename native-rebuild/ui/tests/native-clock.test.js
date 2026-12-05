@@ -54,6 +54,16 @@ test('simple and large-date styles have distinct date placement and native comma
   assert.deepEqual(sent,['v1|clock|style|simple','v1|clock|style|largeDate']);
 });
 
+test('all five card clocks offer a selectable no-material option',()=>{
+  for(const style of ['analogClassic','digitalCard','analogMinimal','analogSquare','cityCard']) {
+    const page=clockPage({clock:{...initialState().clock,style,material:'none'},status:'saved'});
+    const option=page.match(/<button\b[^>]*data-select-value="none"[^>]*>/)?.[0];
+    assert.ok(option,style);
+    assert.doesNotMatch(option,/\bhidden\b|\bdisabled\b/,style);
+    assert.match(option,/aria-selected="true"/,style);
+  }
+});
+
 test('size, position and colour are sent from the settings page',()=>{
   const sent=[]; const bridge=createBridge({postMessage:value=>sent.push(value)});
   for(const command of [['scale',50],['scale',137],['scale',300],['color'],['position'],['center'],['centerHorizontal']])

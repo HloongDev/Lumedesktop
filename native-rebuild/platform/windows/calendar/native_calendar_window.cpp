@@ -142,7 +142,7 @@ bool NativeCalendarWindow::Paint() {
     if(view_.cellScrollMonth!=model_.BrowseAnchor()){view_.cellScroll={};view_.cellScrollMonth=model_.BrowseAnchor();}
     view_.pickerVisible=picker_.IsOpen();auto renderState=view_;renderState.alignedEdges|=remoteEdges_;renderState.glassScope=glassScope_;
     renderState.weather=weather_;
-    renderState.materialReady=preferences_.MaterialChoice()!=calendar::Material::Solid&&material_.State()==WidgetMaterialState::Ready;
+    renderState.materialReady=preferences_.MaterialChoice()!=calendar::Material::Solid&&preferences_.MaterialChoice()!=calendar::Material::None&&material_.State()==WidgetMaterialState::Ready;
     picker_.SetMaterialReady(renderState.materialReady);
     renderState.todos=&todos_;renderState.time=todoPort_.time;
     widget_snap::SetEdges(window_,renderState.alignedEdges);
@@ -168,7 +168,7 @@ void NativeCalendarWindow::UpdateMaterial() {
     if(!window_||stopping_)return;
     // The "普通" material draws its own opaque panel.
     const auto selection=preferences_.MaterialChoice();
-    if(selection==calendar::Material::Solid){if(material_.State()!=WidgetMaterialState::Detached)material_.Detach();return;}
+    if(selection==calendar::Material::Solid||selection==calendar::Material::None){if(material_.State()!=WidgetMaterialState::Detached)material_.Detach();return;}
     LumeMaterialParameters p{};p.size=sizeof(p);p.owner=window_;
     p.frosted=selection==calendar::Material::FrostedGlass;p.studioScope=glassScope_;
     const auto rgb=preferences_.TextColor().rgb;
@@ -235,7 +235,7 @@ void NativeCalendarWindow::ShowMenu(POINT position) {
     dayTooltip_.Hide();picker_.Close();MenuGraphics graphics;if(!graphics.valid)return;
     menuOpen_=true;const auto alive=alive_;const auto owner=window_;
     const auto selection=preferences_.MaterialChoice();
-    const auto command=LumeWidgetMenu::ShowActions(owner,position,false,false,false,false,selection!=calendar::Material::LiquidGlass,true,preferences_.locked,true,static_cast<int>(preferences_.theme),selection==calendar::Material::Solid,L"新建日历");
+    const auto command=LumeWidgetMenu::ShowActions(owner,position,false,false,false,false,selection!=calendar::Material::LiquidGlass,true,preferences_.locked,true,static_cast<int>(preferences_.theme),selection==calendar::Material::Solid,L"新建日历",selection==calendar::Material::None);
     if(!*alive)return;
     menuOpen_=false;if(window_!=owner||!IsWindow(owner))return;
     switch(command) {
@@ -243,6 +243,7 @@ void NativeCalendarWindow::ShowMenu(POINT position) {
     case 1:Dispatch({calendar::ActionType::Enable,0});return;
     case 8:Dispatch({calendar::ActionType::Material,0});return;
     case 9:Dispatch({calendar::ActionType::Material,1});return;
+    case 7:Dispatch({calendar::ActionType::Material,static_cast<int>(calendar::Material::None)});return;
     case 10:Dispatch({calendar::ActionType::Reset});return;
     case 11:{const auto callback=onOpenSettings_;if(callback)callback();return;}
     case 12:Dispatch({calendar::ActionType::Lock,preferences_.locked?0:1});return;

@@ -35,8 +35,8 @@ struct ProviderResult {
 std::optional<Millis> ParseHttpDate(std::string_view);
 
 // Owned by one weather worker. Calls are serialized by that worker; no UI, disk,
-// threads or global cache is retained here. One resolved location is used by both
-// providers, so fallback does not repeat IP geolocation.
+// threads or global cache is retained here. Runtime requests use MET Norway;
+// the legacy public-page parser is retained only for old cache compatibility.
 class WeatherProvider final {
 public:
     WeatherProvider(HttpTransport, Clock, LocalTime);

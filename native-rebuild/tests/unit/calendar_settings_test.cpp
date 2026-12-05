@@ -15,14 +15,14 @@ void DefaultsAndEnums() {
     Expect(p.TextColor().rgb == 0xffffff && p.TextColor().alpha == 255 &&
         p.HighlightColor().rgb == 0x0a84ff && p.HighlightColor().alpha == 255, "default colors");
     for (const auto& profile : {p.profiles[0],p.profiles[1]})
-        Expect(profile.x == 0 && profile.y == 0 && !profile.hasPosition && profile.width == 320 &&
-            profile.height == 152, "every calendar but the todo board starts at the compact size");
-    Expect(p.profiles[2].width == 320 && p.profiles[2].height == 152 && p.profiles[3].width == 820 &&
+        Expect(profile.x == 0 && profile.y == 0 && !profile.hasPosition && profile.width == 400 &&
+            profile.height == 190, "every calendar but the todo board starts at the enlarged compact size");
+    Expect(p.profiles[2].width == 400 && p.profiles[2].height == 190 && p.profiles[3].width == 820 &&
         p.profiles[3].height == 500, "the island matches them and the todo board keeps its own size");
     p.theme = static_cast<Theme>(-1);
     Expect(!p.Active() && !ValidPreferences(p), "invalid negative theme has no active profile");
     p.theme = Theme::Island;
-    Expect(p.Active()==&p.profiles[2]&&p.Active()->width==320&&p.Active()->height==152&&
+    Expect(p.Active()==&p.profiles[2]&&p.Active()->width==400&&p.Active()->height==190&&
         p.TextColor().rgb==0xffffff&&p.HighlightColor().rgb==0xff453a&&p.PanelColor().rgb==0,
         "island theme owns compact geometry and its own palette");
     p.theme = static_cast<Theme>(kThemeCount);

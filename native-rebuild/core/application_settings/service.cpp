@@ -125,6 +125,7 @@ bool Service::Save(const Preferences& preferences, bool saveAutostart, bool rest
                  decoded.preferences.uiTheme != preferences.uiTheme ||
                  decoded.preferences.gamePrograms != preferences.gamePrograms ||
                  decoded.preferences.interfaceScale != preferences.interfaceScale ||
+                 decoded.preferences.updateReminders != preferences.updateReminders ||
                  decoded.preferences.autostart != autostartIntent_)) {
                 Fail("preferences-save");
                 return false;
@@ -222,6 +223,12 @@ bool Service::RollbackStartup(const StartupEntry& entry, const StartupEntry& exp
 bool Service::SetAutostart(bool enabled) {
     if (!Ready()) return false;
     return ApplyAutostart(enabled, false);
+}
+bool Service::SetUpdateReminders(bool enabled) {
+    if (!Ready()) return false;
+    auto next = state_.preferences;
+    next.updateReminders = enabled;
+    return Save(next);
 }
 bool Service::SetWallpaperDirectory(const std::string& directory) {
     if (!Ready()) return false;

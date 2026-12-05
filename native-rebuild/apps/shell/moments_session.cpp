@@ -15,7 +15,7 @@ namespace lume::shell {
 using namespace platform::windows;
 namespace {
 constexpr UINT_PTR kTick=0x7103;
-// 样式一 is the 320x152 strip, 样式二 the 152x152 square. Either can be
+// 样式一 is the 400x190 strip by default, 样式二 the 190x190 square by default. Either can be
 // resized afterwards; the picture always fills the window.
 constexpr int kStyles=2;
 constexpr bool IsSquare(int style){return style==2;}
@@ -139,12 +139,12 @@ struct MomentsSession::Impl{
         WidgetShellPorts ports;
         ports.type="moments";ports.windowTitle=L"Lume 时光";
         ports.enable=ui::PageCommand::MomentsEnable;ports.disable=ui::PageCommand::MomentsDisable;
-        ports.liquid=ui::PageCommand::MomentsLiquidGlass;ports.frosted=ui::PageCommand::MomentsFrostedGlass;
+        ports.liquid=ui::PageCommand::MomentsLiquidGlass;ports.frosted=ui::PageCommand::MomentsFrostedGlass;ports.none=ui::PageCommand::MomentsMaterialNone;
         ports.reset=ui::PageCommand::MomentsReset;
         ports.dropFiles=true;
         ports.draw=[this](WidgetCanvas& canvas,float w,float h){Draw(canvas,w,h);};
-        ports.menu=[this](HWND owner,POINT point,bool frosted,bool locked,bool canCreate){
-            return LumeWidgetMenu::ShowPanel(owner,point,{},L"时光样式",kStyleNames,stored.style,frosted,locked,canCreate?L"新建时光":nullptr);
+        ports.menu=[this](HWND owner,POINT point,const widget::Preferences& prefs,bool canCreate){
+            return LumeWidgetMenu::ShowPanel(owner,point,{},L"时光样式",kStyleNames,stored.style,prefs.frosted,prefs.locked,canCreate?L"新建时光":nullptr,prefs.transparent);
         };
         ports.command=[this](UINT command){
             if(command>=LumeWidgetMenu::PanelStyleCommand&&command<LumeWidgetMenu::PanelStyleCommand+kStyles){
@@ -348,7 +348,7 @@ struct MomentsSession::Impl{
     struct Wanted { std::wstring path; unsigned width=0,height=0; float radius=0; };
     std::atomic<HWND> target{nullptr};std::atomic<bool> pending{false};
     MomentsPlayer player;  // Before the shell: the window goes first, then the player's thread.
-    float width=320,height=152;
+    float width=400,height=190;
     bool visible=true,hover=false,pressed=false;
     // An empty widget: whether the cover is on show, and the pointer over it.
     bool covered=false,inside=false;

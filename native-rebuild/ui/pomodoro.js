@@ -4,8 +4,8 @@ import {settingsRange,syncSettingsRange} from './settings-range.js';
 import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')]];
-// 样式一 is a 320×152 strip, 样式二 a 152×152 square.
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
+// 样式一 is a 400×190 strip by default, 样式二 a 190×190 square by default.
 export const pomodoroStyles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')]];
 const ranges=[['focus',()=>t('专注时长','Focus'),1,120,()=>t(' 分钟',' min')],['shortBreak',()=>t('短休息','Short break'),1,60,()=>t(' 分钟',' min')],
   ['longBreak',()=>t('长休息','Long break'),1,60,()=>t(' 分钟',' min')],['rounds',()=>t('长休息前的专注次数','Focus sessions before a long break'),2,8,()=>t(' 轮',' rounds')]];

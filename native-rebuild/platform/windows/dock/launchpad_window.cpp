@@ -269,7 +269,7 @@ struct LaunchpadWindow::Impl {
     WNDPROC searchProcedure = nullptr;
     HFONT font = nullptr;
     unsigned dpi = 96, searchDpi = 0;
-    bool visible = false, closing = false, frosted = false, modal = false, composing = false, reducedMotion = false;
+    bool visible = false, closing = false, frosted = false, transparent = false, modal = false, composing = false, reducedMotion = false;
     bool searchPainting = false, searchPaintPending = false, searchShown = false, preparingSearch = false;
     bool searchTimerPending = false;
     // The live EDIT is shown and focused as the opening starts but draws
@@ -1110,12 +1110,14 @@ struct LaunchpadWindow::Impl {
         if(!visible)return true;
         PositionSearch();return Paint();
     }
-    bool Show(RECT dockBounds, bool nextFrosted, bool prepareOnly, dock::Edge edge) {
+    bool Show(RECT dockBounds, bool nextFrosted, bool nextTransparent, bool prepareOnly, dock::Edge edge) {
         if (!Create()) return false;
         if (prepareOnly && (visible || closing)) return true;
         FinishDragDiagnostics("reopened");
         FlushDragDiagnostics();
         frosted = nextFrosted;
+        transparent = nextTransparent;
+        if (transparent && material.State() != WidgetMaterialState::Detached) material.Detach();
         dockEdge = edge;
         BOOL animate = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
@@ -1126,7 +1128,7 @@ struct LaunchpadWindow::Impl {
         openingPainted = false;
         // Reopened while still closing on the glass: continue from where the close
         // is now, on a fresh opening timeline (the close's must not play on).
-        const bool resume = !prepareOnly && closing && closeStage && !reducedMotion &&
+        const bool resume = !transparent && !prepareOnly && closing && closeStage && !reducedMotion &&
                             material.State() == WidgetMaterialState::Ready;
         // Continue from the state the glass shows at the next refresh, not from the
         // springs here, which trail the screen by a frame or two.
@@ -1149,6 +1151,9 @@ struct LaunchpadWindow::Impl {
         if (presence.value <= 0) {
             sinkSpreadFrom = DropletX; sinkSpreadTo = 1; sinkFrom = OpenDrop; sinkTo = 0;
         }
+        // With no material, scaling the frozen panel bitmap resamples every
+        // icon on each spring frame. Keep its final geometry and fade it in.
+        if (transparent) spreadX = spreadY = {1, 0};
         closing = false;
         pressed = dragged = drop = -1;
         Refresh();
@@ -1158,11 +1163,11 @@ struct LaunchpadWindow::Impl {
         // A warm material starts on the next frame. Cold capture gets a bounded
         // readiness window, with no compulsory three-frame/90ms delay.
         holdUntil = AnimationSeconds() + .12;
-        started = reducedMotion || prepareOnly;
+        started = reducedMotion || prepareOnly || transparent;
         // With warm glass the stage starts now, during the invisible hold, so its
         // one-off set-up (content upload, buffers, sampled scene) never costs a
         // frame of the visible motion.
-        stage = !started && !closing && material.State() == WidgetMaterialState::Ready;
+        stage = !transparent && !started && !closing && material.State() == WidgetMaterialState::Ready;
         stageForeground = stageHandoff = false;
         if (resume) started = stage = true;  // the glass is live: no hold
         presenceMoving = !started || resume;
@@ -1221,7 +1226,7 @@ struct LaunchpadWindow::Impl {
         FinishDragDiagnostics("hidden");
         if (tracingDrag) FlushDragDiagnostics();
         stage = stageForeground = stageHandoff = false;
-        closeStage = !reducedMotion && window && material.State() == WidgetMaterialState::Ready;
+        closeStage = !transparent && !reducedMotion && window && material.State() == WidgetMaterialState::Ready;
         closeStageFrames = 0;
         // The close timeline is built in Compose, right before it reaches the glass:
         // the paint below can take a frame or two, and a close timed from here would
@@ -1347,7 +1352,7 @@ struct LaunchpadWindow::Impl {
             if (!status.failed && !status.frameReady && now < holdUntil) return true;
             started = true;
             if (!stage) {
-                stage = !reducedMotion && !preparing && material.State() == WidgetMaterialState::Ready;
+                stage = !transparent && !reducedMotion && !preparing && material.State() == WidgetMaterialState::Ready;
                 stageForeground = stageHandoff = false;
             }
             if (stage) BuildTimeline(false);
@@ -1630,10 +1635,15 @@ struct LaunchpadWindow::Impl {
             // reallocated every frame and halved the frame rate); only its
             // top-left frame-sized part is composed.
             if (!animationCanvas->Begin(width * MaxSpread, height * MaxSpread, dpi) ||
-                !animationCanvas->ImageFrame(animationSource, {offsetX, offsetY, width * s, height * s}) ||
+                !animationCanvas->ImageFrame(animationSource, {offsetX, offsetY, width * s, height * s}, 1, true) ||
                 !animationCanvas->Finish(animationBitmap) || !animationSurface.Upload(animationBitmap) ||
                 !animationSurface.Compose(window, origin, size, {}, opacity)) return false;
         } else if (!surface.Compose(window, origin, size, {}, opacity)) return false;
+        if (transparent) {
+            if (material.State() != WidgetMaterialState::Detached) material.Detach();
+            lastMaterial = {};
+            return true;
+        }
         LumeMaterialParameters p;
         std::memset(&p, 0, sizeof(p));
         p.size = sizeof(p);
@@ -2249,7 +2259,7 @@ struct LaunchpadWindow::Impl {
             if (!self->visible && !self->closing && self->window) {
                 self->material.Detach();
                 self->lastMaterial = {};
-                self->Show(self->lastDock, self->frosted, true, self->dockEdge);
+                self->Show(self->lastDock, self->frosted, self->transparent, true, self->dockEdge);
             }
             return 0;
         case FrameMessage: {
@@ -2532,8 +2542,8 @@ struct LaunchpadWindow::Impl {
 LaunchpadWindow::LaunchpadWindow(HINSTANCE instance, LaunchpadPorts ports, Presentation presentation)
     : impl_(std::make_unique<Impl>(instance, std::move(ports), presentation)) {}
 LaunchpadWindow::~LaunchpadWindow() = default;
-bool LaunchpadWindow::Show(RECT bounds, bool frosted, dock::Edge edge) { return impl_->Show(bounds, frosted, false, edge); }
-bool LaunchpadWindow::Prepare(RECT bounds, bool frosted, dock::Edge edge) { return impl_->Show(bounds, frosted, true, edge); }
+bool LaunchpadWindow::Show(RECT bounds, bool frosted, dock::Edge edge, bool transparent) { return impl_->Show(bounds, frosted, transparent, false, edge); }
+bool LaunchpadWindow::Prepare(RECT bounds, bool frosted, dock::Edge edge, bool transparent) { return impl_->Show(bounds, frosted, transparent, true, edge); }
 void LaunchpadWindow::Hide() { impl_->Hide(); }
 bool LaunchpadWindow::Visible() const { return impl_->visible; }
 void LaunchpadWindow::Refresh() {
@@ -2542,7 +2552,17 @@ void LaunchpadWindow::Refresh() {
     if (impl_->clock.Running() && impl_->presenceMoving && !impl_->closing) { impl_->refreshPending = true; return; }
     impl_->Refresh(); impl_->Animate(); impl_->Paint();
 }
-void LaunchpadWindow::SetFrosted(bool frosted) { impl_->frosted = frosted; if (impl_->visible) impl_->Paint(); }
+void LaunchpadWindow::SetFrosted(bool frosted) { SetMaterial(frosted, false); }
+void LaunchpadWindow::SetMaterial(bool frosted, bool transparent) {
+    impl_->frosted = frosted;
+    impl_->transparent = transparent;
+    if (transparent) {
+        impl_->stage = impl_->stageForeground = impl_->stageHandoff = false;
+        impl_->closeStage = impl_->pendingClose = false;
+        if (impl_->material.State() != WidgetMaterialState::Detached) impl_->material.Detach();
+    }
+    if (impl_->visible) impl_->Paint();
+}
 bool LaunchpadWindow::SetAppearance(int panelScale,int iconScale){return impl_->SetAppearance(panelScale,iconScale);}
 bool LaunchpadWindow::SetMaximized(bool maximized) { return impl_->SetMaximized(maximized); }
 bool LaunchpadWindow::Maximized() const { return impl_->maximized; }

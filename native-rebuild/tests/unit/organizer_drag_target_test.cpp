@@ -27,14 +27,16 @@ int main(){
     }
     Expect(window!=nullptr,"a place on screen where the test window is on top");
     Expect(!OverDesktop(inside),"a Lume window is not the desktop");
-    Expect(!OverProgram(inside),"an ordinary Lume window (a clock, the Dock) is not a place to drop an icon");
+    Expect(!OverProgram(inside),"an ordinary Lume window (a clock) is not a place to drop an icon");
     SetPropW(window,lume::window_ids::FileDropProp,reinterpret_cast<HANDLE>(1));
-    Expect(OverProgram(inside),"a Lume window that takes files (the island's tray, the 时光 widget) is");
+    Expect(OverProgram(inside),"a Lume window that takes files (the island's tray, the 时光 widget, the Dock icon layer) is");
     RemovePropW(window,lume::window_ids::FileDropProp);
     Expect(!OverProgram(inside),"and no longer once it stops taking them");
     SetPropW(window,lume::window_ids::DesktopShelfProp,reinterpret_cast<HANDLE>(1));
     Expect(OverProgram(inside),"another organizer still is");
+    Expect(OverOrganizer(inside),"another organizer is recognized as a logical move target");
     RemovePropW(window,lume::window_ids::DesktopShelfProp);
+    Expect(!OverOrganizer(inside),"an ordinary Lume window is not a logical move target");
     DestroyWindow(window);
     std::cout<<"organizer drag target passed\n";
     return 0;

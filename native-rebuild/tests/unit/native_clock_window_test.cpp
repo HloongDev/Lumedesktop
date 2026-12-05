@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <objidl.h>
 #include <gdiplus.h>
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <cstdlib>
@@ -111,7 +112,7 @@ void DigitalClockRegression() {
         Check(renderer.Render(style,clock::Appearance{},next,96,second),"next second renders");
         Check(first.width==second.width && first.height==second.height && first.pixels!=second.pixels,
               "seconds change without moving or resizing the clock");
-        Check(first.width==320 && first.height==152,"text styles are the 320x152 strip at 100%");
+        Check(first.width==400 && first.height==190,"text styles are the 400x190 strip at 100%");
         // The block is placed by reference digits, so a passing second leaves
         // the hours and minutes (the left half) exactly where they were.
         for(unsigned y=0;y<first.height;++y) for(unsigned x=0;x<first.width/2;++x)
@@ -153,6 +154,85 @@ void DigitalClockRegression() {
     Check(window.Configure(clock::Style::Mond,{}),"return to minute clock");
     Check(PumpClockTicks(window.Handle(),1200)<=1,"existing clock returns to minute cadence");
     window.Stop();
+}
+void LegacyClockSizeRegression() {
+    using namespace lume;
+    using namespace lume::platform::windows;
+    ClockRenderer renderer;
+    const SYSTEMTIME time{2026,11,4,26,19,10,58,0};
+    for (const auto style : {clock::Style::Mond,clock::Style::AnalogClassic}) {
+        const bool card=clock::IsCard(style);
+        clock::Appearance appearance;
+        appearance.material=clock::kMaterialFrosted;
+        ClockBitmap bitmap;
+        Check(renderer.Render(style,appearance,time,96,bitmap) && bitmap.panel &&
+            bitmap.width==(card ? 190u : 400u) && bitmap.height==190,
+            "a new clock retains the 1.1.6 default dimensions");
+        appearance.legacySize=true;
+        Check(renderer.Render(style,appearance,time,96,bitmap) && bitmap.panel &&
+            bitmap.width==(card ? 152u : 320u) && bitmap.height==152,
+            "a saved clock keeps the 1.1.5 dimensions and material");
+        appearance.scale=150;
+        Check(renderer.Render(style,appearance,time,144,bitmap) && bitmap.panel &&
+            bitmap.width==(card ? 342u : 720u) && bitmap.height==342,
+            "a saved clock keeps its chosen scale at 150 percent display DPI");
+    }
+}
+void CardMaterialRegression() {
+    using namespace lume;
+    using namespace lume::platform::windows;
+    ClockRenderer renderer;
+    SYSTEMTIME time{2026,11,4,26,19,10,58,0};
+    for (const auto style:{clock::Style::AnalogClassic,clock::Style::DigitalCard,clock::Style::AnalogMinimal,
+                           clock::Style::AnalogSquare,clock::Style::CityCard}) {
+        clock::Appearance look;
+        look.material=clock::kMaterialNone;
+        ClockBitmap bare,glass;
+        // Even a pending fallback repaint must not restore the body of a bare card.
+        Check(renderer.Render(style,look,time,96,bare,true) && !bare.panel,"bare clock card never paints a fallback panel");
+        look.material=clock::kMaterialFrosted;
+        Check(renderer.Render(style,look,time,96,glass) && glass.panel,"glass clock retains the rounded hit surface");
+        Check(bare.width==glass.width && bare.height==glass.height,"material switch preserves the clock size");
+        unsigned foreground=0,cleared=0;
+        for (std::size_t n=0;n<bare.pixels.size();++n) {
+            if (bare.pixels[n]==0 && glass.pixels[n]==0x01000000u) { ++cleared; continue; }
+            Check(bare.pixels[n]==glass.pixels[n],"removing the clock panel preserves the dial pixels");
+            if ((bare.pixels[n]>>24)>1) ++foreground;
+        }
+        Check(cleared>bare.pixels.size()/2 && foreground>100,"bare clock shows the dial over a clear background");
+    }
+    NativeClockWindow window(GetModuleHandleW(nullptr),[](clock::Action){});
+    clock::Appearance look;
+    look.material=clock::kMaterialFrosted;
+    Check(window.Configure(clock::Style::AnalogMinimal,look) && window.Start(),"start frosted clock card");
+    look.material=clock::kMaterialNone;
+    Check(window.Configure(clock::Style::AnalogMinimal,look) && !GetPropW(window.Handle(),window_ids::GlassOwnerProp),
+          "switching to a bare card leaves no glass attached to the live clock");
+    for (const auto style:{clock::Style::AnalogMinimal,clock::Style::Simple}) {
+        Check(window.Configure(style,look),"configure transparent clock for hit testing");
+        ClockBitmap interactive;
+        Check(renderer.Render(style,look,time,96,interactive,false,true),"render clock with live hit surface");
+        Check(interactive.pixels[interactive.width*3+interactive.width/2]==0x01000000u && !interactive.pixels.front(),
+              "blank area has only hit-test alpha and rounded corners are clear");
+        RECT r{};
+        Check(GetWindowRect(window.Handle(),&r)!=FALSE,"read the clock bounds");
+        const POINT blank{(r.left+r.right)/2,r.top+3},corner{r.left,r.top};
+        const HWND hit=WindowFromPoint(blank);
+        Check(hit==window.Handle() && WindowFromPoint(corner)!=hit,"Windows hits the empty clock face but passes its outer corners");
+        const LPARAM local=MAKELPARAM(blank.x-r.left,blank.y-r.top);
+        SendMessageW(hit,WM_LBUTTONDOWN,MK_LBUTTON,local);
+        Check(GetCapture()==hit,"bare clock starts dragging from its blank margin");
+        SendMessageW(hit,WM_LBUTTONUP,0,local);
+        const auto opened=expectedPopupCount;
+        popupCancelDeadline=GetTickCount64()+3000;
+        Check(SetTimer(nullptr,0,20,CancelPopup)!=0,"arm menu close probe");
+        SendMessageW(hit,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(hit),MAKELPARAM(blank.x,blank.y));
+        Check(expectedPopupCount==opened+1,"blank margin opens the clock context menu");
+        auto invisible=look;invisible.customColor=true;invisible.alpha=0;
+        Check(renderer.Render(style,invisible,time,96,interactive,false,true) &&
+              std::all_of(interactive.pixels.begin(),interactive.pixels.end(),[](auto p){return p==0;}),
+              "intentionally invisible clocks remain click-through including the second hand");
+    }
 }
 void PumpSnapMessages() {
     MSG message{};
@@ -255,7 +335,11 @@ int RunTests(int argc,char** argv) {
         std::strcmp(argv[1],"--snap-calendar-dedup")==0))
         return SnapRegression(std::strcmp(argv[1],"--snap-calendar-dedup")==0?2u:
             std::strcmp(argv[1],"--snap-handoff")==0?1u:0u);
-    Check(argc==1,"Usage: lume-native-clock-window-test [--snap-lock|--snap-handoff|--snap-calendar-dedup|--close-only]");
+    if(argc==2&&std::strcmp(argv[1],"--card-material")==0){CardMaterialRegression();Stage("card materials passed");return 0;}
+    if(argc==2&&std::strcmp(argv[1],"--upgrade-size")==0){LegacyClockSizeRegression();Stage("upgrade size passed");return 0;}
+    Check(argc==1,"Usage: lume-native-clock-window-test [--snap-lock|--snap-handoff|--snap-calendar-dedup|--close-only|--card-material|--upgrade-size]");
+    LegacyClockSizeRegression();
+    CardMaterialRegression();
     Stage("digital styles and second refresh");
     DigitalClockRegression();
     Stage("snap regressions");
@@ -383,13 +467,14 @@ int RunTests(int argc,char** argv) {
     window.Center();
     Check(actions==1 && lastAction.type==clock::ActionType::Position, "center emits position for controller acceptance");
     const auto beforeCancel=actions;
+    const auto beforeMenus=expectedPopupCount;
     Stage("context menu cancellation");
     popupCancelDeadline=GetTickCount64()+1000;
     const UINT_PTR cancelTimer=SetTimer(nullptr,0,30,CancelPopup);
     Check(cancelTimer!=0,"cancel probe timer");
     SendMessageW(window.Handle(),WM_CONTEXTMENU,0,MAKELPARAM(100,100));
     KillTimer(nullptr,cancelTimer);
-    Check(expectedPopupCount==1 && actions==beforeCancel,"original popup cancellation leaves settings untouched");
+    Check(expectedPopupCount==beforeMenus+1 && actions==beforeCancel,"original popup cancellation leaves settings untouched");
     clock::Appearance locked; locked.locked=true;
     Check(window.Configure(clock::Style::Welfare,locked),"lock clock");
     SendMessageW(window.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(20,20));
@@ -399,7 +484,7 @@ int RunTests(int argc,char** argv) {
     Check(lockedCancelTimer!=0,"locked cancel probe timer");
     SendMessageW(window.Handle(),WM_CONTEXTMENU,0,MAKELPARAM(100,100));
     KillTimer(nullptr,lockedCancelTimer);
-    Check(expectedPopupCount==2 && actions==beforeCancel,"locked clock still supports original context menu");
+    Check(expectedPopupCount==beforeMenus+2 && actions==beforeCancel,"locked clock still supports original context menu");
     Stage("shared modal quit forwarding");
     ULONG_PTR graphicsToken=0;
     Gdiplus::GdiplusStartupInput graphicsInput;
@@ -459,7 +544,8 @@ int main(int argc,char** argv) {
     std::wstring argument;
     if(argc==2) {
         const std::string value=argv[1];
-        if(value!="--snap-lock"&&value!="--snap-handoff"&&value!="--snap-calendar-dedup"&&value!="--close-only") {
+        if(value!="--snap-lock"&&value!="--snap-handoff"&&value!="--snap-calendar-dedup"&&value!="--close-only"&&
+            value!="--card-material"&&value!="--upgrade-size") {
             std::cerr<<"unknown clock test argument\n";return 2;
         }
         argument.assign(value.begin(),value.end());

@@ -30,6 +30,8 @@
 .in-row { display: flex; align-items: center; gap: 12px; min-height: 77px; padding: 12px 0; }
 .in-icon { display: inline-flex; justify-content: center; align-items: center; width: 40px; height: 40px; flex: 0 0 40px; }
 .in-icon img { display: block; width: 40px; height: 40px; object-fit: contain; }
+.in-icon--update { color: #8ea9ff; }
+.in-icon--update svg { display: block; width: 26px; height: 26px; }
 .in-row__text { flex: 1; min-width: 0; }
 .in-row__label { display: block; font-size: 13px; font-weight: 550; line-height: 1.5; color: var(--in-text); }
 .in-row__text small { display: block; margin-top: 3px; color: var(--in-muted); font-size: 10.5px; line-height: 1.45; }

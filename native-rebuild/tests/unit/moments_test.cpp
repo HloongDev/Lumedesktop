@@ -102,11 +102,30 @@ int main(){
     const auto instance=GetModuleHandleW(nullptr);
     Files files;
     {
+        // A placed 1.1.5 strip still has the original geometry after restore
+        // and a subsequent material change.
+        constexpr const char* path = "moments-1.1.5.json";
+        const std::string previous = R"({"version":1,"enabled":false,"locked":true,"material":"frosted-glass","placed":true,"x":86,"y":102,"width":345,"height":172})";
+        files.values[path] = previous;
+        lume::shell::MomentsSession restored(instance,path,{},[]{},&files);
+        const auto geometryKept = [](const lume::widget::Preferences& prefs) {
+            return prefs.placed && prefs.x == 86 && prefs.y == 102 && prefs.width == 345 && prefs.height == 172;
+        };
+        Expect(restored.Restore() && restored.Snapshot().locked && restored.Snapshot().frosted &&
+            geometryKept(restored.Snapshot()) && files.values[path] == previous,
+            "restore preserves a 1.1.5 Moments strip's saved size, position and material");
+        auto reply = restored.HandlePage(PageCommand::MomentsLiquidGlass,nullptr);
+        lume::widget::Preferences saved;
+        Expect(reply && Has(*reply,L"\"saved\":true") && !restored.Snapshot().frosted &&
+            lume::widget::Decode(files.values[path],saved,{}) && geometryKept(saved) && !saved.frosted,
+            "changing another setting does not write larger bounds back");
+    }
+    {
         lume::shell::MomentsSession session(instance,"moments.json",{},[]{},&files);
         Expect(session.Restore()&&!session.Running()&&session.Items().empty(),"a widget that is off opens no window and has no files");
         auto reply=session.HandlePage(PageCommand::MomentsEnable,nullptr);
         Expect(reply&&session.Running()&&Has(*reply,L"\"type\":\"moments-state\"")&&Has(*reply,L"\"items\":[]")&&
-            Has(*reply,L"\"interval\":8")&&Has(*reply,L"\"style\":\"1\"")&&session.Snapshot().width==320,"turned on: an empty strip");
+            Has(*reply,L"\"interval\":8")&&Has(*reply,L"\"style\":\"1\"")&&session.Snapshot().width==400,"turned on: an empty strip");
         Expect(!session.Add({L"C:\\notes.txt",L""}),"what cannot be shown is not added");
         Expect(session.Add({first.wstring(),second.wstring(),first.wstring()})&&session.Items().size()==2,"two files are added, the repeat is not");
         Expect(!session.Add({second.wstring()}),"a file that is there already is not added again");
@@ -120,7 +139,7 @@ int main(){
         session.TickForTest(1);
         Expect(session.Current()!=shown,"then the next one is shown");
         reply=session.HandlePage(PageCommand::MomentsStyleLast,nullptr);
-        Expect(reply&&Has(*reply,L"\"style\":\"2\"")&&session.Snapshot().width==152&&session.Snapshot().height==152,"the square style makes the window square");
+        Expect(reply&&Has(*reply,L"\"style\":\"2\"")&&session.Snapshot().width==190&&session.Snapshot().height==190,"the square style makes the window square");
         Expect(session.HandlePage(PageCommand::MomentsShuffleOn,nullptr).has_value(),"shuffle is switched on");
         reply=session.HandlePage(PageCommand::MomentsRemoveFirst,nullptr);
         Expect(reply&&session.Items().size()==1&&session.Items()[0]==second.wstring(),"the first file is taken out");

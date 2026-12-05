@@ -16,6 +16,10 @@ bool OverDesktop(POINT screen) {
     GetWindowThreadProcessId(root, &owner);
     return shell && shell == owner;
 }
+bool OverOrganizer(POINT screen) {
+    const HWND root = GetAncestor(WindowFromPoint(screen), GA_ROOT);
+    return root && GetPropW(root, lume::window_ids::DesktopShelfProp) != nullptr;
+}
 bool OverProgram(POINT screen) {
     const HWND root = GetAncestor(WindowFromPoint(screen), GA_ROOT);
     if (!root || OverDesktop(screen)) return false;
@@ -83,6 +87,14 @@ DragOutResult Drag(HWND source, const std::vector<std::wstring>& paths, bool des
             const_cast<PCIDLIST_ABSOLUTE_ARRAY>(items.data()), &array)) ||
         FAILED(array->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&data))))
         return {};
+    ComPtr<IDragSourceHelper> imageHelper;
+    if (desktopTakesBack && source &&
+        SUCCEEDED(CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&imageHelper)))) {
+        // Ask the organizer for its transparent icon before SHDoDragDrop can
+        // substitute the Shell's generic thumbnail from the file data object.
+        imageHelper->InitializeFromWindow(source, nullptr, data.Get());
+    }
     DesktopDropSource desktopSource;
     DragOutResult result;
     // A null drop source uses the shell's own, which also shows the drag image.
@@ -90,6 +102,8 @@ DragOutResult Drag(HWND source, const std::vector<std::wstring>& paths, bool des
                                          allowed, &result.effect);
     result.desktop = desktopSource.desktop;
     if (dropped != DRAGDROP_S_DROP) result.effect = DROPEFFECT_NONE;
+    POINT cursor{};
+    result.organizer = result.effect != DROPEFFECT_NONE && GetCursorPos(&cursor) && OverOrganizer(cursor);
     return result;
 }
 }

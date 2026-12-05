@@ -7,6 +7,23 @@ namespace lume_glass {
 // A persistent capture capability/permission failure must retire the scene,
 // rather than keep sessions alive behind a transparent material fallback.
 struct CaptureCompatibilityFailure { HRESULT error; };
+
+// Known system conditions that will not recover on the next capture attempt.
+// Keep the classification and the diagnostic guidance together.
+inline constexpr const char* PersistentCaptureFailureDetails(HRESULT error) noexcept {
+    switch (error) {
+    case HRESULT_FROM_WIN32(ERROR_SERVICE_DISABLED):
+        return "reason=capture-service-disabled fallback=transparent retry=off "
+               "action=check Windows CaptureService startup type and restart Windows after restoring it";
+    default:
+        return nullptr;
+    }
+}
+
+inline void StopOnPersistentCaptureFailure(HRESULT error) {
+    if (PersistentCaptureFailureDetails(error)) throw CaptureCompatibilityFailure{error};
+}
+
 inline constexpr int CapturePermissionAllowed = 4;
 inline constexpr int CapturePermissionPromptRequired = 3;
 

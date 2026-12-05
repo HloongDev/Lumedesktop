@@ -8,6 +8,7 @@ import {COLORS,COLOR_RGB,FREQUENCIES,dateRe,timeRe,pad,toKey,fromKey,addDays,day
 import {openTodoSheet,draftOf} from './todo-sheet.js';
 const ACTIONS=new Set(['snapshot','add','update','complete','restore','delete','open']);
 const FIELDS=new Set(['id','title','notes','date','time','color','end','allDay','days','reminder','frequency','subtasks']);
+const validRequestId=value=>Number.isInteger(value)&&value>0&&value<=0xffffffff;
 const validSteps=list=>Array.isArray(list)&&list.length<=100&&new Set(list.map(step=>step?.id)).size===list.length&&
   list.every(step=>step&&typeof step.id==='string'&&step.id&&step.id.length<=200&&typeof step.title==='string'&&
     step.title.trim()&&step.title.length<=500&&typeof step.completed==='boolean'&&Object.keys(step).length===3);
@@ -15,6 +16,7 @@ const validSteps=list=>Array.isArray(list)&&list.length<=100&&new Set(list.map(s
 export function validTodoBoardCommand(action,fields={}){
   if(!ACTIONS.has(action)||!fields||typeof fields!=='object')return false;
   for(const [key,value] of Object.entries(fields)){
+    if(key==='requestId'&&action!=='snapshot'&&action!=='open'&&validRequestId(value))continue;
     if(!FIELDS.has(key))return false;
     if(key==='allDay'){if(typeof value!=='boolean')return false;continue;}
     if(key==='days'){if(!Number.isInteger(value)||value<1||value>366)return false;continue;}
@@ -37,7 +39,8 @@ export function validTodoBoardCommand(action,fields={}){
 export function validTodoBoardState(m){
   if(!m||m.version!==1||m.type!=='todo-board-state')return false;
   const keys=['version','type','result','error','available','writable','today','tasks'];
-  if(Object.keys(m).some(key=>!keys.includes(key))||keys.some(key=>!(key in m)))return false;
+  if(Object.keys(m).some(key=>key!=='requestId'&&!keys.includes(key))||keys.some(key=>!(key in m)))return false;
+  if('requestId' in m&&(m.result==='snapshot'||!validRequestId(m.requestId)))return false;
   if(!['snapshot','applied','error'].includes(m.result)||typeof m.error!=='string'||typeof m.available!=='boolean'||
      typeof m.writable!=='boolean'||(m.today!==''&&!dateRe.test(m.today))||!Array.isArray(m.tasks)||m.tasks.length>1000)return false;
   return m.tasks.every(task=>task&&typeof task.id==='string'&&task.id&&typeof task.title==='string'&&typeof task.notes==='string'&&
@@ -59,18 +62,40 @@ export function todoBoardMarkup(variant='page'){
   return `<section class="todo-board todo-board--${h(variant)}" data-todo-board aria-label="${t('待办','To-dos')}"></section>`;
 }
 
+function errorText(code){
+  return {'read-only':t('待办当前为只读，暂时无法修改','To-dos are read-only right now'),'invalid-time':t('日期或时间无效','That date or time is not valid'),
+    'not-found':t('这条待办已被删除或修改','This task was changed or removed elsewhere'),limit:t('待办数量已达上限','The task limit has been reached'),
+    unavailable:t('桌面宿主未连接，修改没有保存','Desktop host disconnected; changes were not saved'),stale:t('时区已变化，请重试','The time zone changed; try again'),
+    unconfirmed:t('暂未收到保存确认，请先检查待办列表','Save is unconfirmed. Check the task list first.') }[code]||
+    (code?t('保存失败，请重试','Could not save; please try again'):'');
+}
+
 // One controller per content root; boards are re-rendered from shared data.
 export function mountTodoBoards(root,{bridge,notify=()=>{}}={}){
   const doc=root.ownerDocument,view=doc.defaultView;
   let data={available:false,writable:false,today:toKey(new Date()),tasks:[],loaded:false};
-  let pending=0,lastError='',refreshFrame=null,disposed=false;
+  let requestId=0,lastError='',refreshFrame=null,disposed=false;
+  const pending=new Map();
   const refreshPending=new Map();
   const ui=new WeakMap();
-  const send=(action,fields={})=>{
-    if(!validTodoBoardCommand(action,fields))return false;
+  const send=(action,fields={},onResult)=>{
+    const mutation=action!=='snapshot'&&action!=='open';
+    if(mutation)fields={...fields,requestId:++requestId};
+    if(!validTodoBoardCommand(action,fields)){onResult?.('invalid');return false;}
+    if(mutation){
+      const id=fields.requestId;
+      const timer=view.setTimeout(()=>{
+        pending.delete(id);lastError='unconfirmed';
+        onResult?.(lastError);
+        boards().forEach(refresh);send('snapshot');
+      },10000);
+      pending.set(id,{onResult,timer});
+    }
     let sent=false;try{sent=bridge?.todoBoard?.(action,fields)===true;}catch{sent=false;}
-    if(sent&&action!=='snapshot'&&action!=='open'){pending++;boards().forEach(board=>board.setAttribute('aria-busy','true'));}
-    if(!sent&&action!=='snapshot'){lastError='unavailable';boards().forEach(refresh);}
+    if(!sent&&action!=='snapshot'){
+      if(mutation){view.clearTimeout(pending.get(fields.requestId)?.timer);pending.delete(fields.requestId);}
+      lastError='unavailable';onResult?.(lastError);boards().forEach(refresh);
+    }else if(mutation&&pending.size){boards().forEach(board=>board.setAttribute('aria-busy','true'));}
     return sent;
   };
   const boards=()=>[...root.querySelectorAll('[data-todo-board]')];
@@ -155,7 +180,7 @@ export function mountTodoBoards(root,{bridge,notify=()=>{}}={}){
         <header class="tb-column__head"><i aria-hidden="true"></i><h3>${h(column.label)}</h3><span class="tb-badge">${items.length}</span>
           ${column.key!=='done'&&data.writable?`<button type="button" class="tb-icon" data-tb-add="${column.key}" aria-label="${t('添加任务','Add task')}">${icon.plus}</button>`:''}</header>
         <div class="tb-column__list" data-tb-drop="${column.key}">
-          ${adding?`<form class="tb-quick" data-tb-quick="${column.key}"><input data-tb-quick-input maxlength="500" placeholder="${column.key==='today'?t('今天要做什么？','What needs doing today?'):t('明天要做什么？','What’s next for tomorrow?')}" value="${h(s.addingText||'')}" autocomplete="off"><span>${t('回车添加','Enter to add')}</span></form>`:
+          ${adding?`<form class="tb-quick" data-tb-quick="${column.key}"><input data-tb-quick-input maxlength="500" placeholder="${column.key==='today'?t('今天要做什么？','What needs doing today?'):t('明天要做什么？','What’s next for tomorrow?')}" value="${h(s.addingText||'')}" autocomplete="off" ${s.quickPending?'readonly':''}><span>${s.quickPending?t('正在保存…','Saving…'):t('回车添加','Enter to add')}</span></form>`:
             column.key!=='done'&&data.writable?`<button type="button" class="tb-ghost" data-tb-add="${column.key}">${icon.plus}${t('添加任务','Add task')}</button>`:''}
           ${items.map(task=>card(task,s)).join('')}
           ${items.length?'':`<p class="tb-column__empty">${column.key==='done'?t('完成的任务会出现在这里','Finished tasks appear here'):t('拖动任务到这里','Drop tasks here')}</p>`}
@@ -233,12 +258,10 @@ export function mountTodoBoards(root,{bridge,notify=()=>{}}={}){
     if(active&&thumb){thumb.style.width=`${active.offsetWidth}px`;thumb.style.transform=`translateX(${active.offsetLeft-4}px)`;}
     board.querySelector('[data-tb-new]').disabled=!data.writable;
     const banner=board.querySelector('[data-tb-banner]');
-    const message={'read-only':t('待办当前为只读，暂时无法修改','To-dos are read-only right now'),'invalid-time':t('日期或时间无效','That date or time is not valid'),
-      'not-found':t('这条待办已被删除或修改','This task was changed or removed elsewhere'),limit:t('待办数量已达上限','The task limit has been reached'),
-      unavailable:t('桌面宿主未连接，修改没有保存','Desktop host disconnected; changes were not saved'),stale:t('时区已变化，请重试','The time zone changed; try again')}[lastError]||
-      (lastError?t('保存失败，请重试','Could not save; please try again'):'');
+    const message=errorText(lastError);
     banner.textContent=message;banner.hidden=!message;
     board.toggleAttribute('data-tb-readonly',!data.writable);
+    if(pending.size)board.setAttribute('aria-busy','true');else board.removeAttribute('aria-busy');
   }
   function refresh(board){
     const s=stateOf(board);
@@ -259,12 +282,23 @@ export function mountTodoBoards(root,{bridge,notify=()=>{}}={}){
   }
   // --- editor sheet -------------------------------------------------------
   function openSheet(board,draft){
-    const s=stateOf(board);s.sheet?.close();
+    const s=stateOf(board);if(s.sheet)return;
     const original=draft.id?taskOf(draft.id):null;
-    s.sheet=openTodoSheet(board.querySelector('[data-tb-sheet]'),{draft,today:today(),original,
-      onSave:(commands,next)=>{commands.forEach(command=>send(command.action,command.fields));
-        s.selected=next.date;s.month=next.date.slice(0,7);s.sheet?.close();},
-      onDelete:id=>{send('delete',{id});s.sheet?.close();},
+    const submit=async(commands,next)=>{
+      sheet.setBusy(true);sheet.showError('');
+      for(const {action,fields} of commands){
+        const error=await new Promise(resolve=>send(action,fields,resolve));
+        if(disposed||sheet.closed||!root.contains(board))return;
+        if(error){sheet.setBusy(false);sheet.showError(errorText(error));return;}
+        // A status change can fail after the field update already committed.
+        // Use the saved fields when the user edits the draft and retries.
+        if(action==='update')sheet.setOriginal(taskOf(draft.id)||{...original,...next,completed:original.completed});
+      }
+      if(next){s.selected=next.date;s.month=next.date.slice(0,7);}
+      sheet.close();scheduleRefresh(board);
+    };
+    const sheet=s.sheet=openTodoSheet(board.querySelector('[data-tb-sheet]'),{draft,today:today(),original,
+      onSave:submit,onDelete:id=>submit([{action:'delete',fields:{id}}]),
       onClose:()=>{s.sheet=null;}});
   }
   // --- interaction ---------------------------------------------------------
@@ -272,9 +306,15 @@ export function mountTodoBoards(root,{bridge,notify=()=>{}}={}){
   const taskOf=id=>data.tasks.find(task=>task.id===id);
   function quickAdd(board,column,text){
     const s=stateOf(board),title=text.trim();
-    s.adding=null;s.addingText='';
-    if(title)send('add',{title,date:column==='later'?addDays(today(),1):today()});
-    refresh(board);
+    if(s.quickPending)return;
+    if(!title){s.adding=null;s.addingText='';refresh(board);return;}
+    s.quickPending=true;
+    send('add',{title,date:column==='later'?addDays(today(),1):today()},error=>{
+      s.quickPending=false;
+      if(!error){s.adding=null;s.addingText='';}
+      scheduleRefresh(board);
+    });
+    renderColumns(board,s);
   }
   function moveTo(id,target,day){
     const task=taskOf(id);if(!task||!data.writable)return;
@@ -291,7 +331,7 @@ export function mountTodoBoards(root,{bridge,notify=()=>{}}={}){
       setTimeout(()=>send(task.completed?'restore':'complete',{id:task.id}),180);}}
     else if(d.tbEdit){const task=taskOf(d.tbEdit);if(task)openSheet(board,draftOf(task,today()));}
     else if(d.tbDelete){send('delete',{id:d.tbDelete});}
-    else if(d.tbAdd){s.adding=d.tbAdd;s.addingText='';refresh(board);}
+    else if(d.tbAdd){if(!s.quickPending){s.adding=d.tbAdd;s.addingText='';refresh(board);}}
     else if(d.tbNew!==undefined||d.tbNewDay){openSheet(board,draftOf(null,d.tbNewDay||s.selected||today()));}
     else if(d.tbMonth){const [y,m]=s.month.split('-').map(Number);s.month=toKey(new Date(y,m-1+Number(d.tbMonth),1)).slice(0,7);renderSide(board,s);
       board.querySelector('.tb-cal__grid')?.animate?.([{opacity:.2,transform:`translateX(${Number(d.tbMonth)*14}px)`},{opacity:1,transform:'none'}],{duration:280,easing:'cubic-bezier(.2,.8,.2,1)'});}
@@ -326,12 +366,12 @@ export function mountTodoBoards(root,{bridge,notify=()=>{}}={}){
   const onKey=event=>{
     const board=boardOf(event.target);if(!board)return;const s=stateOf(board);
     if(event.key!=='Escape')return;
-    if(s.adding){s.adding=null;refresh(board);event.stopPropagation();}
+    if(s.adding&&!s.quickPending){s.adding=null;refresh(board);event.stopPropagation();}
   };
   const onFocusOut=event=>{
     const board=boardOf(event.target);if(!board||!event.target.matches('[data-tb-quick-input]'))return;
     const s=stateOf(board),form=event.target.closest('[data-tb-quick]');
-    setTimeout(()=>{if(s.adding&&!form.contains(doc.activeElement))quickAdd(board,form.dataset.tbQuick,event.target.value);},0);
+    setTimeout(()=>{if(s.adding&&root.contains(form)&&!form.contains(doc.activeElement))quickAdd(board,form.dataset.tbQuick,event.target.value);},0);
   };
   // Drag a card onto a column or a calendar day to reschedule or complete it.
   const onDragStart=event=>{
@@ -376,19 +416,25 @@ export function mountTodoBoards(root,{bridge,notify=()=>{}}={}){
       if(message?.type!=='todo-board-state')return false;
       const wasToday=data.today;
       data={available:message.available,writable:message.writable,today:message.today||toKey(new Date()),tasks:message.tasks,loaded:true};
-      if(message.result!=='snapshot')pending=Math.max(0,pending-1);
       if(message.result==='error'){lastError=message.error||'save';notify(lastError);}
       else if(message.result==='applied')lastError='';
+      const request=pending.get(message.requestId);
+      if(request&&message.result!=='snapshot'){
+        view.clearTimeout(request.timer);pending.delete(message.requestId);
+        request.onResult?.(message.result==='applied'?'':lastError);
+      }
       for(const board of boards()){
         const s=stateOf(board);
         if(wasToday!==data.today&&s.selected===wasToday){s.selected=data.today;s.month=data.today.slice(0,7);}
-        if(!pending)board.removeAttribute('aria-busy');
+        if(!pending.size)board.removeAttribute('aria-busy');
         scheduleRefresh(board);
       }
       return true;
     },
     dispose(){
       disposed=true;if(refreshFrame!==null)view.cancelAnimationFrame(refreshFrame);refreshPending.clear();
+      for(const request of pending.values()){view.clearTimeout(request.timer);request.onResult?.('unavailable');}
+      pending.clear();
       observer.disconnect();
       root.removeEventListener('click',onClick);root.removeEventListener('submit',onSubmit);root.removeEventListener('input',onInput);
       root.removeEventListener('keydown',onKey,true);root.removeEventListener('focusout',onFocusOut);

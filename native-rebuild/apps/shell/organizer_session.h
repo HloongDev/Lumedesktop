@@ -34,6 +34,7 @@ public:
     // The glass scope of the window the settings page shows.
     uint32_t SelectedGlassScope()const;
     std::optional<std::wstring> HandlePage(ui::PageCommand);
+    std::optional<std::wstring> RenameFromPage(const ui::OrganizerRenamePageCommand&);
     std::wstring State()const;
     void Shutdown();
     bool Running()const;

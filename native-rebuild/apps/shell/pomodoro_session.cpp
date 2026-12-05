@@ -73,14 +73,14 @@ struct PomodoroSession::Impl{
         WidgetShellPorts ports;
         ports.type="pomodoro";ports.windowTitle=L"Lume 番茄钟";
         ports.enable=ui::PageCommand::PomodoroEnable;ports.disable=ui::PageCommand::PomodoroDisable;
-        ports.liquid=ui::PageCommand::PomodoroLiquidGlass;ports.frosted=ui::PageCommand::PomodoroFrostedGlass;
+        ports.liquid=ui::PageCommand::PomodoroLiquidGlass;ports.frosted=ui::PageCommand::PomodoroFrostedGlass;ports.none=ui::PageCommand::PomodoroMaterialNone;
         ports.reset=ui::PageCommand::PomodoroReset;
         ports.draw=[this](WidgetCanvas& canvas,float w,float h){width=w;height=h;DrawPomodoro(canvas,w,h,timer.State(),stored.look,hover,pressed);};
-        ports.menu=[this](HWND owner,POINT point,bool frosted,bool locked,bool canCreate){
+        ports.menu=[this](HWND owner,POINT point,const widget::Preferences& prefs,bool canCreate){
             // The timer is worked from the widget's buttons and the settings
             // page; the menu has only what every widget's menu has.
-            return LumeWidgetMenu::ShowPanel(owner,point,{},L"番茄钟样式",kStyleNames,stored.look.style,frosted,locked,
-                canCreate?L"新建番茄钟":nullptr);
+            return LumeWidgetMenu::ShowPanel(owner,point,{},L"番茄钟样式",kStyleNames,stored.look.style,prefs.frosted,prefs.locked,
+                canCreate?L"新建番茄钟":nullptr,prefs.transparent);
         };
         ports.command=[this](UINT command){
             if(command>=LumeWidgetMenu::PanelStyleCommand&&command<LumeWidgetMenu::PanelStyleCommand+kPomodoroStyles){
@@ -148,13 +148,14 @@ struct PomodoroSession::Impl{
     }
     void Tick(){
         if(stored.day!=Today()){timer.NewDay();Persist();shell.Paint();shell.Notify_();}
-        const bool wasRunning=timer.State().running;
+        const auto previous=timer.State();
         const bool ended=timer.Advance(now());
         if(ended){
-            if(stored.settings.sound)MessageBeep(MB_ICONINFORMATION);
+            if(stored.settings.sound&&MessageBeep(MB_ICONINFORMATION)&&onCompletion)
+                onCompletion(previous.phase);
             Changed(true);return;
         }
-        if(!wasRunning)return;
+        if(!previous.running)return;
         // The ring and bar move a little every tick; the digits once a second.
         shell.Paint();
         const auto text=PomodoroTime(timer.State().remaining);
@@ -223,7 +224,8 @@ struct PomodoroSession::Impl{
         const bool saved=Store(next);shell.Paint();return shell.State(true,saved);
     }
     std::function<std::int64_t()> now=[]{return static_cast<std::int64_t>(GetTickCount64());};
-    float width=320,height=152;
+    std::function<void(pomodoro::Phase)> onCompletion;
+    float width=400,height=190;
     PomodoroControl hover=PomodoroControl::None,pressed=PomodoroControl::None;
     std::wstring shown;
     WidgetShell shell;
@@ -236,6 +238,9 @@ PomodoroSession::~PomodoroSession(){impl_->shell.Shutdown();}
 bool PomodoroSession::Restore(){return impl_->shell.Restore();}
 void PomodoroSession::SetMaterialSelectionHandler(MaterialSelectionHandler handler){impl_->shell.SetMaterialSelectionHandler(std::move(handler));}
 void PomodoroSession::SetCreateHandler(std::function<void()> handler){impl_->shell.SetCreateHandler(std::move(handler));}
+void PomodoroSession::SetCompletionHandler(std::function<void(pomodoro::Phase)> handler){
+    impl_->onCompletion=std::move(handler);
+}
 void PomodoroSession::SetGlassScope(uint32_t scope){impl_->shell.SetGlassScope(scope);}
 std::optional<std::wstring> PomodoroSession::HandlePage(ui::PageCommand command){return impl_->HandlePage(command);}
 std::wstring PomodoroSession::EditColor(HWND owner){return impl_->EditColor(owner);}

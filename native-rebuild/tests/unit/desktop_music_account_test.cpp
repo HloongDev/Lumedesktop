@@ -50,12 +50,12 @@ struct Probe {
         if (json.value("type", "") == "music-provider-account-state") {
             Check(json.size() == 4 && json.at("version") == 1 && json.at("revision").is_number_unsigned() &&
                   json.at("accounts").is_array(), "exact public account state envelope");
-            Check(json.at("accounts").size() == 3, "all three provider accounts stay present");
+            Check(json.at("accounts").size() == 4, "all four provider accounts stay present");
             for (const auto& account : json.at("accounts")) {
-                Check(account.is_object() && account.size() == 11 && account.at("request").is_number_unsigned() &&
+                Check(account.is_object() && account.size() == 12 && account.at("request").is_number_unsigned() &&
                       account.at("memberships").is_array(), "exact public account schema");
                 for (const auto* key : {"provider", "status", "phase", "userId", "displayName",
-                                       "qrImage", "qrText", "error", "avatarUrl"})
+                                       "qrImage", "qrText", "error", "avatarUrl", "loginMode"})
                     Check(account.at(key).is_string(), "account public field types");
                 for (const auto& membership : account.at("memberships"))
                     Check(membership.is_object() && membership.size() == 6 &&

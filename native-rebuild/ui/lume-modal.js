@@ -258,6 +258,12 @@ export function createLumeModalController(document, {
       if (!["available","ready"].includes(update.status) || !text(update.version)) return false;
       return openDialog({kind:"update",update:{...update},busy:false});
     },
+    showPageUpdateReminder(update = {}) {
+      if (dialog.open || !text(update.version)) return false;
+      if (update.status === "incompatible")
+        return openDialog({kind:"result",result:{kind:"incompatible",updateVersion:update.version}});
+      return update.status === "available" && openDialog({kind:"update",update:{...update},busy:false});
+    },
     showUpdateResult(result) {
       if (disposed || result.manual !== true || document.hidden || !document.hasFocus()) return false;
       if(result.kind==='available') {

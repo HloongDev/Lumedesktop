@@ -4,7 +4,7 @@ import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
 const themes=()=>[['spacious',t('样式一','Style 1')],['split',t('样式二','Style 2')],['todo',t('样式三','Style 3')],['island',t('样式四','Style 4')],['tile',t('样式五','Style 5')],['grid',t('样式六','Style 6')],['countdown',t('样式七','Style 7')],['remaining',t('样式八','Style 8')]];
-const materials=()=>[['solid',t('普通','Standard')],['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')]];
+const materials=()=>[['solid',t('普通','Standard')],['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
 const stageNote=state=>t('日程仅保存在本机。Lume 运行时会按设置弹出提醒，关闭日历仍可提醒；从托盘退出 Lume 后不再提醒。日程编辑表单和提醒窗当前使用纯色显示。','Events are stored only on this device. Reminders work while Lume is running, even with the calendar closed. Exiting Lume from the tray stops reminders. Event forms and reminder windows currently use solid colors. ')+({
   'native-ready':t('日历原生玻璃材质已启用。','Native calendar glass is enabled.'),'native-starting':t('正在准备日历材质。','Preparing the calendar material.'),
   'transparent-fallback':t('日历当前使用兼容材质。','Calendar is using a compatible material.'),inactive:t('启用日历后加载材质。','The material loads when the calendar is enabled.'),

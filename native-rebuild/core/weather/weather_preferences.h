@@ -3,7 +3,7 @@
 #include "core/widget/widget_preferences_store.h"
 #include "core/weather/weather.h"
 namespace lume::weather {
-inline constexpr widget::Limits WindowLimits{320,152,320,152,720,720};
+inline constexpr widget::Limits WindowLimits{400,190,320,152,720,720};
 struct Preferences {
     widget::Preferences window=widget::Defaults(WindowLimits);
     std::string city="auto";

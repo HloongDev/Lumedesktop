@@ -14,12 +14,14 @@
 namespace {
 using namespace lume::platform::windows;
 std::wstring expectedOpenPath;
+std::wstring expectedWorkingDirectory;
 bool shellOpenSucceeds=true;
 BOOL WINAPI VerifyShellOpen(SHELLEXECUTEINFOW* request) {
     APTTYPE type{};APTTYPEQUALIFIER qualifier{};
     if(FAILED(CoGetApartmentType(&type,&qualifier))||(type!=APTTYPE_STA&&type!=APTTYPE_MAINSTA))return FALSE;
     if(!request||request->cbSize!=sizeof(*request)||request->lpFile!=expectedOpenPath||
        std::wstring(request->lpVerb)!=L"open"||!(request->fMask&SEE_MASK_NOASYNC)||request->nShow!=SW_SHOWNORMAL)return FALSE;
+    if((request->lpDirectory?std::wstring(request->lpDirectory):L"")!=expectedWorkingDirectory)return FALSE;
     return shellOpenSucceeds?TRUE:FALSE;
 }
 void Check(bool value,const char* message){
@@ -90,17 +92,61 @@ void WriteShortcut(const std::filesystem::path& path,const std::wstring& target,
         SUCCEEDED(shortcut->QueryInterface(IID_PPV_ARGS(file.Put())))&&
         SUCCEEDED(file->Save(path.c_str(),TRUE)),"save shortcut with custom icon");
 }
-void WriteFolderShortcut(const std::filesystem::path& path,const std::wstring& target) {
-    Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"initialize COM for folder shortcut");
+void WriteOpenShortcut(const std::filesystem::path& path,const std::wstring& target,
+    const std::wstring& workingDirectory=L"") {
+    Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"initialize COM for open shortcut");
     bool saved=false;
     {
         Com<IShellLinkW> shortcut;Com<IPersistFile> file;
         saved=SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,
             IID_PPV_ARGS(shortcut.Put())))&&SUCCEEDED(shortcut->SetPath(target.c_str()))&&
+            SUCCEEDED(shortcut->SetWorkingDirectory(workingDirectory.c_str()))&&
             SUCCEEDED(shortcut->QueryInterface(IID_PPV_ARGS(file.Put())))&&SUCCEEDED(file->Save(path.c_str(),TRUE));
     }
     CoUninitialize();
-    Check(saved,"create real shortcut targeting a folder");
+    Check(saved,"create real shortcut for Shell opening");
+}
+constexpr auto WorkingDirectoryProbe=L"LUME_TEST_SHELL_CWD_RESULT";
+int RecordWorkingDirectoryProbe(const wchar_t* output) {
+    std::wstring directory(32768,L'\0');
+    const auto length=GetCurrentDirectoryW(static_cast<DWORD>(directory.size()),directory.data());
+    if(!length||length>=directory.size())return 2;
+    directory.resize(length);
+    std::ofstream result(std::filesystem::path(output),std::ios::binary);
+    result.write(reinterpret_cast<const char*>(directory.data()),directory.size()*sizeof(wchar_t));
+    return result.good()?0:3;
+}
+void VerifyRealWorkingDirectories(const std::filesystem::path& directory,const std::filesystem::path& executable) {
+    const auto programDirectory=directory/L"program files",shortcutDirectory=directory/L"shortcuts";
+    const auto explicitDirectory=directory/L"explicit start";
+    for(const auto& path:{programDirectory,shortcutDirectory,explicitDirectory})std::filesystem::create_directories(path);
+    const auto program=programDirectory/L"working-directory-probe.exe";
+    std::filesystem::copy_file(executable,program);
+    const auto shortcut=shortcutDirectory/L"without start directory.lnk";
+    const auto explicitShortcut=shortcutDirectory/L"with start directory.lnk";
+    WriteOpenShortcut(shortcut,program.wstring());
+    WriteOpenShortcut(explicitShortcut,program.wstring(),explicitDirectory.wstring());
+    unsigned next=0;
+    const auto launch=[&](const std::filesystem::path& target,const std::filesystem::path& expected){
+        const auto output=directory/(L"working-directory-"+std::to_wstring(next++)+L".bin");
+        Check(SetEnvironmentVariableW(WorkingDirectoryProbe,output.c_str())!=FALSE,"set isolated child directory probe");
+        Check(OpenShellTarget(target.c_str()),"Shell starts isolated working-directory probe");
+        Check(SetEnvironmentVariableW(WorkingDirectoryProbe,nullptr)!=FALSE,"clear isolated child directory probe");
+        Check(Until([&]{
+            std::ifstream result(output,std::ios::binary|std::ios::ate);
+            const auto size=result?result.tellg():std::streampos(-1);
+            if(size<=0||static_cast<std::streamoff>(size)%sizeof(wchar_t))return false;
+            std::wstring actual(static_cast<std::size_t>(size)/sizeof(wchar_t),L'\0');
+            result.seekg(0);result.read(reinterpret_cast<char*>(actual.data()),static_cast<std::streamsize>(size));
+            return result.good()&&std::filesystem::path(actual)==expected;
+        }),"launched process receives the expected working directory");
+    };
+    std::thread launches([&]{
+        launch(program,programDirectory);
+        launch(shortcut,shortcutDirectory);
+        launch(explicitShortcut,explicitDirectory);
+    });
+    launches.join();
 }
 void VerifyShortcutPixels(const std::wstring& target,const std::wstring& fixture,const std::atomic_bool& cancelled) {
     IconFiles files(std::filesystem::temp_directory_path()/
@@ -196,6 +242,9 @@ int ProbeIcons(const std::filesystem::path& output) {
 }
 }
 int main(int argc,char**) {
+    wchar_t probeOutput[32768]{};
+    const auto probeLength=GetEnvironmentVariableW(WorkingDirectoryProbe,probeOutput,ARRAYSIZE(probeOutput));
+    if(probeLength&&probeLength<ARRAYSIZE(probeOutput))return RecordWorkingDirectoryProbe(probeOutput);
     // A fresh helper starts without COM. Verify initialization before handing
     // a folder/shortcut to the Shell, and balanced cleanup on both outcomes.
     IconFiles folderFixture(std::filesystem::temp_directory_path()/
@@ -203,9 +252,14 @@ int main(int argc,char**) {
     const auto folderTarget=(folderFixture.directory/L"target folder").wstring();
     const auto folderShortcut=folderFixture.directory/L"folder shortcut.lnk";
     std::filesystem::create_directories(folderTarget);
-    WriteFolderShortcut(folderShortcut,folderTarget);
+    WriteOpenShortcut(folderShortcut,folderTarget);
+    const auto application=folderFixture.directory/L"Sample.EXE";
+    {std::ofstream file(application);file<<"test fixture";}
+    const auto applicationShortcut=folderFixture.directory/L"application.LNK";
+    WriteOpenShortcut(applicationShortcut,application.wstring());
     std::thread openThread([&]{
-        for(const auto* path:{L"C:\\",L"D:\\Folder with spaces\\",L"C:\\资料\\目录",L"C:\\Folder shortcut.lnk"}){
+        for(const auto* path:{L"C:\\",L"D:\\Folder with spaces\\",L"C:\\资料\\目录",L"C:\\Folder shortcut.lnk",
+                L"C:\\missing-launch-target.exe",L"relative.exe",L"ms-settings:",L"https://example.com/"}){
             expectedOpenPath=path;shellOpenSucceeds=true;
             Check(OpenShellTarget(path,VerifyShellOpen),"folder and shortcut opens execute inside an STA with the exact path");
             APTTYPE type{};APTTYPEQUALIFIER qualifier{};
@@ -223,6 +277,12 @@ int main(int argc,char**) {
         Check(!OpenShellTarget(folderShortcut.c_str(),VerifyShellOpen),"folder shortcut reports a Shell open failure");
         Check(CoGetApartmentType(&type,&qualifier)==CO_E_NOTINITIALIZED,"folder shortcut releases apartment after failure");
         Check(!OpenShellTarget(L"",VerifyShellOpen),"empty Shell target rejected");
+        shellOpenSucceeds=true;expectedWorkingDirectory=folderFixture.directory.wstring();
+        for(const auto& path:{application,applicationShortcut}){
+            expectedOpenPath=path.wstring();
+            Check(OpenShellTarget(path.c_str(),VerifyShellOpen),"existing application or shortcut starts beside its absolute path");
+        }
+        expectedWorkingDirectory.clear();
     });
     openThread.join();
     using namespace lume::platform::windows;
@@ -230,6 +290,7 @@ int main(int argc,char**) {
     Check(GetModuleFileNameW(nullptr,executable,32768)>0&&GetWindowsDirectoryW(windows,32768)>0,"fixture paths");
     const auto root=std::filesystem::path(executable).parent_path();
     if(argc>1)return ProbeIcons(root);
+    VerifyRealWorkingDirectories(folderFixture.directory,executable);
     const auto fixture=(root/L"lume-organizer-icon-fixture.exe").wstring();
     const auto actual=std::wstring(windows)+L"\\explorer.exe";
     std::atomic_bool cancelled{false};

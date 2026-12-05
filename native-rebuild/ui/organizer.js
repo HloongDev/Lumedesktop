@@ -1,10 +1,10 @@
-import {settingsFrame,settingsSelect,settingsGroup,syncSettingsSelect,settingsReset} from './settings-frame.js';
+import {settingsFrame,settingsSelect,settingsGroup,syncSettingsSelect,settingsReset,syncSettingsControlBusy} from './settings-frame.js';
 import {glassSettingsSection} from './glass-settings.js';
-import {toggle} from './dom.js';
+import {escapeHTML,toggle} from './dom.js';
 import {t} from './localization.js';
 import {organizerDisplayedEnabled} from './state.js';
 import {settingsRange,syncSettingsRange} from './settings-range.js';
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
 export function organizerStatus(state){
   if(state.organizerStatus==='saving')return typeof state.organizerPending==='boolean'
     ? state.organizerPending?t('正在开启...','Starting...'):t('正在关闭...','Stopping...')
@@ -34,6 +34,13 @@ export function organizerPage(state,tab='settings'){
   const description=t('在桌面集中收纳快捷方式、文件与文件夹。','Organize shortcuts, files and folders on your desktop.');
   const disabled=state.organizerStatus==='saving',p=state.organizer;
   const body=tab==='settings'?
+    settingsGroup(`<div class="setting-row organizer-title-row">
+      <button type="button" id="organizer-title" class="organizer-collection-name" data-organizer-title
+        title="${escapeHTML(t('双击或按 F2 编辑名称','Double-click or press F2 to edit the name'))}"
+        ${!canEditTitle(state)?'disabled':''}>${escapeHTML(p.title)}</button>
+      <input type="text" class="organizer-title-input" data-organizer-title-input
+        aria-label="${escapeHTML(t('收纳名称','Collection name'))}" maxlength="160" hidden>
+    </div>`,t('名称','Name'))+
     settingsGroup(`<div class="setting-row"><label for="organizer-material">${t('材质设置','Material')}</label>${settingsSelect('organizer-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`,t('材质','Material'))+
     glassSettingsSection('organizer')+
     settingsGroup(
@@ -46,11 +53,79 @@ export function organizerPage(state,tab='settings'){
     `<div class="settings-details"><h3>${t('功能说明','About this widget')}</h3>
       <p>${t('默认有「桌面」和「文件」两个标签，图标大小为 70%。个人桌面和公共桌面上的应用及其快捷方式会自动同步到「桌面」，其他项目会同步到「文件」。','The organizer starts with Desktop and Files tabs and 70% icon size. Apps and app shortcuts from your personal and public desktops sync to Desktop. Other items sync to Files.')}</p>
       <p>${t('可将文件或文件夹拖入收纳，拖动图标排序，双击打开。右键选择「显示方式」，可切换折叠或展开，也可选择列表或图标布局。两项选择分别保存。','Drag files or folders into the organizer, drag icons to reorder them, and double-click to open. In the right-click menu, Display lets you collapse or expand the organizer and choose a list or icon layout. Each choice is saved separately.')}</p>
-      <p>${t('右键收纳组件或图标打开「删除设置」。「移除图标」仅从收纳中隐藏已选项目，原文件保留在原处。「删除图标」会先请你确认，确认后将所选桌面项目移入回收站。','Right-click the organizer or an icon to open Deletion settings. Remove icon hides selected items from the organizer and keeps the originals in place. Delete icon asks for confirmation before moving selected desktop items to the Recycle Bin.')}</p>
+      <p>${t('右键图标打开「删除设置」。「移出收纳」只移除收纳条目，保留原文件。「删除图标」会在确认后将所选桌面项目移入回收站。','Right-click an icon and open Deletion settings. Remove from organizer keeps the original files. Delete icon asks for confirmation before moving the selected desktop items to the Recycle Bin.')}</p>
       <p>${t('整理好之后桌面上新出现的文件、文件夹和快捷方式，会放进一个名为「新增」的收纳。把图标移到别的收纳或移除后，不会再次出现。','Files, folders and shortcuts that appear on the desktop after it was organized go into a collection named 新增. An icon you move to another collection or remove does not come back.')}</p>
     </div>`;
   return settingsFrame({title:t('图标收纳','Icon organizer'),description,tab,body,status:organizerStatus(state),error:state.organizerStatus==='error',scope:'organizer'});
 }
+const titleEdits=new WeakMap();
+const canEditTitle=state=>!['loading','saving','unavailable'].includes(state.organizerStatus) && !!state.organizer.selectedCollectionId;
+
+function closeTitleEditor(input,restoreFocus=false) {
+  titleEdits.delete(input);
+  const label=input.previousElementSibling;
+  label.hidden=false;
+  input.hidden=true;
+  if(restoreFocus)label.focus();
+}
+
+export function mountOrganizerTitleEditor(root,{getState,save}) {
+  const begin=label=>{
+    const state=getState();
+    if(!canEditTitle(state)||label.hidden)return;
+    const input=label.nextElementSibling;
+    const {selectedCollectionId,title}=state.organizer;
+    titleEdits.set(input,{selectedCollectionId,title});
+    input.value=title;
+    input.setCustomValidity('');
+    input.hidden=false;
+    label.hidden=true;
+    input.focus();
+    input.select();
+  };
+  const end=(input,{commit,restoreFocus})=>{
+    const edit=titleEdits.get(input);
+    if(!edit)return;
+    const state=getState(),name=input.value.trim();
+    if(commit && [...name].length>80 && restoreFocus) {
+      input.setCustomValidity(t('名称不能超过 80 个字符','The name must be 80 characters or fewer'));
+      input.reportValidity();
+      return;
+    }
+    closeTitleEditor(input,restoreFocus);
+    if(commit && name && [...name].length<=80 && name!==edit.title && canEditTitle(state) &&
+      state.organizer.selectedCollectionId===edit.selectedCollectionId && state.organizer.title===edit.title)
+      save(edit.selectedCollectionId,name);
+  };
+  const dblclick=event=>{
+    const label=event.target.closest?.('[data-organizer-title]');
+    if(label && event.button===0)begin(label);
+  };
+  const click=event=>{
+    const label=event.target.closest?.('[data-organizer-title]');
+    if(label && event.detail===0)begin(label);
+  };
+  const keydown=event=>{
+    if(event.isComposing||event.keyCode===229)return;
+    if(event.target.matches?.('[data-organizer-title-input]') && ['Enter','Escape'].includes(event.key)) {
+      event.preventDefault();
+      end(event.target,{commit:event.key==='Enter',restoreFocus:true});
+    } else if(event.target.matches?.('[data-organizer-title]') && event.key==='F2') {
+      event.preventDefault();
+      begin(event.target);
+    }
+  };
+  const focusout=event=>{
+    if(titleEdits.has(event.target))end(event.target,{commit:true,restoreFocus:false});
+  };
+  const input=event=>{
+    if(titleEdits.has(event.target))event.target.setCustomValidity('');
+  };
+  const handlers={dblclick,click,keydown,focusout,input};
+  for(const [event,handler] of Object.entries(handlers))root.addEventListener(event,handler);
+  return ()=>{for(const [event,handler] of Object.entries(handlers))root.removeEventListener(event,handler);};
+}
+
 export function syncOrganizerControls(root,state){
   const disabled=state.organizerStatus==='saving';
   root.querySelectorAll('[data-action="organizer-toggle"]').forEach(button=>{
@@ -63,6 +138,15 @@ export function syncOrganizerControls(root,state){
     label.textContent=disabled?organizerStatus(state):'';label.hidden=!disabled;
   });
   syncSettingsSelect(root,'organizer-material',state.organizer.material,materials(),disabled);
+  const title=root.querySelector('[data-organizer-title]');
+  if(title) {
+    if(title.textContent!==state.organizer.title)title.textContent=state.organizer.title;
+    const input=title.nextElementSibling,editing=input&&titleEdits.get(input);
+    const editable=canEditTitle(state);
+    if(editing && (!editable || editing.selectedCollectionId!==state.organizer.selectedCollectionId ||
+      editing.title!==state.organizer.title))closeTitleEditor(input);
+    syncSettingsControlBusy(title,!editable);
+  }
   syncSettingsRange(root,'organizer-icon-scale',state.organizer.iconScale??70,50,120,'%',disabled);
   syncSettingsRange(root,'organizer-icon-spacing',state.organizer.iconSpacing??8,0,24,' px',disabled);
   root.querySelectorAll('[data-action="organizer-show-names"]').forEach(button=>{

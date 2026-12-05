@@ -10,6 +10,7 @@
 #include <wtsapi32.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -29,7 +30,17 @@ void Expect(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 void DesktopCoverage(const fs::path&) {
     using lume::shell::detail::WallpaperCoverageWindow;
     using lume::shell::detail::WallpaperDisplayCovered;
+    using lume::shell::detail::WallpaperForegroundApplicationEligible;
     const RECT first{0,0,1920,1080},second{1920,0,3840,1080},desktop{0,0,3840,1080};
+    Expect(WallpaperForegroundApplicationEligible(true,false,false,false,0),
+        "ordinary external foreground windows request balanced video release");
+    Expect(!WallpaperForegroundApplicationEligible(false,false,false,false,0)&&
+        !WallpaperForegroundApplicationEligible(true,true,false,false,0)&&
+        !WallpaperForegroundApplicationEligible(true,false,true,false,0)&&
+        !WallpaperForegroundApplicationEligible(true,false,false,true,0),
+        "hidden windows, Lume and recognized shell overlays do not trigger foreground release");
+    Expect(!WallpaperForegroundApplicationEligible(true,false,false,false,WS_EX_LAYERED|WS_EX_TRANSPARENT),
+        "layered transparent foreground overlays do not trigger foreground release");
     Expect(WallpaperDisplayCovered(first,{{first,false},{desktop,true}}),"foreground fullscreen app pauses its own display");
     Expect(!WallpaperDisplayCovered(second,{{first,false},{desktop,true}}),"fullscreen on another display leaves this desktop moving");
     Expect(!WallpaperDisplayCovered(first,{{desktop,true},{first,false}}),"Show Desktop above a visible background game resumes wallpaper");
@@ -495,10 +506,12 @@ void BalancedShutdown(const fs::path& base) {
 }
 struct PlaybackFixture {
     fs::path root,media;
+    std::uint64_t display=0;
+    std::atomic<bool> foregroundApplication{false};
     HWND parent=CreateWindowExW(0,L"STATIC",L"Balanced session verification",
         WS_POPUP,-30000,-30000,320,180,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     std::unique_ptr<Session> session;
-    explicit PlaybackFixture(const fs::path& base,bool balanced,const char* extension=".mp4")
+    explicit PlaybackFixture(const fs::path& base,bool balanced,const char* extension=".mp4",bool initiallyPaused=true)
         :root(base/"library") {
         Expect(parent!=nullptr,"create an owned playback verification parent");
         fs::create_directories(base);
@@ -511,9 +524,10 @@ struct PlaybackFixture {
         media=fs::u8path(imported.path);
         const auto displays=lume::platform::windows::EnumerateMpvDisplays();
         Expect(!displays.empty(),"session playback fixture has a display");
+        display=displays.front().id;
         lume::wallpaper::PlaybackPreferences preferences;
         preferences.pauseFullscreen=true;
-        preferences.displays.push_back({displays.front().id,imported.id,true,23,false});
+        preferences.displays.push_back({display,imported.id,initiallyPaused,23,false});
         std::string encoded;
         Expect(lume::wallpaper::EncodePlaybackPreferences(preferences,encoded),"encode independent playback preferences");
         Write(root/"preferences.json",encoded);
@@ -523,20 +537,31 @@ struct PlaybackFixture {
         Expect(fs::is_regular_file(stub),"build the sibling mpv controller test to supply the existing IPC stub");
         auto options=ImportOptions(root);options.executable=stub.wstring();
         options.verificationParent=parent;options.balancedMode=balanced;
+        options.verificationForegroundApplication=[this]{return foregroundApplication.load();};
         session=std::make_unique<Session>(GetModuleHandleW(nullptr),options,[](const auto&){});
     }
     ~PlaybackFixture() {
         if(session)session->Shutdown();
         if(parent)DestroyWindow(parent);
     }
-    void Ready()const {
+    void Ready(bool paused=true)const {
         Expect(Wait([&] {
-            const auto state=State(*session);
-            if(!state.contains("displays"))return false;
-            return std::any_of(state["displays"].begin(),state["displays"].end(),[](const auto& display) {
-                return display.value("state","")=="paused";
-            });
+            return Screen(State(*session),display).value("state","")==
+                (paused?"paused":"playing");
         },5000),"restored playback reaches the actor-owned IPC stub");
+    }
+    DWORD PlayerPid()const {
+        struct Search {DWORD owner;DWORD player; } search{GetCurrentProcessId(),0};
+        EnumChildWindows(parent,[](HWND child,LPARAM data)->BOOL {
+            auto& search=*reinterpret_cast<Search*>(data);DWORD pid=0;
+            GetWindowThreadProcessId(child,&pid);
+            if(pid&&pid!=search.owner){search.player=pid;return FALSE;}
+            return TRUE;
+        },reinterpret_cast<LPARAM>(&search));
+        return search.player;
+    }
+    bool PlayerRunning()const {
+        return PlayerPid()!=0&&Player().value("running",false);
     }
     Json Player()const {
         std::ifstream source(fs::path(media.wstring()+L".state.json"));
@@ -582,6 +607,33 @@ void BalancedPlayback(const fs::path& base) {
     Expect(!SetBalanced(*fixture.session,true)&&!fixture.Filtered(),
         "session reports a failed MPV transaction without changing its mode");
     Expect(SetBalanced(*fixture.session,true)&&fixture.Filtered(),"failed session mode can be retried");
+}
+void ForegroundApplicationReleasesVideo(const fs::path& base) {
+    PlaybackFixture fixture(base,true,".mp4",false);
+    Expect(fixture.session->Restore(),"restore video for foreground-app resource policy");
+    fixture.Ready(false);
+    const auto playerPid=fixture.PlayerPid();
+    struct ProcessLease { HANDLE value; ~ProcessLease(){if(value)CloseHandle(value);} } player{
+        playerPid?OpenProcess(SYNCHRONIZE,FALSE,playerPid):nullptr};
+    Expect(player.value!=nullptr,"open the foreground-policy video player process");
+    fixture.foregroundApplication=true;
+    Expect(Wait([&]{return fixture.Player().value("pause",false);},5000),
+        "balanced mode pauses video as soon as another application is foreground");
+    Expect(Wait([&]{return WaitForSingleObject(player.value,0)==WAIT_OBJECT_0&&
+        fixture.PlayerPid()==0&&fixture.Player().value("running",true)==false;},5000),
+        "balanced mode stops the video player to release its process and decoder");
+    fixture.foregroundApplication=false;
+    Expect(Wait([&]{return fixture.PlayerRunning()&&
+        Screen(State(*fixture.session),fixture.display).value("state","")=="playing";},5000),
+        "returning to the desktop recreates and resumes the saved video wallpaper");
+}
+void ForegroundApplicationPolicyCanBeDisabled(const fs::path& base) {
+    PlaybackFixture fixture(base,false,".mp4",false);
+    Expect(fixture.session->Restore(),"restore video with balanced mode disabled");
+    fixture.Ready(false);
+    fixture.foregroundApplication=true;Pump(2500);
+    Expect(fixture.PlayerRunning()&&!fixture.Player().value("pause",true),
+        "disabling balanced mode keeps video playback running for foreground apps");
 }
 void EarlyResumePlayback(const fs::path& base) {
     PlaybackFixture fixture(base,false);
@@ -931,6 +983,65 @@ void DownloadAdmission(const fs::path& root) {
     session.Shutdown();complete({});
     Expect(!session.HasWork()&&fs::is_empty(root/"media"),"late authorization after shutdown never touches destroyed actor");
 }
+void CatalogRefreshDuringWallpaperActions(const fs::path& root) {
+    fs::create_directories(root);
+    const lume::wallpaper::CatalogItem cachedImage{"cached-image","Cached image",lume::wallpaper::MediaKind::Image,
+        "https://static.lumedesktop.com/lume/image-thumb.jpg","https://static.lumedesktop.com/lume/image.jpg",
+        1920,1080,100,std::string(64,'a')};
+    const lume::wallpaper::CatalogItem freshVideo{"fresh-video","Fresh video",lume::wallpaper::MediaKind::Video,
+        "https://static.lumedesktop.com/lume/video-thumb.jpg","https://static.lumedesktop.com/lume/video.mp4",
+        1920,1080,100,std::string(64,'a')};
+    lume::wallpaper::CatalogCache cache(root.u8string());
+    Expect(cache.Save({{cachedImage},{},true,false}).ok,"initial catalog contains an offline image");
+
+    std::atomic<bool> finishCatalog{false},catalogCancelled{false};
+    auto options=ImportOptions(root);
+    options.verificationCatalogFetch=[&](const auto& cancelled,const auto& videosReady) {
+        videosReady({{freshVideo},{},false,true});
+        while(!finishCatalog&&!cancelled)Sleep(5);
+        catalogCancelled=cancelled.load();
+        return lume::wallpaper::CatalogResult{{freshVideo},{},true,true};
+    };
+    std::string requestedId;
+    std::function<void(std::string)> complete;
+    options.authorizeDownload=[&](std::string id,std::string,std::function<void(std::string)> callback) {
+        requestedId=std::move(id);complete=std::move(callback);
+    };
+
+    Session session(GetModuleHandleW(nullptr),options,[](const auto&){});
+    Expect(session.Restore()&&Wait([&]{return State(session).contains("catalog")&&!session.HasWork();}),
+        "fixture opens with its cached catalog");
+    session.HandlePage({Action::Refresh});
+    Expect(Wait([&]{const auto state=State(session);return state["catalogStatus"]=="loading"&&
+        state["status"]=="idle"&&state["catalog"].size()==2;})&&session.HasWork(),
+        "cached and newly delivered items are usable while the catalog keeps the session alive");
+
+    session.HandlePage({Action::ApplyAll,"fresh-video"});
+    Expect(Wait([&]{return State(session)["error"]=="WALLPAPER_PLAYER_MISSING";})&&requestedId.empty(),
+        "applying a video with no player explains the blocker before downloading");
+    session.HandlePage({Action::Download,"fresh-video"});
+    Expect(Wait([&]{return requestedId=="fresh-video";}),"a partial catalog video can be downloaded without a player");
+    session.HandlePage({Action::Cancel});complete({});
+    Expect(Wait([&]{const auto state=State(session);return state["download"]["status"]=="cancelled"&&
+        state["status"]=="idle"&&state["catalogStatus"]=="loading";})&&!catalogCancelled,
+        "cancelling a download leaves the catalog refresh active");
+
+    session.HandlePage({Action::ApplyAll,"cached-image"});
+    Expect(Wait([&]{return requestedId=="cached-image";}),"a cached image can be downloaded and applied during refresh");
+    finishCatalog=true;
+    Expect(Wait([&]{const auto state=State(session);return state["catalogStatus"]=="ready"&&
+        state["catalog"].size()==1&&state["status"]=="busy";}),
+        "the catalog can complete while download authorization is in progress");
+    complete("WALLPAPER_DOWNLOAD_QUOTA");
+    Expect(Wait([&]{return State(session)["download"]["error"]=="WALLPAPER_DOWNLOAD_QUOTA"&&!session.HasWork();}),
+        "download completion releases its worker ownership after a catalog replacement");
+
+    finishCatalog=false;
+    session.HandlePage({Action::Refresh});
+    Expect(Wait([&]{return State(session)["catalogStatus"]=="loading";}),"second refresh starts");
+    session.Shutdown();
+    Expect(catalogCancelled&&!session.HasWork(),"shutdown cancels and joins the catalog worker");
+}
 }
 int main(int argc,char** argv) {
     const auto fixtureRoot=fs::current_path()/"wallpaper-session-fixture";
@@ -943,6 +1054,9 @@ int main(int argc,char** argv) {
     };
     if(argc==2&&std::string_view(argv[1])=="--download-admission-only") {
         run("download-admission",DownloadAdmission);fs::remove_all(base);return failures?1:0;
+    }
+    if(argc==2&&std::string_view(argv[1])=="--catalog-refresh-only") {
+        run("catalog-refresh",CatalogRefreshDuringWallpaperActions);fs::remove_all(base);return failures?1:0;
     }
     if(argc==2&&std::string_view(argv[1])=="--import-limit-observation") {
         // Diagnostic only: the ordinary suite still requires its 10s deadline.
@@ -965,6 +1079,7 @@ int main(int argc,char** argv) {
     run("shutdown-import",ShutdownImport);
     run("balanced-preferences",BalancedPreferences);
     run("download-admission",DownloadAdmission);
+    run("catalog-refresh",CatalogRefreshDuringWallpaperActions);
     run("balanced-during-restore",BalancedDuringRestore);
     run("balanced-confirmed-restore",BalancedConfirmedRestore);
     run("balanced-confirmed-full-queue",BalancedConfirmedFullQueue);
@@ -972,6 +1087,8 @@ int main(int argc,char** argv) {
     run("balanced-timeout",BalancedTimeout);
     run("balanced-shutdown",BalancedShutdown);
     run("balanced-playback",BalancedPlayback);
+    run("foreground-app-releases-video",ForegroundApplicationReleasesVideo);
+    run("foreground-app-balanced-mode-off",ForegroundApplicationPolicyCanBeDisabled);
     run("early-resume-playback",EarlyResumePlayback);
     run("failed-static-switch",FailedStaticSwitchKeepsSessionPlaying);
     run("native-static-no-player",[](const auto& root){NativeStaticWithoutPlayer(root,false);});

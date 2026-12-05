@@ -9,24 +9,32 @@ DecodedPreferences DecodePreferences(std::string_view bytes) noexcept {
         const auto json = detail::ParseObject(bytes);
         if (!json.contains("version") || !json["version"].is_number_integer())
             return {{}, "preferences-invalid"};
-        // Version 3 adds interfaceScale; version 4 adds the interface theme.
-        if (json["version"] != 1 && json["version"] != 2 && json["version"] != 3 && json["version"] != 4)
+        // Version 3 adds interfaceScale, version 4 adds the interface theme,
+        // and version 5 adds the user-controlled update reminder preference.
+        if (json["version"] != 1 && json["version"] != 2 && json["version"] != 3 &&
+            json["version"] != 4 && json["version"] != 5)
             return {{}, "preferences-version"};
         const bool hasDirectory = json.contains("wallpaperDirectory");
         const bool hasScale = json.contains("interfaceScale");
         const bool hasTheme = json.contains("uiTheme");
+        const bool hasUpdateReminders = json.contains("updateReminders");
         if ((json["version"] >= 3 && (!hasScale || !hasDirectory)) ||
-            (json["version"] < 3 && hasScale) || (json["version"] == 4 && !hasTheme) ||
-            (json["version"] < 4 && hasTheme)) return {{}, "preferences-invalid"};
+            (json["version"] < 3 && hasScale) || (json["version"] >= 4 && !hasTheme) ||
+            (json["version"] < 4 && hasTheme) || (json["version"] == 5 && !hasUpdateReminders) ||
+            (json["version"] < 5 && hasUpdateReminders)) return {{}, "preferences-invalid"};
         const bool hasGames=json.contains("gamePrograms");
         if (json.size() != 4u + (hasGames ? 1u : 0u) + (hasDirectory ? 1u : 0u) + (hasScale ? 1u : 0u) +
-                (hasTheme ? 1u : 0u) || !json.at("language").is_string() ||
+                (hasTheme ? 1u : 0u) + (hasUpdateReminders ? 1u : 0u) || !json.at("language").is_string() ||
             !json.at("balancedMode").is_boolean() || !json.at("autostart").is_boolean())
             return {{}, "preferences-invalid"};
         Preferences preferences;
         preferences.language = json["language"].get<std::string>();
         preferences.balancedMode = json["balancedMode"].get<bool>();
         preferences.autostart = json["autostart"].get<bool>();
+        if (hasUpdateReminders) {
+            if (!json.at("updateReminders").is_boolean()) return {{}, "preferences-invalid"};
+            preferences.updateReminders = json.at("updateReminders").get<bool>();
+        }
         if (hasDirectory) {
             const auto& directory = json["wallpaperDirectory"];
             if (!directory.is_string()) return {{}, "preferences-invalid"};
@@ -64,10 +72,10 @@ DecodedPreferences DecodePreferences(std::string_view bytes) noexcept {
     } catch (...) { return {{}, "preferences-invalid"}; }
 }
 std::string EncodePreferences(const Preferences& preferences) {
-    auto json=nlohmann::json{{"version", 4}, {"language", preferences.language},
+    auto json=nlohmann::json{{"version", 5}, {"language", preferences.language},
         {"balancedMode", preferences.balancedMode}, {"autostart", preferences.autostart},
         {"wallpaperDirectory", preferences.wallpaperDirectory}, {"interfaceScale", preferences.interfaceScale},
-        {"uiTheme", preferences.uiTheme}};
+        {"uiTheme", preferences.uiTheme}, {"updateReminders", preferences.updateReminders}};
     if (!preferences.gamePrograms.empty()) json["gamePrograms"]=preferences.gamePrograms;
     return json.dump();
 }
@@ -75,6 +83,7 @@ std::wstring SerializeSnapshot(const Snapshot& state) {
     const auto json = nlohmann::json{{"version", 1}, {"type", "app-settings-state"},
         {"revision", state.revision}, {"language", state.preferences.language},
         {"balancedMode", state.preferences.balancedMode}, {"autostart", state.preferences.autostart},
+        {"updateReminders", state.preferences.updateReminders},
         {"interfaceScale", state.preferences.interfaceScale}, {"gamePrograms", state.preferences.gamePrograms},
         {"uiTheme", state.preferences.uiTheme},
         {"dataDirectory", state.dataDirectory}, {"wallpaperDirectory", state.wallpaperDirectory},

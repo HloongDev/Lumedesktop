@@ -4,7 +4,7 @@
 本次导出的版本和源码提交写在 [`SOURCE-REVISION.txt`](SOURCE-REVISION.txt)。
 源码同步与官网安装包发布分别进行；同版本号也可能包含后续修复，请用源码提交号区分快照。
 
-**当前公开版本：1.1.5** · [下载 Windows x64 安装包](https://github.com/HloongDev/Lumedesktop/releases/download/v1.1.5/LumeSetup-1.1.5.exe) · [版本说明](https://github.com/HloongDev/Lumedesktop/releases/tag/v1.1.5) · [构建说明](BUILDING.md)
+**当前公开版本：1.1.6** · [下载 Windows x64 安装包](https://github.com/HloongDev/Lumedesktop/releases/download/v1.1.6/LumeSetup-1.1.6.exe) · [版本说明](https://github.com/HloongDev/Lumedesktop/releases/tag/v1.1.6) · [构建说明](BUILDING.md)
 
 ## 功能
 
@@ -21,8 +21,6 @@
 | [`BUILDING.md`](BUILDING.md) | 编译、测试和安装包生成方法 |
 | [`THIRD-PARTY.md`](THIRD-PARTY.md) | 第三方组件与许可 |
 | [`SOURCE-REVISION.txt`](SOURCE-REVISION.txt) | 本次源码快照版本与来源 |
-
-1.1.5 包含灵动岛剪贴板历史与文件暂存、桌面组件多开、番茄钟、倒数日、时光和桌面音乐系统媒体控制。源码中保留三款时钟皮肤使用的四个字体文件；其授权范围说明见 [`THIRD-PARTY.md`](THIRD-PARTY.md)。已签名安装包仍为原发版构建。
 
 ## 软件展示
 

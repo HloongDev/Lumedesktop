@@ -6,6 +6,7 @@
 #include <vector>
 namespace lume::organizer {
 inline constexpr std::size_t MaxCollections=64,MaxTitleLength=80;
+inline constexpr int NewCollectionDefaultWidth=260,NewCollectionDefaultHeight=680;
 // Bound serialized input/output resources for damaged data, not item counts.
 inline constexpr std::size_t MaxStateBytes=32*1024*1024;
 inline constexpr const char* DefaultCollectionId="default";
@@ -28,7 +29,7 @@ struct Collection {
     std::optional<Bounds> bounds;
     // The default collection's enabled flag is also the module switch, even
     // when it is a child tab. Group topology must never overwrite that flag.
-    bool enabled=true,locked=false,frosted=false;  // New collections start on liquid glass.
+    bool enabled=true,locked=false,frosted=false,transparent=false;  // New collections start on liquid glass.
     Mode mode=Mode::Expanded;
     Layout layout=Layout::Icons;
     Accent accent=Accent::None; // A tab's own marker, independent of its host's appearance.

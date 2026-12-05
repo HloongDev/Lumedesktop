@@ -14,6 +14,7 @@ const legacyPreferences=(values={},offWork=true)=>{
   const p={...defaultIslandNotificationPreferences(),careEnabled:false,weatherEnabled:false,messagesEnabled:false,
     waterEnabled:true,standEnabled:true,weatherSevere:true,weatherRain:true,weatherTemperatureDrop:true,...values};
   delete p.offWorkStyle;
+  delete p.updateEnabled;
   if(!offWork){delete p.offWorkEnabled;delete p.offWorkTime;}
   return p;
 };
@@ -21,11 +22,11 @@ const runtime=(values={})=>({islandEnabled:true,care:'off',weather:'off',qq:'dis
 const connected=(preferences={},fields={})=>snapshot({messagesQQ:true,...preferences},
   {runtime:runtime({qq:'connected',qqRealtime:true}),receiving:true,availability:'ready',...fields});
 
-test('every reminder is opt-in and the current eighteen-field schema has no master switches',()=>{
+test('update reminders default on while other notifications remain opt-in',()=>{
   const p=initialState().islandNotifications.preferences;
-  for(const [key,value] of Object.entries(p))if(typeof value==='boolean')assert.equal(value,false,key);
+  for(const [key,value] of Object.entries(p))if(typeof value==='boolean')assert.equal(value,key==='updateEnabled',key);
   assert.equal(p.offWorkTime,'18:00');assert.equal(p.offWorkStyle,'default');
-  assert.equal(Object.keys(p).length,18);
+  assert.equal(Object.keys(p).length,19);
   for(const key of ['careEnabled','weatherEnabled','messagesEnabled'])assert.equal(Object.hasOwn(p,key),false);
   assert.ok(validHostMessage(snapshot()));
   assert.equal(validIslandNotificationState(snapshot({}, {receiving:true})),false);
@@ -38,7 +39,8 @@ test('legacy eighteen and twenty-field snapshots migrate only effective enabled 
     const source=snapshot({}, {preferences:p});
     assert.equal(Object.keys(p).length,offWork?20:18);assert.ok(validHostMessage(source));
     const state=reduce(initialState(),{type:'host',message:source}),migrated=state.islandNotifications.preferences;
-    assert.equal(state.islandNotificationsStatus,'ready');assert.equal(Object.keys(migrated).length,18);
+    assert.equal(state.islandNotificationsStatus,'ready');assert.equal(Object.keys(migrated).length,19);
+    assert.equal(migrated.updateEnabled,true);
     for(const key of ['waterEnabled','standEnabled','sleepEnabled'])assert.equal(migrated[key],careEnabled,key);
     assert.equal(migrated.offWorkEnabled,offWork&&careEnabled);
     assert.equal(migrated.offWorkTime,offWork?'19:15':'18:00');assert.equal(migrated.offWorkStyle,'default');
@@ -74,12 +76,12 @@ test('partial, hybrid and invalid preference schemas are rejected',()=>{
 });
 test('direct child settings and style validate before crossing the bridge; master commands are retired',()=>{
   const sent=[],bridge=createBridge({postMessage:m=>sent.push(m)});assert.ok(bridge.islandNotifications('snapshot'));
-  for(const [key,value] of [['messagesQQ',true],['waterEnabled',true],['sleepTime','23:30'],['offWorkEnabled',true],['offWorkTime','18:45'],['offWorkStyle','squidward']])
+  for(const [key,value] of [['messagesQQ',true],['waterEnabled',true],['sleepTime','23:30'],['offWorkEnabled',true],['offWorkTime','18:45'],['offWorkStyle','squidward'],['updateEnabled',false]])
     assert.ok(bridge.islandNotifications('set',{key,value}));
   for(const [key,value] of [['careEnabled',true],['weatherEnabled',false],['messagesEnabled',true],['messagesQQ','true'],['waterIntervalMinutes',0],['waterGoal',21],['sleepTime','24:00'],['offWorkEnabled',1],['offWorkTime','24:00'],['offWorkStyle','other'],['temperatureDropDegrees',16],['permission','allowed']])
     assert.equal(bridge.islandNotifications('set',{key,value}),false,key);
   assert.equal(validIslandNotificationCommand('reset',{messagesQQ:true}),false);assert.equal(bridge.islandNotifications('authorize',{permission:'allowed'}),false);
-  assert.equal(sent.length,7);assert.deepEqual(sent[1],{version:1,scope:'island-notifications',action:'set',key:'messagesQQ',value:true});
+  assert.equal(sent.length,8);assert.deepEqual(sent[1],{version:1,scope:'island-notifications',action:'set',key:'messagesQQ',value:true});
 });
 test('off-work enable, time and style wait for confirmation and restore confirmed values after failures',()=>{
   let state=reduce(initialState(),{type:'host',message:snapshot({messagesQQ:true})});
@@ -97,7 +99,7 @@ test('off-work enable, time and style wait for confirmation and restore confirme
 });
 test('real island route keeps three sections with no title master switches',()=>{
   const page=islandPage(reduce(initialState(),{type:'host',message:snapshot()}),'notifications');
-  for(const text of ['日常关怀','天气','消息通知','喝水','久坐','睡眠','下班','下班时间','QQ','微信'])assert.ok(page.includes(text),text);
+  for(const text of ['日常关怀','天气','消息通知','喝水','久坐','睡眠','下班','下班时间','QQ','微信','Lume 更新提醒','每 6 小时'])assert.ok(page.includes(text),text);
   assert.match(page,/notifications-selected-24.png/);assert.doesNotMatch(page,/data-island-notification-key="(?:careEnabled|weatherEnabled|messagesEnabled)"/);
   assert.doesNotMatch(page,/in-module is-disabled|island-editor__empty|data-island-notifications-reset|in-module-note|in-footnote/);
 });

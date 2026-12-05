@@ -347,6 +347,23 @@ int main() {
           decoded.pinned == prefs.pinned && decoded.added == prefs.added && decoded.order == prefs.order, "round trip");
     Check(Decode("{\"version\":1,\"enabled\":true,\"frosted\":false,\"pinned\":[],\"added\":[]}", decoded, key) &&
           decoded.order.empty(), "files saved before the arrangement still load");
+    const std::string previousRelease = R"({
+        "version":1,"enabled":true,"frosted":true,"iconScale":83,"position":72,"bottomOffset":21,
+        "summonEnabled":true,"pinned":["C:\\Apps\\Zeta.lnk","C:\\Apps\\Alpha.lnk"],
+        "added":["C:\\Apps\\Gamma.lnk"],"order":["C:\\Apps\\Gamma.lnk","C:\\Apps\\Alpha.lnk"]
+    })";
+    const auto preservedPreviousLayout = [&](const Preferences& value) {
+        return value.enabled && value.frosted && value.iconScale == 83 && value.position == 72 &&
+            value.bottomOffset == 21 && value.summonEnabled &&
+            value.pinned == std::vector<std::string>{R"(C:\Apps\Zeta.lnk)", R"(C:\Apps\Alpha.lnk)"} &&
+            value.added == std::vector<std::string>{R"(C:\Apps\Gamma.lnk)"} &&
+            value.order == std::vector<std::string>{R"(C:\Apps\Gamma.lnk)", R"(C:\Apps\Alpha.lnk)"};
+    };
+    Check(Decode(previousRelease, decoded, key) && preservedPreviousLayout(decoded) &&
+          decoded.summonMode == SummonMode::Shortcut, "1.1.5 keeps the Dock layout and uses its existing shortcut mode");
+    decoded.summonMode = SummonMode::Edge;
+    Check(Encode(decoded, text) && Decode(text, decoded, key) && preservedPreviousLayout(decoded) &&
+          decoded.summonMode == SummonMode::Edge, "saving the new Dock mode preserves the old layout and pin order");
     Check(!Decode("{\"version\":1,\"enabled\":true,\"frosted\":false,\"pinned\":[\"C:\\\\a\",\"c:\\\\A\"],\"added\":[]}", decoded, key),
           "duplicate pinned paths rejected");
     Check(!Decode("{\"version\":2,\"enabled\":true,\"frosted\":false,\"pinned\":[],\"added\":[]}", decoded, key), "unknown version");
@@ -477,8 +494,9 @@ int main() {
               MotionKey(windowItem) != MotionKey(other), "motion keys");
     }
     {
-        Check(!Preferences{}.summonEnabled && Preferences{}.summonShortcutCode == 2093,
-              "Dock summon defaults off with Win+Insert selected");
+        const Preferences defaults;
+        Check(!defaults.summonEnabled && defaults.summonMode == SummonMode::Shortcut &&
+              defaults.summonShortcutCode == 2093, "Dock summon defaults off with Win+Insert selected");
         Check(ValidSummonShortcut(0) && ValidSummonShortcut(2093) && ValidSummonShortcut(544) && ValidSummonShortcut(800),
               "Win+Insert default and custom summon shortcuts are valid");
         Check(!ValidSummonShortcut(371) && !ValidSummonShortcut(2130) && !ValidSummonShortcut(123),
@@ -486,10 +504,23 @@ int main() {
         Preferences summon;
         summon.summonEnabled = true;
         summon.summonShortcutCode = 544;
-        std::string encoded;
+        for (const auto mode : {SummonMode::Shortcut, SummonMode::Edge}) {
+            summon.summonMode = mode;
+            std::string encoded;
+            Preferences reopened;
+            reopened.summonMode = mode == SummonMode::Shortcut ? SummonMode::Edge : SummonMode::Shortcut;
+            Check(Encode(summon, encoded) && Decode(encoded, reopened, key) && reopened.summonEnabled &&
+                  reopened.summonMode == mode && reopened.summonShortcutCode == 544,
+                  "both Dock summon modes preserve the enabled setting and custom shortcut");
+        }
         Preferences reopened;
-        Check(Encode(summon, encoded) && Decode(encoded, reopened, key) && reopened.summonEnabled &&
-              reopened.summonShortcutCode == 544, "Dock summon setting and shortcut persist");
+        reopened.summonMode = SummonMode::Edge;
+        Check(Decode(R"({"version":1,"enabled":false,"frosted":false,"pinned":[],"added":[],"summonEnabled":true,"summonShortcutCode":544})",
+                     reopened, key) && reopened.summonEnabled && reopened.summonMode == SummonMode::Shortcut &&
+              reopened.summonShortcutCode == 544, "old Dock preferences retain shortcut summon without a stored mode");
+        Check(!Decode(R"({"version":1,"enabled":false,"frosted":false,"pinned":[],"added":[],"summonMode":"unknown"})", reopened, key) &&
+              !Decode(R"({"version":1,"enabled":false,"frosted":false,"pinned":[],"added":[],"summonMode":true})", reopened, key),
+              "unknown names and non-string Dock summon modes are rejected from preferences");
         Check(!Decode(R"({"version":1,"enabled":false,"frosted":false,"pinned":[],"added":[],"summonShortcutCode":371})", reopened, key),
               "reserved Dock summon shortcut is rejected from preferences");
     }

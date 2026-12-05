@@ -1,9 +1,11 @@
 #pragma once
 #include "core/application_settings/application_settings.h"
+#include <cstdint>
 #include <functional>
 #include <string>
 
 namespace lume::update_notification {
+inline constexpr std::int64_t ReminderInterval = 6 * 60 * 60 * 1000;
 struct ClockSample {
     std::int64_t utcMillis = 0;
     int localDay = 0;
@@ -16,7 +18,8 @@ struct Notice {
 };
 struct LedgerState {
     std::string checkedForVersion, notifiedVersion;
-    int checkedDay = 0, notifiedDay = 0;
+    int checkedDay = 0;
+    std::int64_t notifiedAt = 0;
 };
 
 // One shell/UI-thread owner. No timers, network, windows, or account state.
@@ -27,7 +30,9 @@ public:
                     std::string currentVersion = application_settings::CurrentVersion);
     bool Load();
     bool AutomaticDue(ClockSample) const;
-    bool Complete(bool manual, const application_settings::ManifestResult&, ClockSample, const Show&);
+    bool ReminderCheckDue(ClockSample, std::int64_t lastProbe) const;
+    bool Complete(bool manual, const application_settings::ManifestResult&, ClockSample,
+                  const Show&, bool remindersEnabled = true);
     bool Flush();
     const LedgerState& State() const noexcept;
     const std::string& Error() const noexcept;

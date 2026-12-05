@@ -463,7 +463,7 @@ int main(int argc, char** argv) {
     }
     Fixture external;
     Check(external.service.Load(), "load new preferences");
-    external.file.value = {ReadStatus::Loaded, R"({"version":5})"};
+    external.file.value = {ReadStatus::Loaded, R"({"version":6})"};
     Check(!external.service.SetLanguage("en") && external.file.writes == 0 &&
           external.service.State().error == "preferences-version", "revalidate externally upgraded file before every save");
 
@@ -531,7 +531,7 @@ int main(int argc, char** argv) {
 
     Fixture disabledUpdates;
     Check(disabledUpdates.service.Load() && disabledUpdates.service.BeginCheck(), "load compatible update fixture");
-    disabledUpdates.service.FinishCheck({{"available", "1.1.5", 0}, {}});
+    disabledUpdates.service.FinishCheck({{"available", "1.1.6", 0}, {}});
     Check(disabledUpdates.service.State().update.status == "available",
           "compatible release remains available for the native downloader");
     disabledUpdates.service.UnsupportedUpdate();
@@ -540,15 +540,35 @@ int main(int argc, char** argv) {
     Check(disabledUpdates.service.State().error == "update-disabled", "repeated disabled operations do not mislabel a compatible source");
     const auto jsonText = SerializeSnapshot(startup.service.State());
     const auto json = nlohmann::json::parse(jsonText);
-    Check(json.size() == 14 && json.at("gamePrograms").is_array() && json.at("uiTheme") == "dark-violet" &&
+    Check(json.size() == 15 && json.at("gamePrograms").is_array() && json.at("uiTheme") == "dark-violet" &&
+          json.at("updateReminders").is_boolean() && json.at("updateReminders").get<bool>() &&
           json.at("version") == 1 && json.at("type") == "app-settings-state" &&
           json.at("revision").is_number_unsigned() && json.at("update").size() == 3 &&
           json.at("dataDirectory").is_string() && json.at("wallpaperDirectory").is_string(),
           "fixed public snapshot contract");
+    Fixture previousRelease;
+    previousRelease.file.value = {ReadStatus::Loaded,
+        R"({"version":4,"language":"zh-TW","balancedMode":false,"autostart":false,"wallpaperDirectory":"D:/Wallpapers","interfaceScale":62,"uiTheme":"light-blue","gamePrograms":["C:/Games/Example.exe"]})"};
+    const auto previousBytes = previousRelease.file.value.bytes;
+    Check(previousRelease.service.LoadPreferences() && previousRelease.file.value.bytes == previousBytes &&
+          previousRelease.service.State().preferences.updateReminders,
+          "opening 1.1.5 preferences supplies the update reminder default without changing the old file");
+    Check(previousRelease.service.SetUpdateReminders(false),
+          "1.1.5 preferences allow saving the new update reminder choice");
+    const auto upgraded = DecodePreferences(previousRelease.file.value.bytes);
+    Check(upgraded.error.empty() && upgraded.preferences.language == "zh-TW" &&
+          !upgraded.preferences.balancedMode && !upgraded.preferences.autostart &&
+          upgraded.preferences.wallpaperDirectory == "D:/Wallpapers" &&
+          upgraded.preferences.interfaceScale == 62 && upgraded.preferences.uiTheme == "light-blue" &&
+          upgraded.preferences.gamePrograms == std::vector<std::string>{"C:/Games/Example.exe"} &&
+          !upgraded.preferences.updateReminders,
+          "saving the new reminder choice preserves every existing 1.1.5 general preference");
     Fixture scale;
     scale.file.value={ReadStatus::Loaded,R"({"version":1,"language":"en","balancedMode":false,"autostart":false})"};
     Check(scale.service.Load()&&scale.service.State().preferences.interfaceScale==75,
           "old preferences preserve the existing manager scale");
+    Check(scale.service.State().preferences.updateReminders,
+          "older preference files default update reminders to on");
     Check(scale.service.SetInterfaceScale(50)&&scale.service.State().preferences.interfaceScale==50&&
           DecodePreferences(scale.file.value.bytes).preferences.interfaceScale==50,
           "minimum interface scale is saved and confirmed");
@@ -558,6 +578,12 @@ int main(int argc, char** argv) {
           "traditional Chinese language persists through the application settings service");
     Check(scale.service.SetUiTheme("light-blue")&&DecodePreferences(scale.file.value.bytes).preferences.uiTheme=="light-blue",
           "light theme persists while preserving existing preferences");
+    Check(scale.service.SetUpdateReminders(false)&&!scale.service.State().preferences.updateReminders&&
+          !DecodePreferences(scale.file.value.bytes).preferences.updateReminders,
+          "update reminder opt-out persists and appears in confirmed service state");
+    Check(scale.service.SetUpdateReminders(true)&&scale.service.State().preferences.updateReminders&&
+          DecodePreferences(scale.file.value.bytes).preferences.updateReminders,
+          "update reminder opt-in persists");
     const auto themeBytes=scale.file.value.bytes;
     Check(!scale.service.SetUiTheme("bright-red")&&scale.file.value.bytes==themeBytes,
           "unsupported themes are rejected without writing preferences");

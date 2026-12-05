@@ -41,6 +41,7 @@ int main() {
     int saves = 0;
     lume::settings::SettingsSnapshot persisted;
     persisted.widgets.push_back({"weather", 10, 20, 320, 152, true, false});
+    persisted.clock.profiles[Index(Style::Mond)].legacySize = true;
     ClockController controller(persisted.clock, runtime, [&](const lume::settings::ClockSettings& value) {
         ++saves;
         auto next = persisted;
@@ -68,7 +69,9 @@ int main() {
     Expect(controller.Handle({ActionType::SelectStyle,2}) && runtime.appearance.x == 420 && runtime.appearance.y == 260,
         "third style follows the latest position instead of its saved default");
     Expect(controller.Handle({ActionType::SelectStyle,1}), "return style");
-    Expect(runtime.appearance.x == 420 && runtime.appearance.y == 260 && runtime.appearance.scale == 170 && runtime.appearance.alpha == 128 && runtime.appearance.locked, "returning style keeps latest position and restores independent appearance");
+    Expect(runtime.appearance.x == 420 && runtime.appearance.y == 260 && runtime.appearance.scale == 170 &&
+           runtime.appearance.alpha == 128 && runtime.appearance.locked && runtime.appearance.legacySize,
+           "returning style keeps latest position and restores independent appearance and size basis");
     const int priorSaves = saves;
     Expect(!controller.Handle({ActionType::Scale,55}) && !controller.Handle({ActionType::Position,32768,0}) &&
         !controller.Handle({ActionType::Color,-1,20}) && !controller.Handle({ActionType::SelectStyle,static_cast<int>(kStyleCount)}), "invalid actions rejected");
@@ -92,10 +95,14 @@ int main() {
                controller.Handle({ActionType::Scale,170 + style * 10}),
                "customize every style including fully transparent text");
     }
-    Expect(controller.Handle({ActionType::SelectStyle,static_cast<int>(Index(Style::AnalogClassic))}) &&
-           runtime.appearance.material == kMaterialLiquid, "card clocks start on liquid glass");
-    Expect(!controller.Handle({ActionType::Material,kMaterialNone}) && runtime.appearance.material == kMaterialLiquid,
-           "card clocks cannot drop their material");
+    for (const auto style : {Style::AnalogClassic, Style::DigitalCard, Style::AnalogMinimal, Style::AnalogSquare, Style::CityCard}) {
+        Expect(controller.Handle({ActionType::SelectStyle,static_cast<int>(style)}) && runtime.appearance.material == kMaterialLiquid,
+               "each card clock keeps its liquid glass default");
+        Expect(controller.Handle({ActionType::Material,kMaterialNone}) && runtime.appearance.material == kMaterialNone &&
+               persisted.clock.profiles[Index(style)].material == kMaterialNone, "each card clock can remove and save its material");
+    }
+    Expect(controller.Handle({ActionType::SelectStyle,static_cast<int>(Style::AnalogClassic)}) &&
+           runtime.appearance.material == kMaterialNone, "switching back restores the bare clock");
     Expect(controller.Handle({ActionType::Material,kMaterialFrosted}) && runtime.appearance.material == kMaterialFrosted &&
            persisted.clock.profiles[Index(Style::AnalogClassic)].material == kMaterialFrosted, "card material is saved");
     Expect(controller.Handle({ActionType::SelectStyle,0}) && runtime.appearance.material == kMaterialLiquid,
@@ -125,11 +132,13 @@ int main() {
             expected.color = defaults.color;
             expected.alpha = defaults.alpha;
             expected.customColor = defaults.customColor;
+            expected.legacySize = defaults.legacySize;
         }
         const auto matches = [&](const Appearance& value) {
             return value.x == expected.x && value.y == expected.y && value.scale == expected.scale &&
                 value.color == expected.color && value.alpha == expected.alpha &&
-                value.customColor == expected.customColor && value.locked == expected.locked;
+                value.customColor == expected.customColor && value.locked == expected.locked &&
+                value.legacySize == expected.legacySize;
         };
         const auto& profile = controller.Snapshot().profiles[i];
         Expect(matches(profile) && matches(persisted.clock.profiles[i]),

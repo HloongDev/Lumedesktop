@@ -115,6 +115,14 @@ try {
       ['reference.css','titlebar.css','app.css','clock.css','calendar.css','radial.css','settings-frame.css','dynamic-island.css',
         'island-notifications.css','island-tools.css','todo-board.css','lume-icons.css','application-settings.css','music.css','interaction-motion.css','settings-choice.css','theme.css']);
     await page.locator('[data-titlebar-settings]').click();
+    const updateReminders=page.getByRole('switch',{name:'更新提醒'});
+    assert.equal(await updateReminders.isChecked(),true,'旧快照默认开启更新提醒');
+    assert.equal(await updateReminders.locator('xpath=ancestor::div[contains(@class,"application-settings__field")]/preceding-sibling::div[1]//input').getAttribute('data-setting'),
+      'autostart','更新提醒紧跟开机启动');
+    await updateReminders.click();
+    assert.ok(await page.evaluate(()=>harness.commands.some(command=>command?.action==='updateReminders'&&command.value===false)));
+    await page.evaluate(()=>harness.settingsSnapshot({updateReminders:false}));
+    assert.equal(await updateReminders.isChecked(),false,'采用宿主确认的关闭状态');
     await page.evaluate(()=>harness.settingsSnapshot({gamePrograms:['C:/Games/Example.exe']}));
     assert.equal(await page.locator('[data-game-settings]').count(),0);
     assert.equal(await page.locator('[data-setting="balancedMode"]').isVisible(),true);
@@ -147,7 +155,7 @@ try {
           }),
         }));
         assert.equal(surface.descriptions,0,'general omits the explanatory small text');
-        assert.equal(surface.cards.length,6);
+        assert.equal(surface.cards.length,7);
         for(const card of surface.cards){assert.ok(Math.abs(card.width-surface.width)<1);assert.equal(card.radius,viewport.width<=820?22:26);assert.equal(card.background,'rgb(25, 27, 32)');}
         for(const control of surface.switches){assert.equal(control.width,34);assert.equal(control.height,20);}
         geometry.surface=surface;
@@ -355,9 +363,11 @@ try {
   assert.deepEqual(await scalePage.evaluate(()=>{
     const language=document.querySelector('[data-setting="language"]').closest('.application-settings__field');
     const startup=language.nextElementSibling;
+    const reminders=startup.nextElementSibling;
     return [startup.querySelector('[data-setting="autostart"]')!==null,
-      startup.nextElementSibling.hasAttribute('data-interface-scale-control')];
-  }),[true,true],'startup follows language, then scale');
+      reminders.querySelector('[data-setting="updateReminders"]')!==null,
+      reminders.nextElementSibling.hasAttribute('data-interface-scale-control')];
+  }),[true,true,true],'language, startup, update reminders, and scale are in order');
   await number.fill('49');await number.press('Enter');
   assert.equal(await number.inputValue(),'75','invalid numeric input restores the confirmed scale');
   await scalePage.evaluate(()=>{harness.simulateScale=true;harness.commands.length=0;});

@@ -12,10 +12,10 @@ const {PNG} = require(path.resolve(process.argv[2], "../pngjs"));
 const ui = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const output = path.resolve(process.argv[3]);
 fs.mkdirSync(output, {recursive: true});
-function installFixture() {
+function installFixture(initialSettings = {}) {
   const listeners = new Set(), commands = [];
   let settings = {version:1,type:"app-settings-state",revision:1,language:"zh-CN",balancedMode:true,
-    autostart:false,busy:false,error:"",update:{status:"idle",version:"",progress:0}};
+    autostart:false,busy:false,error:"",update:{status:"current",version:"1.1.6",progress:0},...initialSettings};
   let account = {version:1,type:"account-state",revision:1,status:"signed-out",busy:false,error:"",profile:null};
   let wallpaperRevision=0;
   const receive = message => listeners.forEach(listener => listener({data:message}));
@@ -253,7 +253,7 @@ try {
     assert.match(await page.locator("[data-lume-modal-body]").textContent(),/50%/);
     await snapshot("update-progress");
     await page.evaluate(()=>harness.settings({busy:false,update:{status:"installing",version:"1.0.4",progress:100}}));
-    assert.match(await page.locator("[data-lume-modal-body]").textContent(),/Windows/);
+    assert.equal(await page.locator("[data-lume-modal-body]").textContent(),"正在启动安装器");
     await page.evaluate(()=>harness.settings({busy:false,error:"update-install-cancelled",update:{status:"ready",version:"1.0.4",progress:100}}));
     assert.equal(await action.textContent(),"立即安装");
     await snapshot("update-ready");
@@ -311,6 +311,25 @@ try {
     await action.click();
     await page.close();
   }
+  const page=await browser.newPage({viewport:{width:1280,height:800}});
+  page.on("pageerror",error=>errors.push(error.message));
+  const update={status:"available",version:"1.2.0",progress:0};
+  await page.addInitScript(installFixture,{update:{status:"checking",version:"",progress:0},busy:true});
+  await page.goto(url);
+  await page.waitForFunction(()=>harness.commands.includes("v1|ready"));
+  const reminder=page.locator("dialog.lume-modal");
+  assert.equal(await reminder.isVisible(),false);
+  await page.evaluate(update=>harness.settings({update,busy:false}),update);
+  await reminder.waitFor({state:"visible"});
+  assert.equal(await page.locator("[data-lume-modal-title]").textContent(),"发现新版本");
+  assert.equal(await page.evaluate(()=>harness.commands.some(command=>command?.action==="downloadUpdate")),false);
+  await page.screenshot({path:path.join(output,"manager-first-open-update.png")});
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await page.waitForFunction(()=>harness.commands.includes("v1|ready"));
+  await page.evaluate(update=>harness.settings({update,busy:false}),update);
+  assert.equal(await reminder.isVisible(),false,"same-day manager reopen stays quiet");
+  await page.close();
   assert.deepEqual(errors,[]);
   assert.deepEqual(remote,[],"fixtures do not access live services");
   console.log("Edge passed: modal lifecycle, official host messages, update states, focus/ESC, 1280px/390px glass screenshots.");

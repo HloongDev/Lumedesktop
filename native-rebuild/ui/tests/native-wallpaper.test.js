@@ -972,6 +972,33 @@ test("detail shows download progress and recovers after failure, and application
   assert.doesNotMatch(html,/wallpaper-download-status|wallpaper-detail-download/);
 });
 
+test("cached and partially loaded wallpapers can be downloaded or applied during catalog refresh", () => {
+  const select={type:"wallpaper-select",source:"official",id:"official-1"};
+  const downloadButton=/data-wallpaper-action="download"[^>]*disabled/;
+  const applyButton=/class="wallpaper-apply"[^>]*disabled/;
+  for (const key of ["refresh","refreshVideos"]) {
+    const cached=reduce(ready({catalogError:"WALLPAPER_CATALOG_CACHED"}),select);
+    const requested=reduce(cached,{type:"request",scope:"wallpaper",key});
+    const partial=reduce(requested,{type:"host",message:message({revision:1,catalogStatus:"loading"})});
+    for (const state of [requested,partial]) {
+      assert.equal(state.wallpaper.catalogStatus,"loading");
+      const html=wallpaperDetail(state);
+      assert.doesNotMatch(html,downloadButton);
+      assert.doesNotMatch(html,applyButton);
+    }
+  }
+  const downloading=reduce(ready({status:"busy",catalogStatus:"loading",
+    download:{id:"official-1",status:"running",received:0,total:1024,error:""}}),select);
+  const busyHtml=wallpaperDetail(downloading);
+  assert.match(busyHtml,downloadButton);
+  assert.match(busyHtml,applyButton);
+  assert.match(busyHtml,/class="wallpaper-detail-notice"[^>]*>正在下载壁纸/);
+  const missingPlayer=wallpaperDetail(reduce(ready({catalogStatus:"loading",playerAvailable:false}),select));
+  assert.doesNotMatch(missingPlayer,downloadButton);
+  assert.match(missingPlayer,applyButton);
+  assert.match(missingPlayer,/class="wallpaper-detail-notice"[^>]*>播放器不可用/);
+});
+
 test("missing files and unavailable player never present an enabled apply action", () => {
   let state=reduce(ready({library:[local({missing:true,url:""})]}),{type:"wallpaper-select",source:"local",id:"library-1"});
   assert.match(wallpaperDetail(state),/文件已丢失/);

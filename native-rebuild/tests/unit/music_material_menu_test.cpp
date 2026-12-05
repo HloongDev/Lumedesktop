@@ -52,8 +52,9 @@ void Choose(MusicDesktopControls& controls,bool frosted) {
                     PostMessageW(child,WM_KEYDOWN,VK_RETURN,0);
                     stage = 3;
                 } else if (std::chrono::steady_clock::now() >= retry) {
-                    // Material is the first action for the real music widget.
+                    // Material follows New Music in the real music menu.
                     PostMessageW(root,WM_KEYDOWN,VK_HOME,0);
+                    PostMessageW(root,WM_KEYDOWN,VK_DOWN,0);
                     PostMessageW(root,WM_KEYDOWN,VK_RIGHT,0);
                     retry = std::chrono::steady_clock::now()+std::chrono::milliseconds(100);
                 }

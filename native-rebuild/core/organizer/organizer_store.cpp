@@ -73,7 +73,7 @@ bool Encode(const State& state,std::string& output){
             }
             Json row={{"id",collection.id},{"version",1},{"title",collection.title},
                 {"bounds",BoundsJson(collection.bounds)},{"enabled",collection.enabled},
-                {"locked",collection.locked},{"frosted",collection.frosted},
+                {"locked",collection.locked},{"frosted",collection.frosted},{"transparent",collection.transparent},
                 {"mode",collection.mode==Mode::Collapsed?"collapsed":"expanded"},
                 {"layout",collection.layout==Layout::List?"list":"icons"},{"items",std::move(items)}};
             // Written only when set, so files without tab groups keep the
@@ -152,7 +152,7 @@ bool Decode(std::string_view text,State& output,const TextKey& pathKey){
         }
         for(const auto& input:rows){
             if(!HasKeys(input,{"id","version","title","bounds","enabled","mode","layout","items"},
-                    {"locked","frosted","parent","active","iconScale","iconSpacing","showNames","accent","desktopRole","dismissed","glassSlot"})||
+                    {"locked","frosted","transparent","parent","active","iconScale","iconSpacing","showNames","accent","desktopRole","dismissed","glassSlot"})||
                 input.contains("locked")!=input.contains("frosted")||
                 !input.at("id").is_string()||!input.at("title").is_string()||
                 !input.at("enabled").is_boolean()||!input.at("items").is_array()||
@@ -165,6 +165,8 @@ bool Decode(std::string_view text,State& output,const TextKey& pathKey){
             if(input.contains("frosted")&&!input.at("frosted").is_boolean())return false;
             collection.locked=input.value("locked",false);
             collection.frosted=input.value("frosted",false);
+            if(input.contains("transparent")&&!input.at("transparent").is_boolean())return false;
+            collection.transparent=input.value("transparent",false);
             if(input.contains("accent")){
                 const auto accent=ParseAccent(input.at("accent"));
                 if(!accent)return false;

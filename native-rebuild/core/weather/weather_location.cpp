@@ -109,7 +109,7 @@ std::string Upper(std::string text) {
 Json Request(const HttpTransport& transport, std::string url, const Cancellation& cancel, bool direct = false) {
     Check(cancel);
     HttpRequest request{std::move(url),
-        {{"Accept", "application/json"}, {"User-Agent", "Lume/1.1.5 (desktop weather)"}},
+        {{"Accept", "application/json"}, {"User-Agent", "Lume/1.1.6 (desktop weather)"}},
         direct ? 4000u : 6000u, LocationMaxBytes};
     request.direct = direct;
     auto reply = transport(request, cancel);
@@ -260,7 +260,8 @@ LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellatio
             try {
                 const auto location = device_(now, cancel);
                 Check(cancel);
-                if (location && ReliableDeviceFix(*location, now)) {
+                // Windows can collect a new fix while the request is in flight.
+                if (location && ReliableDeviceFix(*location, clock_())) {
                     if (const auto resolved = finish(location->location, true)) {
                         Check(cancel);
                         Accept(*resolved, Origin::Device, clock_());
@@ -298,7 +299,6 @@ LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellatio
                 if ((error != value.end() && Truthy(*error)) ||
                     (success != value.end() && *success == false)) continue;
                 const auto name = Name(Field(value, "city"));
-                if (name.empty()) continue;
                 std::optional<double> latitude, longitude;
                 const auto coordinates = Field(value, "loc");
                 const auto comma = coordinates.find(',');
@@ -316,7 +316,9 @@ LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellatio
                     if (!lon->is_number()) continue;
                     longitude = lon->get<double>();
                 }
-                if (!latitude || !longitude) continue;
+                // A provider may omit the city. Resolve its name separately
+                // when the provider still returned usable coordinates.
+                if (!latitude || !longitude || (*latitude == 0 && *longitude == 0)) continue;
                 const Location candidate{*latitude, *longitude, name, Field(value, "timezone")};
                 if (!ValidLocation(candidate) || !plausible(value, candidate.timezone)) continue;
                 candidates.push_back(candidate);
@@ -324,6 +326,10 @@ LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellatio
             Check(cancel);
         }
         if (candidates.empty()) { pending_.reset(); Persist(); return keep(); }
+        // Coordinates without a city are a fallback. A coarse result must
+        // not veto or confirm a more specific result from the other provider.
+        if (candidates.size() == 2 && candidates[0].name.empty() != candidates[1].name.empty())
+            candidates.erase(candidates.begin() + (candidates[0].name.empty() ? 0 : 1));
         const bool agreement = candidates.size() == 2 && DistanceKm(candidates[0], candidates[1]) <= NearKm;
         Location candidate = candidates.front();
         if (candidates.size() == 2 && !agreement) {

@@ -160,7 +160,7 @@ void VerifyRuntimeErrorAtPageBoundary() {
 }
 void VerifyPreferenceSaveOnExit() {
     for (const auto action : {ApplicationSettingsAction::Language, ApplicationSettingsAction::BalancedMode,
-                              ApplicationSettingsAction::Autostart}) {
+                              ApplicationSettingsAction::Autostart, ApplicationSettingsAction::UpdateReminders}) {
         auto file = std::make_shared<File>();
         file->value = {ReadStatus::Loaded, EncodePreferences({"zh-CN", false, true})};
         auto startup = std::make_shared<Startup>();
@@ -192,10 +192,13 @@ void VerifyPreferenceSaveOnExit() {
               "in-flight balanced change survives restart");
         Check(action != ApplicationSettingsAction::Autostart || !saved.preferences.autostart,
               "unchecked autostart accepted before exit survives restart");
+        Check(action != ApplicationSettingsAction::UpdateReminders || !saved.preferences.updateReminders,
+              "turning off update reminders before exit survives restart");
         ApplicationSettingsSession restored(GetModuleHandleW(nullptr), options, {}, [](bool) { return true; });
         Check(restored.Preferences().language == saved.preferences.language &&
               restored.Preferences().balancedMode == saved.preferences.balancedMode &&
-              restored.Preferences().autostart == saved.preferences.autostart,
+              restored.Preferences().autostart == saved.preferences.autostart &&
+              restored.Preferences().updateReminders == saved.preferences.updateReminders,
               "new settings session reads all final preferences");
     }
 }

@@ -518,6 +518,23 @@ int Scenario() {
     Check(dock.Show(items, true), "show during launchpad interaction");
     Check(desktop_level::Above(dock.Handle(), launchpad) && desktop_level::Above(dock.Handle(), search),
           "launchpad and its owned search do not suppress Dock interaction");
+    ShowWindow(browser, SW_SHOWNOACTIVATE);
+    SetWindowPos(host, HWND_TOP, 0, 0, 0, 0, flags);
+    desktop_level::Watcher::ForegroundChanged(host);
+    SendMessageW(dock.Handle(), DockDesktopLayer::Message, 0, 0);
+    Check(desktop_level::Above(host, browser) && desktop_level::Above(dock.BarHandle(), host),
+          "raised desktop covers browser and keeps Dock above it");
+    SetWindowPos(launchpad, HWND_TOP, 0, 0, 0, 0, flags);
+    for (const HWND launchpadForeground : {launchpad, search}) {
+        desktop_level::Watcher::ForegroundChanged(launchpadForeground);
+        SendMessageW(dock.Handle(), DockDesktopLayer::Message, 0, 0);
+        Check(desktop_level::Above(dock.Handle(), dock.BarHandle()) && desktop_level::Above(dock.BarHandle(), host),
+              "launchpad and its search keep both Dock layers above the raised desktop");
+    }
+    SetWindowPos(browser, HWND_TOP, 0, 0, 0, 0, flags);
+    desktop_level::Watcher::ForegroundChanged(browser);
+    SendMessageW(dock.Handle(), DockDesktopLayer::Message, 0, 0);
+    BelowApplication(dock, browser, "returning to a browser restores the normal Dock ceiling");
     DestroyWindow(search); DestroyWindow(launchpad);
     DestroyWindow(view); DestroyWindow(host);
     ShowWindow(browser, SW_SHOWNOACTIVATE);
@@ -562,6 +579,8 @@ int Scenario() {
         SetWindowPos(browser,HWND_TOP,info.rcMonitor.left,info.rcMonitor.top,
             info.rcMonitor.right-info.rcMonitor.left,info.rcMonitor.bottom-info.rcMonitor.top,
             SWP_FRAMECHANGED|SWP_SHOWWINDOW|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+        Check(!dock.SummonTemporarily(false) && !IsWindowVisible(dock.Handle()) && !IsWindowVisible(dock.BarHandle()),
+              "mouse-edge summon leaves fullscreen protection active for both Dock layers");
         Check(dock.SummonTemporarily(),"temporary summon bypasses fullscreen protection");
         Check(IsWindowVisible(dock.Handle())&&IsWindowVisible(dock.BarHandle())&&
               (GetWindowLongPtrW(dock.Handle(),GWL_EXSTYLE)&WS_EX_TOPMOST)&&
@@ -577,6 +596,11 @@ int Scenario() {
         SendMessageW(dock.Handle(),desktop_level::Message(),0,0);
         Check(IsWindowVisible(dock.Handle())&&IsWindowVisible(dock.BarHandle()),
               "returning from fullscreen restores Dock without toggling its preference");
+        Check(dock.SummonTemporarily(false) &&
+              (GetWindowLongPtrW(dock.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST) &&
+              (GetWindowLongPtrW(dock.BarHandle(), GWL_EXSTYLE) & WS_EX_TOPMOST),
+              "mouse-edge summon raises both Dock layers outside fullscreen");
+        dock.RestoreDesktopLayer();
         policy.exclusive=true;policy.allDisplays=true;Update(policy);
         SendMessageW(dock.Handle(),desktop_level::Message(),0,0);
         Check(!IsWindowVisible(dock.Handle())&&!IsWindowVisible(dock.BarHandle()),"exclusive fullscreen protection remains active");

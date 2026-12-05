@@ -7,6 +7,7 @@
 #include "vendor/nlohmann/json.hpp"
 #include <filesystem>
 #include <fstream>
+#include <cstring>
 #include <iostream>
 #include <string>
 
@@ -33,7 +34,7 @@ struct Probe {
     std::filesystem::path preferences;
     std::vector<std::string> pinned;
     unsigned phase=0,snapshots=0,savedOff=0,savedOn=0;
-    bool initialDefault=false,reopenedDisabled=false;
+    bool initialDefault=false,reopenedDisabled=false,summonOnly=false,summonFinished=false;
     bool enabled=false,showRunning=true,controlCenter=false;
     std::size_t visibleItems=0,pinnedCount=0;
     ULONGLONG deadline=0,closedAt=0;
@@ -46,6 +47,8 @@ struct Probe {
         controlCenter=state.value("systemTray",false);
         visibleItems=state.value("visibleItems",std::size_t{0});pinnedCount=state.value("pinned",std::size_t{0});
         ++snapshots;
+        if(summonOnly&&state.value("saved",false)&&state.value("summonMode",std::string{})=="edge"&&
+           !state.value("summonEnabled",true))summonFinished=true;
         if(phase==0&&!state.value("saved",false)&&showRunning)initialDefault=true;
         if(phase==2&&!state.value("saved",false)&&!showRunning)reopenedDisabled=true;
         if(state.value("saved",false)){
@@ -70,6 +73,16 @@ struct Probe {
             std::cerr<<"dock settings timeout phase="<<phase<<" snapshots="<<snapshots<<" savedOff="<<savedOff
                 <<" savedOn="<<savedOn<<" manager="<<app->ManagerHandle()<<" showRunning="<<showRunning<<'\n';
             Check(false,"real Dock settings lifecycle finishes before deadline");app->Exit();return;
+        }
+        if(summonOnly){
+            if(app->ManagerReady()&&summonFinished){
+                const auto stored=Read(preferences);
+                Check(stored.is_object()&&!stored.value("summonEnabled",true)&&
+                    stored.value("summonMode",std::string{})=="edge"&&stored.value("summonShortcutCode",1)==0,
+                    "mode is persisted after hiding the controls and the shortcut is untouched");
+                phase=3;app->Exit();
+            }
+            return;
         }
         if(phase==0&&app->ManagerReady()&&savedOff){
             Check(initialDefault,"legacy preferences reach WebView with running area enabled by default");
@@ -100,16 +113,18 @@ Probe* current=nullptr;
 void CALLBACK Tick(HWND,UINT,UINT_PTR,DWORD){if(current)current->Tick();}
 }
 
-int main(){
+int main(int argc,char** argv){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);
     const auto root=std::filesystem::path(executable).parent_path()/L"verification"/L"desktop-dock-settings"/
         std::to_wstring(GetCurrentProcessId());
     std::filesystem::create_directories(root);
     Probe probe;probe.preferences=root/L"dock.json";
+    probe.summonOnly=argc==2&&std::strcmp(argv[1],"--summon-only")==0;
     probe.pinned={"C:\\LumeDockSettingsFixture\\first.exe","C:\\LumeDockSettingsFixture\\second.exe"};
     dock::Preferences seed;seed.enabled=seed.transparent=true;seed.pinned=probe.pinned;
     seed.controlCenter=seed.lumeVisible=true;
+    if(probe.summonOnly)seed.summonShortcutCode=0;
     std::string encoded;
     Check(dock::Encode(seed,encoded),"encode isolated Dock preferences");
     auto legacy=nlohmann::json::parse(encoded);legacy.erase("showRunning");legacy.erase("runningPreview");
@@ -134,7 +149,37 @@ int main(){
     options.radialVisible=options.notesVisible=options.minimizeVisible=false;
     options.dock.preferencesPath=probe.preferences.u8string();
     options.onMessage=[&](const auto& text){probe.Message(text);};
-    options.readyScript=LR"JS((()=>{
+    options.readyScript=probe.summonOnly?LR"JS((()=>{
+      let stage=0;
+      const act=()=>{
+        const section=document.querySelector('[data-settings-scope="dock"]');
+        if(!section)return;
+        const settings=section.querySelector('[data-tab="settings"]');
+        if(settings&&settings.getAttribute('aria-selected')!=='true'){settings.click();return;}
+        const summon=section.querySelector('[data-action="dock-summon-enabled"]');
+        const modes=section.querySelector('[data-dock-summon-mode-row]');
+        const hint=section.querySelector('[data-dock-summon-edge-hint]');
+        const shortcut=section.querySelector('.dock-summon-shortcut-row');
+        if(!modes||!hint||!shortcut||!summon||summon.disabled||summon.getAttribute('aria-disabled')==='true')return;
+        if(stage===0&&summon.getAttribute('aria-checked')==='false'&&modes.hidden&&hint.hidden&&shortcut.hidden){
+          stage=1;summon.click();return;
+        }
+        const edge=modes.querySelector('[data-dock-summon-mode="edge"]');
+        if(!edge||modes.hidden||edge.disabled||edge.getAttribute('aria-disabled')==='true')return;
+        if(stage===1){
+          const key=modes.querySelector('[data-dock-summon-mode="shortcut"]');
+          if(key?.getAttribute('aria-pressed')==='true'&&!shortcut.hidden&&hint.hidden){
+            stage=2;edge.click();
+          }
+          return;
+        }
+        if(stage===2&&edge.getAttribute('aria-pressed')==='true'&&!hint.hidden&&shortcut.hidden){
+          stage=3;summon.click();
+        }
+      };
+      const timer=setInterval(act,40);
+      window.addEventListener('beforeunload',()=>clearInterval(timer),{once:true});
+    })();)JS":LR"JS((()=>{
       let clicked=false,requestedPreview=false,requestedAnimation=false,requestedDuration=false,requestedClose=false;
       const act=()=>{
         if(clicked)return;
@@ -182,6 +227,11 @@ int main(){
     const auto timer=SetTimer(nullptr,0,40,Tick);Check(timer!=0,"create Dock lifecycle driver");
     if(!timer)return 1;
     const auto result=app.Run();KillTimer(nullptr,timer);current=nullptr;
+    if(probe.summonOnly){
+        Check(result==0&&probe.phase==3&&probe.summonFinished,"summon mode and conditional controls round-trip through real WebView");
+        Check(!DockWindow()&&!app.ManagerHandle(),"application exit releases Dock and manager windows");
+        return passed?0:1;
+    }
     Check(result==0&&probe.phase==3&&probe.savedOff==1&&probe.savedOn==1,
           "two real settings visits each send one successful running-area change");
     Check(!DockWindow()&&!app.ManagerHandle(),"application exit releases Dock and manager windows");

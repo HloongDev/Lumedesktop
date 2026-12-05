@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <system_error>
 #include <thread>
 namespace lume::platform::windows {
 namespace {
@@ -203,7 +204,7 @@ void MomentsRoundCorners(WidgetBitmap& bitmap,float radius){
 }
 struct MomentsPlayer::Impl {
     struct Request { std::wstring path; unsigned width=0,height=0; float radius=0; };
-    explicit Impl(std::function<void()> callback):ready(std::move(callback)),worker([this]{Run();}){}
+    explicit Impl(std::function<void()> callback):ready(std::move(callback)){}
     ~Impl(){
         {std::lock_guard<std::mutex> lock(mutex);quit=true;++generation;}
         wake.notify_all();
@@ -213,6 +214,14 @@ struct MomentsPlayer::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if(next.path==request.path&&next.width==request.width&&next.height==request.height&&next.radius==request.radius)return;
+            if (!worker.joinable() && !next.path.empty() && next.width && next.height) {
+                try {
+                    worker = std::thread([this] { Run(); });
+                } catch (const std::system_error&) {
+                    failed = true;
+                    return;
+                }
+            }
             if(next.path.empty())frame.reset();
             request=std::move(next);++generation;
         }
@@ -364,7 +373,7 @@ struct MomentsPlayer::Impl {
     std::shared_ptr<const WidgetBitmap> frame;
     std::atomic<bool> failed{false};std::atomic<unsigned> plays{0};
     ComPtr<IWICImagingFactory> wic;std::unique_ptr<MediaFoundation> media;
-    std::thread worker;  // Last: it starts in the constructor and uses the rest.
+    std::thread worker;  // Started by the first display request.
 };
 MomentsPlayer::MomentsPlayer(std::function<void()> ready):impl_(std::make_unique<Impl>(std::move(ready))){}
 MomentsPlayer::~MomentsPlayer()=default;

@@ -65,18 +65,29 @@ void TestNewStylesAndExistingThreeProfileFiles() {
     value.clock.Active().material=lume::clock::kMaterialFrosted;
     Expect(codec.Encode(value,encoded) && codec.Decode(encoded,restored) && restored.clock.style=="analogSquare" &&
         restored.clock.Active().material==lume::clock::kMaterialFrosted,"clock material round trip");
-    // This is the exact schema accepted by the preceding three-style release.
-    const std::string profile=R"({"x":120,"y":240,"scale":170,"color":1193046,"alpha":164,"customColor":true,"locked":true})";
+    value.clock.style="cityCard";
+    value.clock.Active().material=lume::clock::kMaterialNone;
+    Expect(codec.Encode(value,encoded) && codec.Decode(encoded,restored) && restored.clock.style=="cityCard" &&
+        restored.clock.Active().material==lume::clock::kMaterialNone &&
+        restored.clock.profiles[lume::clock::Index(lume::clock::Style::AnalogSquare)].material==lume::clock::kMaterialFrosted,
+        "bare and frosted cards keep their independent choices after reload");
+    // A legacy schema 3 file can contain only the original three profiles.
+    const std::string profile=R"({"x":120,"y":240,"scale":170,"color":1193046,"alpha":164,"customColor":true,"locked":true,"material":2})";
     const std::string old=R"({"schemaVersion":3,"clock":{"enabled":true,"style":"mond","profiles":{"welfare":)"+
         profile+",\"mond\":"+profile+",\"insideDream\":"+profile+"}},\"widgets\":[]}";
     Expect(codec.Decode(old,restored),"previous release profiles still load");
     Expect(restored.clock.enabled && restored.clock.Active().color==0x123456 && restored.clock.Active().x==120 &&
-        restored.clock.Active().locked,"legacy user settings remain intact");
+        restored.clock.Active().y==240 && restored.clock.Active().scale==170 && restored.clock.Active().locked &&
+        restored.clock.Active().material==lume::clock::kMaterialFrosted && restored.clock.Active().legacySize,
+        "legacy geometry, color and material remain intact");
     for (std::size_t i=3;i<lume::clock::kStyleCount;++i)
         Expect(restored.clock.profiles[i].color==0xffffff && !restored.clock.profiles[i].customColor &&
             restored.clock.profiles[i].scale==100 && restored.clock.profiles[i].material==
-            lume::clock::kMaterialLiquid,
+            lume::clock::kMaterialLiquid && !restored.clock.profiles[i].legacySize,
             "new styles default to white after upgrade");
+    Expect(codec.Encode(restored,encoded) && codec.Decode(encoded,restored) && restored.clock.Active().legacySize &&
+        !restored.clock.profiles[lume::clock::Index(lume::clock::Style::AnalogClassic)].legacySize,
+        "saving a mix of old and new profiles preserves each size basis across restart");
     const std::string five=R"({"schemaVersion":3,"clock":{"enabled":true,"style":"pixel","profiles":{"welfare":)"+
         profile+",\"mond\":"+profile+",\"insideDream\":"+profile+",\"sevenSegment\":"+profile+
         ",\"pixel\":"+profile+"}},\"widgets\":[]}";

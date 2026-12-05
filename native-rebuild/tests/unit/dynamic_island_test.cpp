@@ -1155,6 +1155,91 @@ void SaveWidgetStyleCards(){
     SaveFrame(performanceCard,english?L"style-system-en.png":L"style-system.png");
     }
 }
+void CheckReminderHistory() {
+    using namespace platform::windows;
+    const auto com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    Check(SUCCEEDED(com), "history renderer initializes COM");
+    unsigned opened = 0, shown = 0;
+    std::uint64_t selected = 0, deleted = 0;
+    IslandWindow window(GetModuleHandleW(nullptr), {}, [] { return true; });
+    window.SetHistorySource(std::make_shared<const std::vector<IslandHistoryEntry>>());
+    IslandDisplay display;
+    display.autoHide = false;
+    widget::Preferences prefs;
+    prefs.enabled = true;
+    Check(window.Start(prefs, display), "history fixture starts island");
+    window.Expand(true);
+    window.Settle();
+    Click(window.Handle(), 110, 14);
+    window.Settle();
+    Check(window.Expanded() && window.Page() == IslandPage::History, "history opens from the toolbar in an empty profile");
+    const auto empty = window.Frame();
+    auto entries = std::make_shared<std::vector<IslandHistoryEntry>>();
+    for (std::uint64_t i = 0; i < 7; ++i)
+        entries->push_back({L"待办", L"记录 " + std::to_wstring(i), L"提醒详情", L"12-04 10:08", false, i + 1, "todo"});
+    entries->push_back({L"Lume", L"发现新版本", L"Lume 1.1.7", L"12-04 09:55", true, 8, "update"});
+    const auto open = [&](std::uint64_t id) {
+        selected = id;
+        if (id != 8) return false;
+        ++opened;
+        return true;
+    };
+    const auto remove = [&](std::uint64_t id) { deleted = id; };
+    window.SetHistorySource(entries, open, remove);
+    window.Settle();
+    Check(window.Frame().pixels != empty.pixels, "history repaints when the session publishes entries");
+    const auto list = window.Frame();
+    Click(window.Handle(), 100, 92);
+    Check(window.Expanded() && selected == 1 && opened == 0 && window.Frame().pixels != list.pixels,
+          "clicking a regular row opens its details in the same history panel");
+    window.Settle();
+    Click(window.Handle(), 28, 46);
+    window.Settle();
+    RECT client{};
+    GetClientRect(window.Handle(), &client);
+    const auto dpi = GetDpiForWindow(window.Handle());
+    const auto panelWidth = MulDiv(client.right, 96, static_cast<int>(std::lround(static_cast<float>(dpi) * 1.2f)));
+    Click(window.Handle(), panelWidth - 39, 92);
+    Check(window.Expanded() && deleted == 1 && selected == 1 && opened == 0,
+          "the right-side delete button acts on the selected ID without opening its row");
+    deleted = 0;
+    const auto held = MAKELPARAM(IslandPx(panelWidth - 39, static_cast<int>(dpi)), IslandPx(92, static_cast<int>(dpi)));
+    SendMessageW(window.Handle(), WM_LBUTTONDOWN, 0, held);
+    auto remaining = std::make_shared<std::vector<IslandHistoryEntry>>(entries->begin() + 1, entries->end());
+    window.SetHistorySource(remaining, open, remove);
+    SendMessageW(window.Handle(), WM_LBUTTONUP, 0, held);
+    Check(deleted == 0, "a newer snapshot cancels a held delete before it can affect the next row");
+    window.Settle();
+    POINT point{100, 100};
+    ClientToScreen(window.Handle(), &point);
+    for (int i = 0; i < 10; ++i)
+        SendMessageW(window.Handle(), WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)),
+                     MAKELPARAM(point.x, point.y));
+    window.Settle();
+    Check(window.Page() == IslandPage::History, "the vertical wheel scrolls history without changing tabs");
+    Click(window.Handle(), 100, 237);
+    Check(!window.Expanded() && opened == 1, "clicking a scrolled update row routes to About");
+    window.Settle();
+    IslandNotification first{"history:other", L"提醒", L"可排队"};
+    first.shown = [&] { ++shown; };
+    IslandNotification update{"lume:update:1.1.7", L"发现新版本", L"Lume 1.1.7", [&] { ++opened; }, "update"};
+    update.shown = [&] { ++shown; };
+    update.requireImmediate = true;
+    Check(window.ShowNotification(first) && shown == 1, "shown fires when the first capsule starts");
+    Check(!window.ShowNotification(update) && shown == 1, "an update defers when another capsule is active");
+    auto queued = first;
+    queued.id = "history:queued";
+    Check(window.ShowNotification(queued) && shown == 1, "accepted queued notice does not publish its history early");
+    SendMessageW(window.Handle(), WM_TIMER, 7, 0);
+    Check(shown == 2, "queued notice publishes when it reaches the capsule");
+    window.ClearNotifications();
+    Check(window.ShowNotification(update) && shown == 3, "the available capsule accepts the update");
+    window.Settle();
+    Click(window.Handle(), 170, 30);
+    Check(opened == 2, "clicking the update capsule invokes its About action");
+    window.Stop();
+    CoUninitialize();
+}
 void CheckNotificationSurface(){
     using namespace platform::windows;
     namespace layer = window_layer;
@@ -2238,13 +2323,15 @@ void Scenario(){
 int main(int argc,char** argv){
     const bool browserOnly=argc==2&&std::strcmp(argv[1],"--browser-overlay-only")==0;
     const bool autoPopupOnly=argc==2&&std::strcmp(argv[1],"--auto-popup-only")==0;
-    if(argc!=1&&!browserOnly&&!autoPopupOnly)return 2;
+    const bool historyOnly=argc==2&&std::strcmp(argv[1],"--reminder-history-only")==0;
+    if(argc!=1&&!browserOnly&&!autoPopupOnly&&!historyOnly)return 2;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto name=L"LumeIslandTest-"+std::to_wstring(GetCurrentProcessId());
     HDESK desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);Check(desktop!=nullptr,"create isolated desktop");
     std::thread runner([&]{Check(SetThreadDesktop(desktop)!=FALSE,"bind isolated desktop");
         Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;Check(Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok,"PNG encoder");
         if(browserOnly)BrowserOverlayScenario();
+        else if(historyOnly)CheckReminderHistory();
         else {AutoPopupScenario();if(!autoPopupOnly)Scenario();}
         Gdiplus::GdiplusShutdown(token);});runner.join();
     const auto closed=CloseDesktop(desktop);

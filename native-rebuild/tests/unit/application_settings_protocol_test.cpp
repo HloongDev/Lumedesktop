@@ -39,6 +39,12 @@ int main() {
     }
     Check(ParseApplicationSettingsPageJson(
         LR"({"version":1,"scope":"app-settings","action":"autostart","value":true})").has_value(), "autostart is boolean");
+    for (const auto* value : {L"true", L"false"}) {
+        const auto command = ParseApplicationSettingsPageJson(std::wstring(
+            L"{\"version\":1,\"scope\":\"app-settings\",\"action\":\"updateReminders\",\"value\":") + value + L"}");
+        Check(command && command->action == ApplicationSettingsAction::UpdateReminders &&
+              command->flag == (std::wstring_view(value) == L"true"), "update reminder preference is a typed boolean command");
+    }
     for (const auto* input : {
         LR"({"version":1,"scope":"app-settings","action":"language","value":"fr"})",
         LR"({"version":1,"scope":"app-settings","action":"uiTheme","value":"bright-red"})",
@@ -46,6 +52,8 @@ int main() {
         LR"({"version":1,"scope":"app-settings","action":"balancedMode","value":"false"})",
         LR"({"version":1,"scope":"app-settings","action":"autostart","value":1})",
         LR"({"version":1,"scope":"app-settings","action":"autostart","value":null})",
+        LR"({"version":1,"scope":"app-settings","action":"updateReminders","value":1})",
+        LR"({"version":1,"scope":"app-settings","action":"updateReminders","value":null})",
         LR"({"version":1,"scope":"app-settings","action":"language"})",
         LR"({"version":1,"scope":"app-settings","action":"snapshot","value":false})",
         LR"({"version":1,"scope":"app-settings","action":"snapshot","extra":0})",

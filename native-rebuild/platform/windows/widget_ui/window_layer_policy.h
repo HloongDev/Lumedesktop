@@ -55,6 +55,9 @@ inline bool ForegroundCoversMonitor(const RECT& bounds, const RECT& monitor, boo
     return Covers(bounds, monitor) &&
         (!maximized || !ordinaryFrame || ExclusiveNotificationState(notification));
 }
+inline bool ForegroundCanOccludeContent(DWORD exStyle) {
+    return !(exStyle & (WS_EX_LAYERED | WS_EX_TRANSPARENT));
+}
 // Keep geometry and notification-state decisions together. Clearing only the
 // monitor list for a taskbar thumbnail would let stale QUNS fullscreen state
 // immediately turn that same shell foreground into global suppression.
@@ -87,9 +90,8 @@ inline Context Capture() {
         const bool hidden = SUCCEEDED(DwmGetWindowAttribute(foreground, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked;
         if (!hidden && (SUCCEEDED(DwmGetWindowAttribute(foreground, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) ||
                         GetWindowRect(foreground, &bounds))) {
-            const auto style = GetWindowLongPtrW(foreground, GWL_STYLE);
             const auto exStyle = GetWindowLongPtrW(foreground, GWL_EXSTYLE);
-            if (!(style & WS_POPUP) && !(exStyle & (WS_EX_LAYERED | WS_EX_TRANSPARENT))) result.foregroundBounds = bounds;
+            if (ForegroundCanOccludeContent(static_cast<DWORD>(exStyle))) result.foregroundBounds = bounds;
             struct Scan {
                 RECT bounds; bool maximized; DWORD style; QUERY_USER_NOTIFICATION_STATE notification;
                 std::vector<RECT>* displays;
@@ -112,6 +114,7 @@ inline Context Capture() {
 }
 // Global budget for desktop surfaces, set on the watcher's UI thread.
 inline thread_local bool balancedIdle=false;
+inline thread_local bool balancedPolicyIdle=false;
 inline thread_local std::function<bool(const Context&)> balancedPolicy;
 inline thread_local bool fullscreenProtection=true;
 inline bool Protected(const RECT& bounds, const Context& state, bool hideFullscreen = true) {
@@ -281,7 +284,8 @@ inline void Update(const Context& next) {
 inline void Refresh() {
     if (!enabled) return;
     auto next=ReadContext();
-    balancedIdle=fullscreenProtection && balancedPolicy && balancedPolicy(next);
+    balancedPolicyIdle=balancedPolicy && balancedPolicy(next);
+    balancedIdle=fullscreenProtection && balancedPolicyIdle;
     Update(next);
 }
 inline void WantVisible(HWND window) {
@@ -298,7 +302,7 @@ inline void Start(bool protectFullscreen = true) {
 inline void Stop() {
     enabled = false;
     fullscreenProtection = true;
-    balancedPolicy={}; balancedIdle=false; Update({}); observer = {}; desktopForeground = {};
+    balancedPolicy={}; balancedIdle=false; balancedPolicyIdle=false; Update({}); observer = {}; desktopForeground = {};
 }
 inline LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
     if (message == RestackMessage()) RestoreDesktop(window);

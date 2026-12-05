@@ -109,7 +109,7 @@ void ThemesColorsAndLockedBounds() {
         controller.Handle({ActionType::HighlightColor,0xabcdef,0}), "appearance actions accepted");
     Expect(controller.Snapshot().MaterialChoice() == Material::FrostedGlass && controller.Snapshot().TextColor().alpha == 7 &&
         controller.Snapshot().HighlightColor().rgb == 0xabcdef && controller.Snapshot().HighlightColor().alpha == 0, "appearance values retained");
-    Expect(controller.Handle({ActionType::SelectTheme,3})&&controller.Snapshot().Active()->width==320&&
+    Expect(controller.Handle({ActionType::SelectTheme,3})&&controller.Snapshot().Active()->width==400&&
         controller.Snapshot().HighlightColor().rgb==0xff453a,"island theme starts at its own size and accent");
     Expect(controller.Handle({ActionType::TextColor,0x112233,128})&&controller.Handle({ActionType::HighlightColor,0x445566,255})&&
         controller.Handle({ActionType::PanelColor,0x778899,255}),"island colors are editable");

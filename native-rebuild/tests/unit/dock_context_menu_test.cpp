@@ -1,6 +1,7 @@
 // Exercise the real DockSession -> DockWindow -> modal menu path on a desktop
 // that is never switched to. Preferences stay in memory; no app is launched.
 #include "apps/shell/dock_session.h"
+#include "platform/windows/dock/dock_summon_edge.h"
 #include "platform/windows/dock/dock_window.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/dock/launchpad_window.h"
@@ -321,6 +322,39 @@ void RunningAreaScenario() {
     Check(managerActivations == 0, "configuration changes never launch or activate an application");
     reopened.Shutdown();
 }
+void SummonEdgeScenario() {
+    using lume::dock::Edge;
+    using lume::platform::windows::DisplayMonitor;
+    using lume::platform::windows::DockSummonEdge;
+    const DisplayMonitor primary{L"DISPLAY1", {0, 0, 1440, 900}, {0, 0, 1440, 860}, true};
+    const DisplayMonitor secondary{L"DISPLAY2", {-1440, -180, 0, 900}, {-1440, -180, 0, 860}, false};
+    const std::vector<DisplayMonitor> monitors{primary, secondary};
+    DockSummonEdge edge;
+    edge.Reset(POINT{-500, 899}, monitors, Edge::Bottom);
+    Check(!edge.Move({-400, 899}, monitors, Edge::Bottom), "starting on a Dock edge does not summon immediately");
+    Check(!edge.Move({-400, 859}, monitors, Edge::Bottom), "the work area boundary is not the physical screen edge");
+    Check(edge.Move({-400, 899}, monitors, Edge::Bottom) == std::size_t{1},
+          "entering the bottom physical edge selects the negative-coordinate monitor");
+    Check(!edge.Move({10, 899}, monitors, Edge::Bottom), "crossing aligned bottom edges does not repeatedly summon");
+    Check(!edge.Move({10, 898}, monitors, Edge::Bottom) &&
+          edge.Move({10, 899}, monitors, Edge::Bottom) == std::size_t{0},
+          "leaving the edge re-arms a new summon on the primary monitor");
+
+    const std::vector<DisplayMonitor> primaryOnly{primary};
+    edge.Reset(POINT{10, 898}, primaryOnly, Edge::Bottom);
+    Check(!edge.Move({-400, 899}, primaryOnly, Edge::Bottom), "edges on unconfigured monitors do not summon Dock");
+    Check(!edge.Move({1440, 899}, primaryOnly, Edge::Bottom) &&
+          !edge.Move({10, 900}, primaryOnly, Edge::Bottom), "monitor bounds exclude the right and bottom endpoints");
+
+    struct EdgeSample { Edge side; POINT inside, atEdge; };
+    for (const auto& sample : {EdgeSample{Edge::Top, {-400, -179}, {-400, -180}},
+                               EdgeSample{Edge::Left, {-1439, 300}, {-1440, 300}},
+                               EdgeSample{Edge::Right, {-2, 300}, {-1, 300}}}) {
+        edge.Reset(sample.inside, monitors, sample.side);
+        Check(edge.Move(sample.atEdge, monitors, sample.side) == std::size_t{1},
+              "top, left and right Dock edges respect the selected monitor bounds");
+    }
+}
 void DisplayScenario() {
     using namespace lume::platform::windows;
     const DisplayMonitor primary{L"DISPLAY1", {0,0,1440,900}, {0,0,1440,860}, true};
@@ -367,12 +401,51 @@ void Scenario() {
         lume::dock::Preferences prefs;
         prefs.enabled = prefs.transparent = true;
         prefs.showStartMenu = false;
+        prefs.summonEnabled = true;
+        prefs.summonShortcutCode = 7 * 256 + VK_F24; // Ctrl+Alt+Shift+F24 on the isolated desktop.
         prefs.pinned = {"C:\\LumeContextFixture\\first-application.exe", "C:\\LumeContextFixture\\second-application.exe",
                         "C:\\LumeContextFixture\\third-application.exe"};
         Check(lume::dock::Encode(prefs, files.values["dock.json"]), "encode in-memory preferences");
         unsigned settings = 0;
         DockSession session(GetModuleHandleW(nullptr), {"dock.json", true}, {}, {}, [&] { ++settings; }, [] { return false; }, &files);
         Check(session.Restore() && session.Running(), "restore real Dock session");
+        const HWND helper = FindWindowExW(HWND_MESSAGE, nullptr, L"LumeDockSession", nullptr);
+        Check(helper && GetWindowThreadProcessId(helper, nullptr) == GetCurrentThreadId() &&
+              nlohmann::json::parse(session.State()).value("summonHotkeyRegistered", false),
+              "find the session helper with the registered summon hotkey");
+        const HWND icons = session.Handle(), bar = Find(lume::window_ids::DockBarClass);
+        Check(icons && bar, "find both Dock layers for the summon test");
+        const auto topmost = [](HWND window) { return (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; };
+        const auto summon = [&] {
+            constexpr WPARAM summonHotkeyId = 0x7b6;
+            SendMessageW(helper, WM_HOTKEY, summonHotkeyId, MAKELPARAM(MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_F24));
+        };
+        Check(!topmost(icons) && !topmost(bar), "Dock initially stays in the desktop band");
+        summon();
+        Check(topmost(icons) && topmost(bar), "the summon shortcut raises both Dock layers");
+        summon();
+        Check(!topmost(icons) && !topmost(bar), "pressing the shortcut again restores both Dock layers");
+        const auto changeSummonMode = [&](PageCommand command) {
+            const auto result = session.HandlePage(command);
+            Check(result && nlohmann::json::parse(*result).value("saved", false), "save the chosen Dock summon mode");
+            return nlohmann::json::parse(*result);
+        };
+        summon();
+        Check(topmost(icons) && topmost(bar), "raise Dock before changing modes");
+        const auto edgeState = changeSummonMode(PageCommand::DockSummonEdgeMode);
+        Check(edgeState.value("summonEnabled", false) && edgeState.value("summonMode", "") == "edge" &&
+              !edgeState.value("summonHotkeyRegistered", true),
+              "edge mode stays enabled with the old shortcut unregistered");
+        Check(!topmost(icons) && !topmost(bar), "switching modes restores both layers to the desktop band");
+        summon();
+        Check(!topmost(icons) && !topmost(bar), "a stale hotkey message cannot raise Dock in edge mode");
+        const auto shortcutState = changeSummonMode(PageCommand::DockSummonShortcutMode);
+        Check(shortcutState.value("summonMode", "") == "shortcut" && shortcutState.value("summonHotkeyRegistered", false) &&
+              session.Snapshot().summonShortcutCode == prefs.summonShortcutCode,
+              "switching back to shortcut mode re-registers the same custom shortcut");
+        summon();
+        Check(topmost(icons) && topmost(bar), "the restored shortcut raises Dock again");
+        summon();
         const auto items = lume::dock::DockItems(prefs.pinned, prefs.pinned, {},
             lume::platform::windows::dock_sources::PathKey);
         for (int i = 0; i < 10; ++i) {
@@ -837,7 +910,7 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     if (argc > 1 && wcscmp(argv[1], L"--scenario") == 0) {
-        Scenario(); PopupProbe(false); DragGhostProbe();
+        SummonEdgeScenario(); Scenario(); PopupProbe(false); DragGhostProbe();
         std::puts("PASS Dock collection lifecycle, transactional dragging, popup paging and launch, menu crash regressions and the launchpad drag pointer window");
         return 0;
     }

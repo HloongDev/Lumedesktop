@@ -11,10 +11,10 @@ public:
     RadialWindow(HINSTANCE,std::function<void(UINT)> action,std::function<void()> changed);
     ~RadialWindow();
     bool Create();
-    bool Show(POINT,bool frosted);
+    bool Show(POINT,bool frosted,bool transparent=false);
     void Hide();
     void Stop();
-    bool Paint(bool frosted);
+    bool Paint(bool frosted,bool transparent=false);
     HWND Handle()const;
     bool Visible()const;
     WidgetMaterialState MaterialState()const;

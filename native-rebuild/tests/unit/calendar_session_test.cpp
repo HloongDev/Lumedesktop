@@ -199,7 +199,7 @@ int main() {
             "style four accepts both real glass material commands");
         Check(Has(session.HandlePage(P::CalendarReset,nullptr),L"\"theme\":\"island\"") &&
             session.Snapshot().MaterialChoice()==calendar::Material::LiquidGlass && session.Snapshot().HighlightColor().rgb==0xff453a &&
-            session.Snapshot().Active()->width==320 && session.Snapshot().Active()->height==152 && session.Running(),
+            session.Snapshot().Active()->width==400 && session.Snapshot().Active()->height==190 && session.Running(),
             "style four reset preserves its own selection and restores its size, material, and palette");
         Check(weatherRequests==std::vector<bool>{true},"reset keeps the style four weather subscription");
         platform::windows::CalendarWeather reading;reading.available=true;reading.temperature=15;reading.condition=L"阴";

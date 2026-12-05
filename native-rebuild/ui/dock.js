@@ -8,10 +8,12 @@ import {shortcutFromEvent,shortcutLabel,validRadialShortcut} from './radial.js';
 // The control center at the Dock's right end (protocol key "systemTray"), paired with dock::SystemTrayAvailable.
 const systemTrayAvailable=true;
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无','None')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
 export const dockAnimationDurationDefault=400;
 export const dockReflectionDefaults={reflectionRatio:50,reflectionTransparency:50};
 export const dockSummonShortcutDefault=2093;
+export const dockSummonModeDefault='shortcut';
+export const validDockSummonMode=mode=>mode==='shortcut'||mode==='edge';
 export const dockIconScales=Array.from({length:71},(_,index)=>50+index);
 export const dockPositions=Array.from({length:101},(_,index)=>index);
 export const dockPositionOffsets=Array.from({length:51},(_,index)=>index);
@@ -39,7 +41,7 @@ export function validDockState(message) {
   const keys=['version','type','enabled','running','material','reflection','systemTray',
     'iconScale','position','bottomOffset','iconSpacing','pinned','added',
     'materialStatus','loadStatus','error','result','saved'];
-  const optional=['screen','screenCount','reflectionRatio','reflectionTransparency','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','animationDuration','showStartMenu','launchpadEnabled','edge','summonEnabled','summonShortcutCode','summonHotkeyRegistered','visibleItems','layersVisible','missingIcons','iconCachePaths','launchpadScale','launchpadIconScale','launchpadMaximized','launchpadRemoved','positionMode','positionOffset'];
+  const optional=['screen','screenCount','reflectionRatio','reflectionTransparency','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','animationDuration','showStartMenu','launchpadEnabled','edge','summonEnabled','summonMode','summonShortcutCode','summonHotkeyRegistered','visibleItems','layersVisible','missingIcons','iconCachePaths','launchpadScale','launchpadIconScale','launchpadMaximized','launchpadRemoved','positionMode','positionOffset'];
   return !!message&&typeof message==='object'&&!Array.isArray(message)&&
     keys.every(key=>Object.hasOwn(message,key))&&Object.keys(message).every(key=>keys.includes(key)||optional.includes(key))&&
     message.version===1&&message.type==='dock-state'&&
@@ -48,6 +50,7 @@ export function validDockState(message) {
     (message.screenCount===undefined||inRange(message.screenCount,0,64))&&
     ['reflectionRatio','reflectionTransparency'].every(key=>!Object.hasOwn(message,key)||inRange(message[key],0,100))&&
     (!Object.hasOwn(message,'summonEnabled')||typeof message.summonEnabled==='boolean')&&
+    (!Object.hasOwn(message,'summonMode')||validDockSummonMode(message.summonMode))&&
     (!Object.hasOwn(message,'summonHotkeyRegistered')||typeof message.summonHotkeyRegistered==='boolean')&&
     (message.summonShortcutCode===undefined||validDockSummonShortcut(message.summonShortcutCode))&&
     (message.positionMode===undefined||['center','left','right'].includes(message.positionMode))&&
@@ -91,15 +94,25 @@ export function dockSummonShortcutFromEvent(event) {
 }
 
 const summonLabel=code=>shortcutLabel(code)||t('点击设置快捷键','Click to set shortcut');
-const summonConflict=state=>state.dock.enabled&&state.dock.summonEnabled&&state.dock.summonShortcutCode&&
+const usesSummonShortcut=dock=>dock.summonEnabled&&(dock.summonMode??dockSummonModeDefault)==='shortcut';
+const summonConflict=state=>state.dock.enabled&&usesSummonShortcut(state.dock)&&state.dock.summonShortcutCode&&
   !busy(state)&&state.dock.summonHotkeyRegistered===false?t('快捷键不可用，请换一组','Shortcut unavailable. Choose another.') : '';
 function summonShortcutRow(state){
-  const {summonEnabled,summonShortcutCode:code}=state.dock, disabled=busy(state)||!summonEnabled;
+  const {summonShortcutCode:code}=state.dock, visible=usesSummonShortcut(state.dock), disabled=busy(state)||!visible;
   const clear=t('清除快捷键','Clear shortcut'),error=summonConflict(state);
-  return `<div class="setting-row dock-summon-shortcut-row"${summonEnabled?'':' hidden'}><label for="dock-summon-key">${t('唤出快捷键','Summon shortcut')}</label>`+
+  return `<div class="setting-row dock-summon-shortcut-row"${visible?'':' hidden'}><label for="dock-summon-key">${t('唤出快捷键','Summon shortcut')}</label>`+
     `<div class="dock-shortcut-field"><button id="dock-summon-key" class="dock-shortcut-record" type="button" data-dock-summon-shortcut aria-pressed="false" aria-describedby="dock-key-error" ${code?'':'data-empty'} ${disabled?'disabled':''}>${h(summonLabel(code))}</button>`+
     `<button type="button" class="dock-shortcut-clear" data-action="dock-summon-clear" title="${h(clear)}" aria-label="${h(clear)}" ${code?'':'hidden'} ${disabled?'disabled':''}><span aria-hidden="true">×</span></button></div>`+
     `<span id="dock-key-error" class="dock-shortcut-error" data-dock-summon-status role="status" ${error?'':'hidden'}>${h(error)}</span></div>`;
+}
+function summonModeRows(dock,disabled){
+  const mode=dock.summonMode??dockSummonModeDefault;
+  const options=[['shortcut',t('快捷键唤出','Keyboard shortcut')],['edge',t('滑动唤出','Screen edge')]];
+  return `<div class="setting-row" data-dock-summon-mode-row${dock.summonEnabled?'':' hidden'}>`+
+    `<span class="setting-row__label" id="dock-summon-mode-label">${t('唤出方式','Summon method')}</span>`+
+    `<div class="island-appearance__segments" role="group" aria-labelledby="dock-summon-mode-label">${options.map(([value,label])=>
+      `<button type="button" data-dock-summon-mode="${value}" aria-pressed="${mode===value}" ${disabled||!dock.summonEnabled?'disabled':''}>${label}</button>`).join('')}</div></div>`+
+    `<p class="dock-summon-edge-hint" data-dock-summon-edge-hint${dock.summonEnabled&&mode==='edge'?'':' hidden'}>${t('鼠标滑动到 Dock 所在的屏幕边缘即可唤出。','Move the pointer to the screen edge where the Dock is placed to show it.')}</p>`;
 }
 
 export function mountDockSummonShortcut(root,{getState,onShortcut,onCaptureChange}) {
@@ -116,8 +129,9 @@ export function mountDockSummonShortcut(root,{getState,onShortcut,onCaptureChang
   };
   const start=()=>{
     cancel();
+    const state=getState();
     const recorder=root.querySelector('[data-dock-summon-shortcut]');
-    if(!recorder||busy(getState())||!getState().dock.summonEnabled)return false;
+    if(!recorder||busy(state)||!usesSummonShortcut(state.dock))return false;
     recorder.focus();
     if(root.ownerDocument.activeElement!==recorder)return false;
     active=recorder;recorder.setAttribute('aria-pressed','true');
@@ -150,13 +164,15 @@ export function mountDockSummonShortcut(root,{getState,onShortcut,onCaptureChang
   root.ownerDocument.defaultView.addEventListener('blur',cancel);
   return {start,cancel,sync(){
     const state=getState(),recorder=root.querySelector('[data-dock-summon-shortcut]');
+    const disabled=busy(state)||!usesSummonShortcut(state.dock);
+    if(active&&(disabled||active!==recorder))cancel();
     if(recorder&&recorder!==active){
       recorder.textContent=summonLabel(state.dock.summonShortcutCode);
       recorder.toggleAttribute('data-empty',!state.dock.summonShortcutCode);
-      syncSettingsControlBusy(recorder,busy(state)||!state.dock.summonEnabled);
+      syncSettingsControlBusy(recorder,disabled);
     }
     const clear=root.querySelector('[data-action="dock-summon-clear"]');
-    if(clear){clear.hidden=!state.dock.summonShortcutCode;clear.disabled=busy(state)||!state.dock.summonEnabled;}
+    if(clear){clear.hidden=!state.dock.summonShortcutCode;clear.disabled=disabled;}
     if(!active)feedback(summonConflict(state));
   },dispose(){cancel();root.removeEventListener('click',click);
     root.removeEventListener('keydown',keydown);root.removeEventListener('keyup',keyup);
@@ -244,7 +260,7 @@ export function dockPage(state,tab='dock') {
       `<button type="button" data-dock-running-preview="${preview}" aria-pressed="${preview===(state.dock.runningPreview??false)}" ${disabled?'disabled':''}>${label}</button>`).join('')}</div></div>`+
     (systemTrayAvailable?`<div class="setting-row"><label>${t('控制中心','Control center')}</label>${toggle(state.dock.systemTray,t('控制中心','Control center'),'dock-system-tray',disabled)}</div>`:''),t('显示','Display'))+
     settingsGroup(`<div class="setting-row"><label>${t('启用唤出','Enable summon')}</label>${toggle(state.dock.summonEnabled,t('Dock 栏唤出','Summon Dock'),'dock-summon-enabled',disabled)}</div>`+
-    summonShortcutRow(state),t('Dock 栏唤出','Summon Dock'))+
+    summonModeRows(state.dock,disabled)+summonShortcutRow(state),t('Dock 栏唤出','Summon Dock'))+
     settingsReset('dock-reset',disabled,{currentStyle:true}):
     `<div class="settings-details"><h3>${t('功能说明','About the Dock')}</h3>`+
     `<p>${t('启动台显示桌面上的图标（桌面本身不变），可以搜索，也可以用“添加”加入文件和文件夹。将运行区图标拖过分隔线，松开即可固定到应用区的对应位置。也可以右键固定或移除图标。','The launchpad shows your desktop icons (the desktop itself is unchanged); search them or use Add for files and folders. Drag a running app across the divider and drop it where you want to pin it. You can also right-click to pin or unpin.')}</p></div>`;
@@ -347,8 +363,17 @@ export function syncDockControls(root,state) {
     button.classList.toggle('checked',state.dock.summonEnabled);
     button.setAttribute('aria-checked',String(state.dock.summonEnabled));syncSettingsControlBusy(button,disabled);
   });
+  const summonEnabled=state.dock.summonEnabled,summonMode=state.dock.summonMode??dockSummonModeDefault;
+  const summonModeRow=root.querySelector('[data-dock-summon-mode-row]');
+  if(summonModeRow)summonModeRow.hidden=!summonEnabled;
+  root.querySelectorAll('[data-dock-summon-mode]').forEach(button=>{
+    button.setAttribute('aria-pressed',String(button.dataset.dockSummonMode===summonMode));
+    syncSettingsControlBusy(button,disabled||!summonEnabled);
+  });
+  const edgeHint=root.querySelector('[data-dock-summon-edge-hint]');
+  if(edgeHint)edgeHint.hidden=!summonEnabled||summonMode!=='edge';
   const shortcutRow=root.querySelector('.dock-summon-shortcut-row');
-  if(shortcutRow)shortcutRow.hidden=!state.dock.summonEnabled;
+  if(shortcutRow)shortcutRow.hidden=!usesSummonShortcut(state.dock);
   const status=root.querySelector('[data-settings-scope="dock"] .status');
   if(status) {
     status.textContent=dockStatus(state);status.hidden=!status.textContent;

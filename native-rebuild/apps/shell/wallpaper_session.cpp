@@ -125,11 +125,31 @@ bool detail::WallpaperDisplayCoveredNative(const RECT& display) {
     }
     return WallpaperDisplayCovered(display,context.windows,desktopForeground);
 }
+bool detail::WallpaperExternalApplicationForegroundNative(HWND active) {
+    HWND window=active?GetAncestor(active,GA_ROOTOWNER):nullptr;
+    if(!window)window=active;
+    if(!window||!IsWindowVisible(window)||IsIconic(window))return false;
+    DWORD pid=0,shellPid=0;
+    GetWindowThreadProcessId(window,&pid);
+    GetWindowThreadProcessId(GetShellWindow(),&shellPid);
+    if(!pid||pid==GetCurrentProcessId())return false;
+    wchar_t name[128]{};GetClassNameW(window,name,128);
+    const bool shellSurface=(shellPid==pid&&(!wcscmp(name,L"Progman")||!wcscmp(name,L"WorkerW")))||
+        !wcscmp(name,L"Shell_TrayWnd")||!wcscmp(name,L"Shell_SecondaryTrayWnd")||
+        platform::windows::shell_surface::ShellSurface(window);
+    const auto exStyle=GetWindowLongPtrW(window,GWL_EXSTYLE);
+    return detail::WallpaperForegroundApplicationEligible(IsWindowVisible(window)!=FALSE,IsIconic(window)!=FALSE,
+        pid==GetCurrentProcessId(),shellSurface,static_cast<DWORD>(exStyle));
+}
+bool detail::WallpaperForegroundApplicationEligible(bool visible,bool iconic,bool sameProcess,bool shellSurface,DWORD exStyle) {
+    return visible&&!iconic&&!sameProcess&&!shellSurface&&!(exStyle&(WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_TRANSPARENT));
+}
 struct WallpaperSession::Impl {
     HINSTANCE instance;WallpaperSessionOptions options;Notify notify;
     HWND window=nullptr;HANDLE wake=nullptr,actorFinished=nullptr;HPOWERNOTIFY power=nullptr;
-    std::thread actor,network;
+    std::thread actor,network,catalogWorker;
     std::atomic<bool> stopping{false},cancel{false},work{false},locked{false},suspended{false},displayOff{false},rejected{false};
+    std::atomic<bool> cancelCatalog{false};
     std::atomic<std::uint64_t> resumeGeneration{0};
     std::atomic<std::uint64_t> gpuRefreshGeneration{0};
     std::atomic<bool> initializing{false};
@@ -192,12 +212,31 @@ struct WallpaperSession::Impl {
     Json frames;
     bool framesLoaded=false;
     std::map<std::uint64_t,std::uint64_t> lastPrivate;
+    HWND foregroundCacheWindow=nullptr;
+    DWORD foregroundCachePid=0;
+    bool foregroundCacheIsApplication=false;
+    ULONGLONG foregroundCacheAt=0;
     // Foreground observations renew this lease. A missed exit or a stalled
     // shell UI cannot leave playback parked indefinitely. The wallpaper actor
     // independently continues its normal per-display coverage checks.
     static constexpr ULONGLONG GameLeaseMs=8000;
     std::atomic<ULONGLONG> gameIdleUntil{0};
     bool GameIdle() const {return GetTickCount64()<gameIdleUntil.load();}
+    bool ForegroundApplicationActive() {
+        if(options.verification)
+            return options.verificationParent&&options.verificationForegroundApplication&&
+                options.verificationForegroundApplication();
+        const HWND active=GetForegroundWindow();
+        HWND foregroundWindow=active?GetAncestor(active,GA_ROOTOWNER):nullptr;
+        if(!foregroundWindow)foregroundWindow=active;
+        DWORD pid=0;if(foregroundWindow)GetWindowThreadProcessId(foregroundWindow,&pid);
+        const auto now=GetTickCount64();
+        if(foregroundWindow==foregroundCacheWindow&&pid==foregroundCachePid&&now-foregroundCacheAt<1000)
+            return foregroundCacheIsApplication;
+        foregroundCacheWindow=foregroundWindow;foregroundCachePid=pid;foregroundCacheAt=now;
+        foregroundCacheIsApplication=detail::WallpaperExternalApplicationForegroundNative(active);
+        return foregroundCacheIsApplication;
+    }
 
     bool Inactive()const{return locked.load()||suspended.load()||displayOff.load();}
     ULONGLONG Interval(ULONGLONG normal)const{
@@ -231,7 +270,7 @@ struct WallpaperSession::Impl {
     bool writable=true,networkBusy=false,playerAvailable=false,catalogDirty=true,libraryDirty=true;
     bool imageCatalogKnown=false,videoCatalogKnown=false;
     std::vector<std::pair<std::string,std::string>> pendingDownloadRecords;
-    struct Admission { std::string id, source; std::uint64_t generation = 0; };
+    struct Admission { lume::wallpaper::CatalogItem item; std::string source; std::uint64_t generation = 0; };
     std::vector<Admission> pendingAdmissions;
     std::shared_ptr<bool> admissionAlive = std::make_shared<bool>(true); // UI-thread gate.
     std::uint64_t revision=0;
@@ -265,11 +304,11 @@ struct WallpaperSession::Impl {
             }
             if (!self->stopping) for (auto& request : admissions) {
                 const auto alive = self->admissionAlive;
-                const auto id = request.id; const auto generation = request.generation;
-                self->options.authorizeDownload(std::move(request.id), std::move(request.source),
-                    [self, alive, id, generation](std::string failure) {
+                auto id = request.item.id;
+                self->options.authorizeDownload(std::move(id), std::move(request.source),
+                    [self, alive, item=std::move(request.item), generation=request.generation](std::string failure) {
                         if (!*alive) return;
-                        self->Complete([self, id, generation, failure=std::move(failure)] {
+                        self->Complete([self, item, generation, failure=std::move(failure)] {
                             if (generation != self->downloadGeneration) return;
                             if (self->cancel || !failure.empty()) {
                                 self->networkBusy=false; self->pendingApplyTargets.clear();
@@ -277,8 +316,7 @@ struct WallpaperSession::Impl {
                                 self->download["error"]=self->cancel ? "WALLPAPER_CANCELLED" : failure;
                                 self->Publish(); return;
                             }
-                            const auto item=std::find_if(self->catalog.begin(),self->catalog.end(),[&](const auto& i){return i.id==id;});
-                            if(item!=self->catalog.end())self->StartDownload(*item,generation);
+                            self->StartDownload(item,generation);
                         });
                     });
             }
@@ -403,8 +441,8 @@ struct WallpaperSession::Impl {
     void Complete(std::function<void()> job) {
         std::lock_guard<std::mutex> lock(queueMutex);
         if(stopping||!wake)return;
-        // Only one network operation exists; terminal callbacks never share
-        // the bounded, user-controlled page-command queue.
+        // Worker completions have a separate queue so page commands cannot
+        // prevent the catalog and media workers from retiring.
         completions.push_back({++nextJob,std::move(job)});++pendingCommands;SetEvent(wake);
     }
     std::wstring Snapshot()const {
@@ -521,7 +559,7 @@ struct WallpaperSession::Impl {
         // A parked, temporarily disconnected or cooling-down display still
         // needs the actor to resume it later, even when no player process exists.
         const bool recoveryPending=!preferences.displays.empty();
-        work=networkBusy||recoveryPending||(controller&&!controller->ActiveDisplays().empty());
+        work=networkBusy||catalogStatus=="loading"||recoveryPending||(controller&&!controller->ActiveDisplays().empty());
         Json update={{"version",1},{"type","wallpaper-state"},{"revision",++revision},
             {"status",networkBusy?"busy":"idle"},{"error",error},{"loadStatus",loadStatus},
             {"playerAvailable",playerAvailable},{"catalogStatus",catalogStatus},{"catalogError",catalogError},
@@ -566,7 +604,9 @@ struct WallpaperSession::Impl {
             }
         }
         const auto monitor=std::find_if(displays.begin(),displays.end(),[&](const auto& d){return d.id==pref.display;});
-        const bool autoPause=GameIdle()||Inactive()||((balancedMode||preferences.pauseFullscreen)&&
+        const bool foregroundVideo=balancedMode&&entry->item.kind==lume::wallpaper::MediaKind::Video&&
+            ForegroundApplicationActive();
+        const bool autoPause=GameIdle()||Inactive()||foregroundVideo||((balancedMode||preferences.pauseFullscreen)&&
             monitor!=displays.end()&&Covered(*monitor));
         const auto previousPlayer=controller->PlayerIdentity(pref.display);
         const auto refreshGeneration=gpuRefreshGeneration.load();
@@ -720,23 +760,23 @@ struct WallpaperSession::Impl {
         Publish();
     }
     void Refresh(bool videoOnly=false) {
-        if(networkBusy){error="WALLPAPER_BUSY";Publish();return;}
-        if(network.joinable())network.join();
+        if(catalogStatus=="loading")return;
         // A previous first-run image fetch may have been interrupted. Preserve
         // the lightweight path only when that collection is already complete.
         videoOnly=videoOnly&&imageCatalogKnown;
-        networkBusy=true;cancel=false;catalogStatus="loading";catalogError.clear();Publish();
-        network=std::thread([this,videoOnly] {
+        cancelCatalog=false;catalogStatus="loading";catalogError.clear();Publish();
+        catalogWorker=std::thread([this,videoOnly] {
             net::CatalogFetchOptions fetchOptions;
             fetchOptions.videoOnly=videoOnly;
-            auto result=net::FetchCatalog(cancel,fetchOptions,[this](const auto& videos) {
+            const net::VideoCatalogReady videosReady=[this](const auto& videos) {
                 // New installs can preview videos while image metadata is
-                // still loading. Do not join the network worker at this point.
+                // still loading.
                 Complete([this,videos]{AcceptCatalog(videos,true);});
-            });
+            };
+            auto result=options.verification&&options.verificationCatalogFetch?
+                options.verificationCatalogFetch(cancelCatalog,videosReady):net::FetchCatalog(cancelCatalog,fetchOptions,videosReady);
             Complete([this,result=std::move(result)]()mutable {
-                if(network.joinable())network.join();
-                networkBusy=false;AcceptCatalog(std::move(result));
+                catalogWorker.join();AcceptCatalog(std::move(result));
             });
         });
     }
@@ -744,6 +784,9 @@ struct WallpaperSession::Impl {
         if(networkBusy){error="WALLPAPER_BUSY";Publish();return;}
         const auto selected=std::find_if(catalog.begin(),catalog.end(),[&](const auto& i){return i.id==id;});
         if(selected==catalog.end()){error="WALLPAPER_CATALOG_NOT_FOUND";Publish();return;}
+        if(!applyTargets.empty()&&!playerAvailable&&selected->kind==lume::wallpaper::MediaKind::Video) {
+            error="WALLPAPER_PLAYER_MISSING";Publish();return;
+        }
         std::error_code fileError;
         const auto stored=library.Find(id);
         if(stored&&fs::is_regular_file(fs::u8path(stored->localPath),fileError)){Publish();return;}
@@ -756,7 +799,7 @@ struct WallpaperSession::Impl {
             auto source=item.mediaUrl;
             constexpr std::string_view cos="https://lume-12345-1444884137.cos.ap-nanjing.myqcloud.com";
             if(source.compare(0,cos.size(),cos)==0)source.replace(0,cos.size(),"https://static.lumedesktop.com");
-            { std::lock_guard<std::mutex> lock(snapshotMutex); pendingAdmissions.push_back({id,std::move(source),generation}); }
+            { std::lock_guard<std::mutex> lock(snapshotMutex); pendingAdmissions.push_back({item,std::move(source),generation}); }
             Publish();return;
         }
         if (!options.verification) {
@@ -901,6 +944,7 @@ struct WallpaperSession::Impl {
     void Poll() {
         const auto now=GetTickCount64();
         const bool gaming=GameIdle();
+        const bool foregroundApplication=balancedMode&&ForegroundApplicationActive();
         const bool inactive=gaming||Inactive();
         const auto generation=resumeGeneration.load();
         const bool resumed=generation!=observedResumeGeneration;
@@ -922,18 +966,19 @@ struct WallpaperSession::Impl {
         for(const auto& pref:preferences.displays) {
             const auto display=std::find_if(displays.begin(),displays.end(),[&](const auto& d){return d.id==pref.display;});
             if(display==displays.end())continue;
-            const bool shouldPause=inactive||((balancedMode||preferences.pauseFullscreen)&&Covered(*display));
+            const auto entry=library.Find(pref.wallpaperId);
+            const bool foregroundVideo=foregroundApplication&&entry&&entry->item.kind==lume::wallpaper::MediaKind::Video;
+            const bool shouldPause=inactive||foregroundVideo||((balancedMode||preferences.pauseFullscreen)&&Covered(*display));
             auto& pausedSince=systemPausedSince[pref.display];
             if(shouldPause){if(!pausedSince)pausedSince=now;}else pausedSince=0;
-            const auto entry=library.Find(pref.wallpaperId);
-            if(shouldPause&&pausedSince&&now-pausedSince>=Interval(gaming ? 2000 : ParkAfterMs)&&entry&&
+            if(shouldPause&&pausedSince&&now-pausedSince>=Interval((gaming||foregroundVideo) ? 2000 : ParkAfterMs)&&entry&&
                 entry->item.kind==lume::wallpaper::MediaKind::Video){
-                // The Windows sign-in still remains in place. Reclaim the GPU,
-                // decoder and process during long display-off/locked periods;
-                // the saved preference is deliberately left untouched.
+                // Keep the saved wallpaper and Windows static still, but release
+                // the video decoder and process while another app is foreground.
                 if(parked.insert(pref.display).second){
                     controller->Stop(pref.display);healthySince.erase(pref.display);errors[pref.display].clear();changed=true;
-                    diag::Log("wallpaper","display "+std::to_string(pref.display)+" player parked while desktop covered or inactive");
+                    const auto reason=foregroundVideo?"external application foreground":gaming?"balanced game policy":"desktop covered or inactive";
+                    diag::Log("wallpaper","display "+std::to_string(pref.display)+" player parked: "+reason);
                 }
                 if(!pref.paused)automaticPause.insert(pref.display);else automaticPause.erase(pref.display);
                 continue;
@@ -1146,6 +1191,11 @@ struct WallpaperSession::Impl {
         if(!line.empty())diag::Log("wallpaper","heartbeat"+line+(locked?" locked":"")+
             (suspended?" suspended":"")+(displayOff?" display-off":""));
     }
+    void StopWorkers() {
+        cancel=true;cancelCatalog=true;
+        if(network.joinable())network.join();
+        if(catalogWorker.joinable())catalogWorker.join();
+    }
     void RunActor() {
         const auto historyDirectory=!options.verification?diag::Directory():
             options.verificationParent?fs::u8path(options.verificationResourceHistoryDirectory):fs::path{};
@@ -1205,7 +1255,7 @@ struct WallpaperSession::Impl {
             // the final command finishes so Shell can reevaluate keep-alive.
             if(!stopping&&!pending.empty()&&!pendingCommands&&!work&&!NotificationPending())Publish();
         }
-        cancel=true;if(network.joinable())network.join();
+        StopWorkers();
         for(auto id:controller->ActiveDisplays())controller->Stop(id);
         UpdateResourceMonitor();resourceMonitor.reset();
         media.Stop();mediaUrls.clear();controller.reset();work=false;pendingCommands=0;initializing=false;
@@ -1241,7 +1291,7 @@ struct WallpaperSession::Impl {
                     std::lock_guard<std::mutex> lock(queueMutex);
                     CancelBalancedRequests();
                 }
-                cancel=true;if(network.joinable())network.join();
+                StopWorkers();
                 error="WALLPAPER_RUNTIME_FAILED";work=false;pendingCommands=0;initializing=false;
                 if(controller){for(auto id:controller->ActiveDisplays())controller->Stop(id);}
                 resourceMonitor.reset();
@@ -1261,7 +1311,7 @@ struct WallpaperSession::Impl {
         *admissionAlive=false;
         {
             std::lock_guard<std::mutex> lock(queueMutex);
-            stopping=true;cancel=true;CancelBalancedRequests();if(wake)SetEvent(wake);
+            stopping=true;cancel=true;cancelCatalog=true;CancelBalancedRequests();if(wake)SetEvent(wake);
         }
         if(actor.joinable()) {
             // Destroying an actor-owned child can synchronously notify its
@@ -1274,7 +1324,7 @@ struct WallpaperSession::Impl {
             }
             actor.join();
         }
-        if(network.joinable())network.join();
+        StopWorkers();
         media.Stop();work=false;pendingCommands=0;initializing=false;
         if(power){UnregisterPowerSettingNotification(power);power=nullptr;}
         if(window){WTSUnRegisterSessionNotification(window);DestroyWindow(window);window=nullptr;}

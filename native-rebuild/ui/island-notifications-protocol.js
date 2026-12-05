@@ -4,6 +4,7 @@ export const defaultIslandNotificationPreferences=()=>({
   offWorkEnabled:false,offWorkTime:'18:00',offWorkStyle:'default',
   weatherSevere:false,weatherRain:false,weatherTemperatureDrop:false,temperatureDropDegrees:5,
   messagesQQ:false,messagesWeChat:false,messagePreview:false,
+  updateEnabled:true,
 });
 const defaults=defaultIslandNotificationPreferences();
 const ranges={waterIntervalMinutes:[15,240],waterGoal:[1,20],standIntervalMinutes:[15,240],sleepLeadMinutes:[0,120],temperatureDropDegrees:[1,15]};
@@ -21,9 +22,10 @@ export function validIslandNotificationCommand(action,fields={}){
 }
 export function normalizeIslandNotificationPreferences(value){
   const keys=Object.keys(defaults),masters=['careEnabled','weatherEnabled','messagesEnabled'];
-  const legacy=[...keys.filter(key=>key!=='offWorkStyle'),...masters];
+  const prior=keys.filter(key=>key!=='updateEnabled');
+  const legacy=[...prior.filter(key=>key!=='offWorkStyle'),...masters];
   const older=legacy.filter(key=>key!=='offWorkEnabled'&&key!=='offWorkTime');
-  const current=exact(value,keys);
+  const current=exact(value,keys)||exact(value,prior);
   if(!current&&!exact(value,legacy)&&!exact(value,older))return null;
   if(!Object.entries(value).every(([key,entry])=>masters.includes(key)?typeof entry==='boolean':validIslandNotificationValue(key,entry)))return null;
   const normalized={...defaults};

@@ -150,15 +150,17 @@ inline bool OwnDesktopInteraction(HWND window) {
             if(found->second.owner){window=found->second.owner;continue;}
         }
         if(IsDesktopWidget(window))return true;
+        wchar_t name[64]{};
+        if (GetClassNameW(window, name, 64) && wcscmp(name, lume::window_ids::LaunchpadClass) == 0) return true;
         const HWND surfaceOwner=SurfaceOwner(window);
         window=surfaceOwner?surfaceOwner:GetWindow(window,GW_OWNER);
     }
     return false;
 }
 inline bool IsDesktopInteractionForeground(HWND window,HWND host) {
-    // Opening a widget's menu continues an existing desktop interaction. It
-    // does not bring back applications that Explorer covered with Win+D. A
-    // menu reached from an application must not create that exemption.
+    // Widget menus and the launchpad keep an existing desktop interaction
+    // without bringing back applications that Explorer covered with Win+D.
+    // They can also open while an application covers the desktop.
     return IsDesktopForegroundWindow(window,host)||
         (host&&foregroundDesktop==host&&OwnDesktopInteraction(window));
 }
@@ -618,8 +620,8 @@ private:
         if (message == PolicyMessage || (message == WM_TIMER && w == PolicyTimer)) {
             self->policyPending_=false;
             window_layer::Refresh();
-            if(self->slowPolicy_!=window_layer::balancedIdle) {
-                self->slowPolicy_=window_layer::balancedIdle;
+            if(self->slowPolicy_!=window_layer::balancedPolicyIdle) {
+                self->slowPolicy_=window_layer::balancedPolicyIdle;
                 SetTimer(window,PolicyTimer,self->slowPolicy_ ? 1500 : 250,nullptr);
             }
             return 0;

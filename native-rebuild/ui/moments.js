@@ -4,8 +4,8 @@ import {settingsRange,syncSettingsRange} from './settings-range.js';
 import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')]];
-// 样式一 is a 320×152 strip, 样式二 a 152×152 square; either can be resized.
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
+// 样式一 is a 400×190 strip by default, 样式二 a 190×190 square by default; either can be resized.
 export const momentsStyles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')]];
 export const momentsLimit=60;
 export function momentsSummary(p){

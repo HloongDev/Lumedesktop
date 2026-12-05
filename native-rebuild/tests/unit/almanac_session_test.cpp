@@ -47,7 +47,7 @@ int main(){
         }
         Expect(stats().users==2&&stats().devices==1,"different business sessions share one material GPU device");
         Expect(reply->find(L"\"saved\":true")!=std::wstring::npos,"successful enable persisted");
-        Expect(session.Snapshot().width==320&&session.Snapshot().height==152,"source default size");
+        Expect(session.Snapshot().width==400&&session.Snapshot().height==190,"source default size");
         Expect(session.DisplayedDate()==lume::calendar::Date{2026,9,26}&&session.DataRevision()==1,"source data for local date");
         SendMessageW(session.Handle(),WM_TIMECHANGE,0,0);
         Expect(session.DataRevision()==1,"same-date event does not rebuild or reset content");

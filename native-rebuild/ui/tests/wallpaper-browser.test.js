@@ -217,11 +217,13 @@ test(`wallpaper browser commands, snapshot updates and preview cleanup${mediaFix
       return image && !image.hidden && image.naturalWidth>0;
     });
     assert.equal(await page.getByRole("button",{name:"前往官方库",exact:true}).count(),0);
+    await page.evaluate(()=>window.emitWallpaper({catalogStatus:"loading",catalogError:""}));
     await page.getByRole("button",{name:"下载壁纸",exact:true}).click();
     await page.waitForFunction(()=>window.wallpaperCommands.some(command=>command.action==="download"));
     assert.deepEqual(await page.evaluate(()=>window.wallpaperCommands.find(command=>command.action==="download")),
       {version:1,scope:"wallpaper",action:"download",id:"official-1"});
-    await page.evaluate(()=>window.emitWallpaper({download:{id:"",status:"idle",received:0,total:0,error:""}}));
+    assert.equal(await page.evaluate(()=>window.wallpaperFixture.catalogStatus),"loading");
+    await page.evaluate(()=>window.emitWallpaper({catalogStatus:"ready",download:{id:"",status:"idle",received:0,total:0,error:""}}));
     await page.getByRole("button",{name:"返回壁纸列表",exact:true}).click();
     await page.waitForSelector(".HomeHero");
     failPublicImages=false;
@@ -305,6 +307,7 @@ test(`wallpaper browser commands, snapshot updates and preview cleanup${mediaFix
     assert.ok(await page.locator(".wallpaper-info-sidebar").isHidden());
     assert.equal(await page.evaluate(()=>document.activeElement.dataset.wallpaperPanel),"settings");
     await page.locator('[data-wallpaper-panel="settings"]').click();
+    await page.evaluate(()=>window.emitWallpaper({catalogStatus:"loading",catalogError:""}));
     await page.locator(".wallpaper-apply").click();
     assert.ok(await page.locator(".wallpaper-info-sidebar").isHidden(),"application menu closes the settings sidebar");
     assert.ok(await page.locator("#wallpaper-target-menu").isVisible());
@@ -315,6 +318,7 @@ test(`wallpaper browser commands, snapshot updates and preview cleanup${mediaFix
       {version:1,scope:"wallpaper",action:"apply",id:"official-1",display:"18446744073709551615"});
     assert.equal(await page.locator(".wallpaper-apply").textContent(),"50%");
     assert.ok(await page.getByRole("button",{name:"下载壁纸",exact:true}).isDisabled());
+    assert.match(await page.locator(".wallpaper-detail-notice").textContent(),/正在下载壁纸/);
     await page.evaluate(()=>{
       window.videoBeforeProgress=document.querySelector("video");
       window.controlsBeforeProgress=document.querySelector(".wallpaper-detail-bar");
@@ -323,7 +327,8 @@ test(`wallpaper browser commands, snapshot updates and preview cleanup${mediaFix
     assert.equal(await page.locator(".wallpaper-apply").textContent(),"75%");
     assert.ok(await page.evaluate(()=>window.videoBeforeProgress===document.querySelector("video") &&
       window.controlsBeforeProgress===document.querySelector(".wallpaper-detail-bar")));
-    await page.evaluate(()=>window.emitWallpaper({download:{id:"official-1",status:"cancelled",received:750,total:1000,error:""}}));
+    await page.evaluate(()=>window.emitWallpaper({catalogStatus:"ready",
+      download:{id:"official-1",status:"cancelled",received:750,total:1000,error:""}}));
     await page.waitForFunction(()=>document.querySelector(".wallpaper-apply").textContent==="下载并应用");
     await page.locator(".wallpaper-apply").click();
     assert.equal(await page.getByRole("menuitem").count(),2);

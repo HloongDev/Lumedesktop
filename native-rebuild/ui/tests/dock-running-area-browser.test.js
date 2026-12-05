@@ -31,9 +31,9 @@ test('Dock running-area switch uses the real page, acknowledgement and saved sta
             if(!fail){
               if(['showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','showStartMenu','launchpadEnabled','summonEnabled','reflection'].includes(key))state[key]=value==='true';
               else if(['screen','animationDuration','reflectionRatio','reflectionTransparency'].includes(key))state[key]=Number(value);
-              else if(key==='material'||key==='edge')state[key]=value;
+              else if(['material','edge','summonMode'].includes(key))state[key]=value;
               else if(key==='summonShortcut')Object.assign(state,{summonShortcutCode:Number(value),summonHotkeyRegistered:!!Number(value)});
-              else if(key==='reset')Object.assign(state,{screen:1,showRunning:true,showStartMenu:true,launchpadEnabled:true,edge:'bottom',material:'liquid-glass',reflection:false,reflectionRatio:50,reflectionTransparency:50,summonEnabled:false,summonShortcutCode:0,summonHotkeyRegistered:false,
+              else if(key==='reset')Object.assign(state,{screen:1,showRunning:true,showStartMenu:true,launchpadEnabled:true,edge:'bottom',material:'liquid-glass',reflection:false,reflectionRatio:50,reflectionTransparency:50,summonEnabled:false,summonMode:'shortcut',summonShortcutCode:0,summonHotkeyRegistered:false,
                 iconScale:100,position:50,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100});
               else throw new Error(`Unexpected Dock action ${key}`);
               localStorage.setItem('dock-running-area-test',JSON.stringify(state));
@@ -73,7 +73,55 @@ test('Dock running-area switch uses the real page, acknowledgement and saved sta
           });
           await page.screenshot({path:path.join(harness.output,`dock-running-${language}-${width}-${name}.png`),fullPage:true});
         };
+        const checkSummon=async()=>{
+          const recorder=page.locator('[data-dock-summon-shortcut]'),clear=page.locator('[data-action="dock-summon-clear"]');
+          const summon=page.locator('[data-action="dock-summon-enabled"]');
+          const choice=page.locator('[data-dock-summon-mode-row]');
+          const edgeMode=choice.locator('[data-dock-summon-mode="edge"]');
+          const shortcutMode=choice.locator('[data-dock-summon-mode="shortcut"]');
+          const hint=page.locator('[data-dock-summon-edge-hint]');
+          assert.ok(await recorder.isHidden());
+          assert.ok(await choice.isHidden());
+          assert.ok(await hint.isHidden());
+          assert.equal(await page.locator('details.settings-group > summary').count(),0);
+          await summon.click();await page.evaluate(()=>runningAreaFixture.reply());
+          assert.equal(await shortcutMode.getAttribute('aria-pressed'),'true');
+          assert.ok(await recorder.isVisible());assert.match(await recorder.innerText(),/Insert/i);
+          await edgeMode.click();
+          assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|summonMode|edge');
+          await page.evaluate(()=>runningAreaFixture.reply());
+          assert.equal(await edgeMode.getAttribute('aria-pressed'),'true');
+          assert.ok(await recorder.isHidden());assert.ok(await hint.isVisible());
+          assert.equal(await hint.innerText(),language==='en'
+            ?'Move the pointer to the screen edge where the Dock is placed to show it.'
+            :'鼠标滑动到 Dock 所在的屏幕边缘即可唤出。');
+          assert.equal(await choice.locator('button').evaluateAll(buttons=>buttons.every(button=>
+            getComputedStyle(button).flexShrink==='0'&&button.scrollWidth<=button.clientWidth)),true,
+          'both segmented labels fit between the buttons');
+          await choice.locator('..').screenshot({path:path.join(harness.output,`dock-running-${language}-${width}-summon-edge.png`)});
+          await summon.click();await page.evaluate(()=>runningAreaFixture.reply());
+          assert.ok(await choice.isHidden());assert.ok(await hint.isHidden());
+          await summon.click();await page.evaluate(()=>runningAreaFixture.reply());
+          assert.equal(await edgeMode.getAttribute('aria-pressed'),'true');
+          await shortcutMode.click();
+          assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|summonMode|shortcut');
+          await page.evaluate(()=>runningAreaFixture.reply());
+          assert.ok(await hint.isHidden());
+          assert.ok(await recorder.isVisible());assert.match(await recorder.innerText(),/Insert/i);
+          await recorder.click();await recorder.press('Control+Alt+K');
+          assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|summonShortcut|843');
+          await page.evaluate(()=>runningAreaFixture.reply());assert.match(await recorder.innerText(),/K/);
+          await clear.click();assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|summonShortcut|0');
+          await page.evaluate(()=>runningAreaFixture.reply());assert.ok(await clear.isHidden());
+          report.cases.push('summon off by default, saved edge selection and hint, retained shortcut recorded and cleared');
+        };
         await page.goto(harness.origin);await openSettings();
+        if(process.env.LUME_DOCK_SUMMON_ONLY==='1'){
+          await checkSummon();
+          assert.deepEqual(errors,[]);
+          report.passed=true;
+          return;
+        }
         if(resetOnly){
           const preview=page.locator('[data-dock-running-style]').getByRole('button',{
             name:language==='en'?'Preview':'预览',exact:true,
@@ -222,17 +270,7 @@ test('Dock running-area switch uses the real page, acknowledgement and saved sta
         }
         await capture('reflection');await openSettings();
 
-        const recorder=page.locator('[data-dock-summon-shortcut]'),clear=page.locator('[data-action="dock-summon-clear"]');
-        assert.ok(await recorder.isHidden());
-        assert.equal(await page.locator('details.settings-group > summary').count(),0);
-        await page.locator('[data-action="dock-summon-enabled"]').click();await page.evaluate(()=>runningAreaFixture.reply());
-        assert.ok(await recorder.isVisible());assert.match(await recorder.innerText(),/Insert/i);
-        await recorder.click();await recorder.press('Control+Alt+K');
-        assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|summonShortcut|843');
-        await page.evaluate(()=>runningAreaFixture.reply());assert.match(await recorder.innerText(),/K/);
-        await clear.click();assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|summonShortcut|0');
-        await page.evaluate(()=>runningAreaFixture.reply());assert.ok(await clear.isHidden());
-        report.cases.push('summon off by default, shortcut recorded and cleared');
+        await checkSummon();
 
         await toggle.click();
         assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|showRunning|false');

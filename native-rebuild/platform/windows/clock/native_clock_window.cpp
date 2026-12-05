@@ -10,7 +10,6 @@
 #include "platform/windows/widget_ui/widget_snap_protocol.h"
 #include "platform/windows/widget_ui/desktop_level.h"
 #include <algorithm>
-#include <vector>
 #include <cstring>
 #include <utility>
 
@@ -157,7 +156,7 @@ bool NativeClockWindow::Paint() {
     // Without a glass surface behind it the body draws its own dark card.
     const bool fallback=appearance_.material!=clock::kMaterialNone && material_.State()==WidgetMaterialState::TransparentFallback;
     renderer_->SetGlassScope(glassScope_);
-    if(!renderer_->Render(style_,appearance_,time,dpi_,bitmap,fallback)) return false;
+    if(!renderer_->Render(style_,appearance_,time,dpi_,bitmap,fallback,true)) return false;
     const auto guides=snapEdges_|dragSnap_.Edges();
     widget_snap::DrawBitmapEdges(bitmap.pixels,bitmap.width,bitmap.height,guides,static_cast<unsigned>(std::max(1,MulDiv(2,static_cast<int>(dpi_),96))));
     widget_snap::SetEdges(window_,guides);
@@ -175,37 +174,6 @@ bool NativeClockWindow::Paint() {
     bool success=false;
     if(memory && dib && pixels) {
         std::memcpy(pixels,bitmap.pixels.data(),bitmap.pixels.size()*4);
-        // A nearly transparent hit surface lets dragging/right-click work between
-        // the glyphs, but only close to them: the rest of the window's box stays
-        // fully clear, so the Dock or desktop icons under it keep their clicks.
-        // A user-selected alpha of zero remains completely invisible/click-through.
-        if (!bitmap.panel && (!appearance_.customColor || appearance_.alpha != 0)) {
-            auto* hitPixels=static_cast<std::uint32_t*>(pixels);
-            const int w=size_.cx,h=size_.cy,reach=std::max(1,MulDiv(8,static_cast<int>(dpi_),96));
-            // Box dilation of the drawn pixels: rows first, then columns.
-            std::vector<unsigned char> drawn(static_cast<std::size_t>(w)*h),close(drawn.size());
-            for (std::size_t index=0;index<drawn.size();++index) drawn[index]=(hitPixels[index]>>24)!=0;
-            for (int y=0;y<h;++y) {
-                int last=-reach-1;
-                for (int x=0;x<w;++x) if (drawn[static_cast<std::size_t>(y)*w+x]) last=x;
-                    else if (x-last<=reach) close[static_cast<std::size_t>(y)*w+x]=1;
-                last=w+reach+1;
-                for (int x=w-1;x>=0;--x) if (drawn[static_cast<std::size_t>(y)*w+x]) last=x;
-                    else if (last-x<=reach) close[static_cast<std::size_t>(y)*w+x]=1;
-            }
-            for (std::size_t index=0;index<drawn.size();++index) drawn[index]=drawn[index]||close[index];
-            std::fill(close.begin(),close.end(),static_cast<unsigned char>(0));
-            for (int x=0;x<w;++x) {
-                int last=-reach-1;
-                for (int y=0;y<h;++y) if (drawn[static_cast<std::size_t>(y)*w+x]) last=y;
-                    else if (y-last<=reach) close[static_cast<std::size_t>(y)*w+x]=1;
-                last=h+reach+1;
-                for (int y=h-1;y>=0;--y) if (drawn[static_cast<std::size_t>(y)*w+x]) last=y;
-                    else if (last-y<=reach) close[static_cast<std::size_t>(y)*w+x]=1;
-            }
-            for (std::size_t index=0;index<drawn.size();++index)
-                if ((hitPixels[index]>>24)==0 && (drawn[index]||close[index])) hitPixels[index]=0x01000000u;
-        }
         const HGDIOBJ previous=SelectObject(memory,dib);
         POINT source{};
         BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};

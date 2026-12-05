@@ -34,6 +34,10 @@ const masterSelectors=components.map(({scope})=>`[data-action="${action(scope)}"
 
 function componentMessage(scope,enabled,{error='',applied=false}={}) {
   const preferences={...initialState()[scope],enabled};
+  if(['performance','almanac','weather'].includes(scope)){
+    preferences.instance??=1;preferences.instances??=1;
+  }
+  if(scope==='spectrum')Object.assign(preferences,{color:'#ffffff',instance:1,instances:1});
   if(scope!=='clock')preferences.running=enabled&&!error;
   const common={version:1,error,loadStatus:'loaded',result:applied?'applied':'snapshot',saved:applied&&!error};
   if(scope==='clock')return {version:1,type:'settings',clock:preferences,error,saved:!error};
@@ -48,7 +52,8 @@ function componentMessage(scope,enabled,{error='',applied=false}={}) {
     entries:0,pendingCleanup:0};
   if(scope==='organizer')preferences.collections=preferences.collections.map(item=>
     ({...item,enabled,running:preferences.running}));
-  const weather=scope==='weather'?{loading:false,weatherError:'',cacheWriteFailed:false,hasWeather:false,systemLocation:'unknown'}:{};
+  const weather=scope==='weather'?{loading:false,weatherError:'',cacheWriteFailed:false,hasWeather:false,
+    systemLocation:'unknown',instance:1,instances:1}:{};
   return {...common,type:`${scope}-state`,...preferences,materialStatus:'inactive',...weather};
 }
 
@@ -76,6 +81,7 @@ function nativePayload() {
 function installNativeFixture({messages,initial}) {
   const listeners=new Set(),commands=[],received=[],unexpected=[],pending=new Map();
   const enabled=Object.fromEntries(Object.keys(messages).map(scope=>[scope,false]));
+  let organizerSnapshots=[];
   let revision=0;
   const receive=message=>{
     received.push(message);
@@ -92,6 +98,10 @@ function installNativeFixture({messages,initial}) {
       pending.delete(scope);
       enabled[scope]=value;
       emit(scope,'snapshot');
+    },
+    organizerInstances(snapshots) {
+      organizerSnapshots=structuredClone(snapshots);
+      receive(organizerSnapshots[0]);
     },
     navigate(scope,section) {receive({version:1,type:'navigate',page:scope,...(section?{section}:{})});},
     reply(scope,fail=false) {
@@ -115,10 +125,14 @@ function installNativeFixture({messages,initial}) {
         });
         return;
       }
-      const match=typeof command==='string'&&/^v1\|([^|]+)\|enabled\|(true|false)$/.exec(command);
+      let match=typeof command==='string'&&/^v1\|([^|]+)\|enabled\|(true|false)$/.exec(command);
       if(match&&Object.hasOwn(messages,match[1])) {
         if(pending.has(match[1]))throw new Error(`${match[1]} 重复发送忙碌中的启停命令`);
         pending.set(match[1],match[2]==='true');
+      } else if((match=typeof command==='string'&&/^v1\|organizer\|instance\|([1-9]\d*)$/.exec(command))) {
+        const snapshot=organizerSnapshots[Number(match[1])-1];
+        if(snapshot)receive(snapshot);
+        else unexpected.push(command);
       } else if(command?.action==='snapshot'&&['app-settings','account'].includes(command.scope)) {
         queueMicrotask(()=>receive(initial.find(message=>message.type===`${command.scope}-state`)));
       } else if(!['v1|window|dropzone-none','v1|window|drag'].includes(command))unexpected.push(command);

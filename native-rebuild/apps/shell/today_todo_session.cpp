@@ -17,7 +17,7 @@ namespace lume::shell {
 using namespace platform::windows;
 namespace {
 // It can be dragged narrower than the other widgets, down to 220 DIP.
-constexpr widget::Limits Limits{320,152,220,152,720,720};
+constexpr widget::Limits Limits{400,190,220,152,720,720};
 constexpr UINT_PTR DateTimer=0xA11;
 
 }
@@ -43,7 +43,7 @@ struct TodayTodoSession::Impl {
         if(root!=this)return root->State(applied,saved);
         auto visibleError=error;
         if(visibleError.empty())for(const auto& child:children)if(child&&child->prefs.enabled&&!child->error.empty()){visibleError=child->error;break;}
-        auto json=widget_session::StateJson({"todayTodo",Enabled(),Running(),prefs.locked,prefs.solid?"solid":prefs.frosted?"frosted-glass":"liquid-glass",window.MaterialState(),loaded.state,visibleError,prefs.width,prefs.height,applied,saved&&visibleError.empty()});
+        auto json=widget_session::StateJson({"todayTodo",Enabled(),Running(),prefs.locked,prefs.transparent?"none":prefs.solid?"solid":prefs.frosted?"frosted-glass":"liquid-glass",window.MaterialState(),loaded.state,visibleError,prefs.width,prefs.height,applied,saved&&visibleError.empty()});
         json.pop_back();
         return json+L",\"color\":\""+widget_session::ColorText(prefs.panelColor)+L"\"}";
     }
@@ -135,9 +135,10 @@ struct TodayTodoSession::Impl {
         switch(command){
             case ui::PageCommand::TodayTodoEnable:next.enabled=true;break;
             case ui::PageCommand::TodayTodoDisable:next.enabled=false;break;
-            case ui::PageCommand::TodayTodoLiquidGlass:next.frosted=false;next.solid=false;break;
-            case ui::PageCommand::TodayTodoFrostedGlass:next.frosted=true;next.solid=false;break;
-            case ui::PageCommand::TodayTodoSolid:next.solid=true;break;
+            case ui::PageCommand::TodayTodoLiquidGlass:next.frosted=false;next.transparent=false;next.solid=false;break;
+            case ui::PageCommand::TodayTodoFrostedGlass:next.frosted=true;next.transparent=false;next.solid=false;break;
+            case ui::PageCommand::TodayTodoSolid:next.solid=true;next.transparent=false;break;
+            case ui::PageCommand::TodayTodoMaterialNone:next.frosted=false;next.transparent=true;next.solid=false;break;
             case ui::PageCommand::TodayTodoReset:next=widget::Defaults(Limits);next.enabled=prefs.enabled;break;
             default:return {};
         }
@@ -151,9 +152,10 @@ struct TodayTodoSession::Impl {
         if(root==this)for(auto& child:children)if(child){
             auto value=child->prefs;
             if(command==ui::PageCommand::TodayTodoDisable)value.enabled=false;
-            else if(command==ui::PageCommand::TodayTodoLiquidGlass){value.frosted=false;value.solid=false;}
-            else if(command==ui::PageCommand::TodayTodoFrostedGlass){value.frosted=true;value.solid=false;}
-            else if(command==ui::PageCommand::TodayTodoSolid)value.solid=true;
+            else if(command==ui::PageCommand::TodayTodoLiquidGlass){value.frosted=false;value.transparent=false;value.solid=false;}
+            else if(command==ui::PageCommand::TodayTodoFrostedGlass){value.frosted=true;value.transparent=false;value.solid=false;}
+            else if(command==ui::PageCommand::TodayTodoSolid){value.solid=true;value.transparent=false;}
+            else if(command==ui::PageCommand::TodayTodoMaterialNone){value.frosted=false;value.transparent=true;value.solid=false;}
             else continue;
             if(!apply(*child,value)){saved=false;break;}
         }
@@ -169,9 +171,10 @@ struct TodayTodoSession::Impl {
         if(!target||target->stopped||target->applying)return {};
         auto next=target->prefs;
         switch(command){
-            case ui::PageCommand::TodayTodoLiquidGlass:next.frosted=false;next.solid=false;break;
-            case ui::PageCommand::TodayTodoFrostedGlass:next.frosted=true;next.solid=false;break;
-            case ui::PageCommand::TodayTodoSolid:next.solid=true;break;
+            case ui::PageCommand::TodayTodoLiquidGlass:next.frosted=false;next.transparent=false;next.solid=false;break;
+            case ui::PageCommand::TodayTodoFrostedGlass:next.frosted=true;next.transparent=false;next.solid=false;break;
+            case ui::PageCommand::TodayTodoSolid:next.solid=true;next.transparent=false;break;
+            case ui::PageCommand::TodayTodoMaterialNone:next.frosted=false;next.transparent=true;next.solid=false;break;
             default:return {};
         }
         const bool saved=target->Apply(next);return State(true,saved);
@@ -180,9 +183,10 @@ struct TodayTodoSession::Impl {
         if(stopped||applying)return;
         // Children read the root's port, including those created after it was set.
         const auto request=root->materialSelection;
-        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Solid)){
+        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Solid||action==WidgetAction::Transparent)){
             request(action==WidgetAction::Liquid?ui::PageCommand::TodayTodoLiquidGlass:
-                action==WidgetAction::Frosted?ui::PageCommand::TodayTodoFrostedGlass:ui::PageCommand::TodayTodoSolid,window.Handle());return;
+                action==WidgetAction::Frosted?ui::PageCommand::TodayTodoFrostedGlass:
+                action==WidgetAction::Solid?ui::PageCommand::TodayTodoSolid:ui::PageCommand::TodayTodoMaterialNone,window.Handle());return;
         }
         if(action==WidgetAction::Settings){if(openSettings)openSettings();return;}
         const auto next=widget_session::ActionPreferences(action,prefs,bounds,Limits,true);
@@ -312,7 +316,7 @@ struct TodayTodoSession::Impl {
         POINT local=point;ScreenToClient(hwnd,&local);const auto dpi=GetDpiForWindow(hwnd);const float scale=96.f/(dpi?dpi:96);
         CheckDate();Refresh();const auto selected=view.TaskAt(view.Hit(local.x*scale,local.y*scale));
         const auto scope=view.Scope();const auto day=view.Date();
-        menuOpen=true;const auto command=LumeWidgetMenu::ShowTodayTodo(hwnd,point,selected.has_value(),view.Writable(),CanCreate(),prefs.frosted,prefs.locked,prefs.solid);menuOpen=false;
+        menuOpen=true;const auto command=LumeWidgetMenu::ShowTodayTodo(hwnd,point,selected.has_value(),view.Writable(),CanCreate(),prefs.frosted,prefs.locked,prefs.solid,prefs.transparent);menuOpen=false;
         if(stopped||!window.Handle()||!prefs.enabled)return;
         if(command==52){OpenEditor();return;}
         if(command==53){root->NewList(*this);return;}
@@ -329,6 +333,7 @@ struct TodayTodoSession::Impl {
             case 8:Native(WidgetAction::Liquid,window.Bounds());break;
             case 9:Native(WidgetAction::Frosted,window.Bounds());break;
             case 20:Native(WidgetAction::Solid,window.Bounds());break;
+            case 7:Native(WidgetAction::Transparent,window.Bounds());break;
             case 10:Native(WidgetAction::Reset,window.Bounds());break;
             case 11:Native(WidgetAction::Settings,window.Bounds());break;
             case 12:Native(WidgetAction::Lock,window.Bounds());break;

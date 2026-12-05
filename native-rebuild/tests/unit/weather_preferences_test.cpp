@@ -18,7 +18,7 @@ struct Files:settings::IFileStore {
 }
 int main(){
     weather::Preferences p,read;std::string text;
-    Expect(p.city=="auto"&&!p.window.enabled&&p.window.width==320&&p.window.height==152,"original defaults");
+    Expect(p.city=="auto"&&!p.window.enabled&&p.window.width==400&&p.window.height==190,"enlarged defaults");
     p.city="shanghai";p.window.enabled=true;p.window.x=-800;p.window.placed=true;
     Expect(weather::EncodePreferences(p,text)&&weather::DecodePreferences(text,read)&&read.city=="shanghai"&&read.window.x==-800,"atomic city and geometry roundtrip");
     p.style=3;Expect(weather::EncodePreferences(p,text)&&weather::DecodePreferences(text,read)&&read.style==3,"style roundtrip");

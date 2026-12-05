@@ -95,8 +95,8 @@ int main(){
         // Tooltip rectangles are in DIP, mouse messages in pixels.
         const auto hwnd=session.Handle();const unsigned dpi=GetDpiForWindow(hwnd);
         RECT rect{};GetClientRect(hwnd,&rect);
-        Expect(rect.right==MulDiv(320,static_cast<int>(dpi),96)&&rect.bottom==MulDiv(152,static_cast<int>(dpi),96),
-            "original weather default is 320x152 DIP at the window DPI");
+        Expect(rect.right==MulDiv(400,static_cast<int>(dpi),96)&&rect.bottom==MulDiv(190,static_cast<int>(dpi),96),
+            "weather default is 400x190 DIP at the window DPI");
         TTTOOLINFOW overview{};overview.cbSize=TTTOOLINFOW_V2_SIZE;overview.hwnd=hwnd;overview.uId=1;
         Expect(SendMessageW(tip,TTM_GETTOOLINFOW,0,reinterpret_cast<LPARAM>(&overview))!=FALSE,
             "weather overview hover region remains registered");

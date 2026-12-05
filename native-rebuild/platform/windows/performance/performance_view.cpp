@@ -26,7 +26,7 @@ std::wstring PerformanceMemory(const performance::Snapshot& s){
 }
 namespace {
 // Three ring gauges (CPU, memory, GPU) with the network rates on a line below.
-// Laid out on the 320x152 strip and enlarged, centred, on a bigger window.
+// Laid out on the 400x190 strip and enlarged, centred, on a bigger window.
 void DrawGauges(WidgetCanvas& c,float width,float height,const performance::Snapshot& s,const PerformanceLook& look,float alpha){
     const float k=std::clamp(std::min(width/320,height/152),.45f,3.f);
     const float left=(width-320*k)/2,top=(height-152*k)/2;
@@ -97,7 +97,7 @@ void DrawPerformance(WidgetCanvas& c,float width,float height,const std::optiona
     if(look.style==2){DrawGauges(c,width,height,s,look,alpha);return;}
     if(look.style==3){DrawRings(c,width,height,s,look,alpha);return;}
     if(height<196){
-        // The 320x152 strip every rectangular widget starts with: the same four
+        // The 400x190 strip every rectangular widget starts with: the same four
         // readings in two rows, each a label, its value, a meter and a caption.
         const float pad=18,gap=22,column=(width-2*pad-gap)/2,top=13,title=18,rowGap=8;
         const float first=top+title+7,row=(height-first-12-rowGap)/2;

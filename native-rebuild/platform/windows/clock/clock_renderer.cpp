@@ -13,11 +13,6 @@
 
 namespace lume::platform::windows {
 namespace {
-// Side of a square card clock in DIP: the height of the 320x152 widgets, so a
-// card snapped beside one lines up with it.
-constexpr float kCardSize=152.0f;
-// The strip every rectangular widget starts with; the text styles sit centred on it.
-constexpr float kStripWidth=320.0f,kStripHeight=152.0f;
 template<class T> class Com {
 public:
     ~Com() { if (value_) value_->Release(); }
@@ -88,8 +83,9 @@ private:
     std::vector<std::wstring> files_;
 };
 
-const wchar_t* const kFontFiles[]={L"Quicksand.otf",L"Allura.otf"};
-const wchar_t* const kFamilies[]={L"Quicksand",L"Allura"};
+const wchar_t* const kFontFiles[]={L"GeosansLight.ttf",L"Ruthligos.ttf",L"Quicksand.otf",
+    L"Anurati.otf",L"Allura.otf",L"Futurist Fixed-width.ttf"};
+const wchar_t* const kFamilies[]={L"GeosansLight",L"Ruthligos",L"Quicksand",L"Anurati",L"Allura",L"Futurist Fixed-width"};
 
 std::filesystem::path FontDirectory() {
     wchar_t module[32768]{};
@@ -229,7 +225,7 @@ bool DrawCard(IDWriteFactory* write, ID2D1Factory* factory, ID2D1RenderTarget* t
     };
     blade(hours*30,reach*0.62f,6.4f);
     blade(minutes*6,reach,5.0f);
-    const auto red=D2D1::ColorF(1.0f,0.27f,0.23f,1);
+    const auto red=D2D1::ColorF(1.0f,0.27f,0.23f,opacity);
     hand(seconds*6,reach+5,13,1.5f,red);
     brush->SetColor(tint(1));
     target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(center*unit,center*unit),4.2f*unit,4.2f*unit),brush.get());
@@ -285,7 +281,7 @@ bool ClockRenderer::Initialize() {
     candidate->registered=true;
     const int key=1;
     if (FAILED(candidate->write->CreateCustomFontCollection(candidate->loader,&key,sizeof(key),candidate->collection.put()))) return false;
-    // DirectWrite otherwise silently substitutes a system face. Require the bundled families.
+    // DirectWrite otherwise silently substitutes a system face. Require every original family.
     for (const auto* family:kFamilies) {
         UINT32 index=0; BOOL exists=FALSE;
         if (FAILED(candidate->collection->FindFamilyName(family,&index,&exists)) || !exists) return false;
@@ -295,7 +291,7 @@ bool ClockRenderer::Initialize() {
 }
 
 bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearance,
-                           const SYSTEMTIME& time, unsigned dpi, ClockBitmap& bitmap, bool fallbackPanel) {
+                           const SYSTEMTIME& time, unsigned dpi, ClockBitmap& bitmap, bool fallbackPanel, bool interactive) {
     if (!clock::ValidAppearance(appearance) || clock::Index(style)>=clock::kStyleCount || dpi<48 || dpi>768 ||
         time.wMonth<1 || time.wMonth>12 || time.wDayOfWeek>6 || time.wHour>23 || time.wMinute>59 || time.wSecond>59 || !Initialize()) return false;
     const float scale=static_cast<float>(appearance.scale)/100.0f;
@@ -307,10 +303,12 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     // letters close up so the weekday can be set large.
     const float designWidth=style==clock::Style::Welfare ? 360.0f : style==clock::Style::Mond ? 430.0f : modern ? 440.0f : 520.0f;
     const float designHeight=style==clock::Style::Welfare ? 150.0f : style==clock::Style::Mond ? 165.0f : modern ? 152.0f : 225.0f;
-    const float stripWidth=kStripWidth*scale,stripHeight=kStripHeight*scale;
-    float unit=card ? scale : scale*std::min((kStripWidth-32.0f)/designWidth,(kStripHeight-28.0f)/designHeight);
-    float width=card ? kCardSize*scale : designWidth*unit;
-    float height=card ? kCardSize*scale : designHeight*unit;
+    const float baseWidth=appearance.legacySize ? 320.0f : 400.0f;
+    const float baseHeight=appearance.legacySize ? 152.0f : 190.0f;
+    const float stripWidth=baseWidth*scale,stripHeight=baseHeight*scale;
+    float unit=card ? scale : scale*std::min((baseWidth-32.0f)/designWidth,(baseHeight-28.0f)/designHeight);
+    float width=card ? stripHeight : designWidth*unit;
+    float height=card ? stripHeight : designHeight*unit;
     struct Line { Com<IDWriteTextLayout> layout; D2D1_COLOR_F tint{}; float y=0; };
     std::vector<std::unique_ptr<Line>> lines;
     // How far the ink reaches past each side of the design box; negative
@@ -330,9 +328,7 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
         const float opacity=static_cast<float>(alpha*(appearance.customColor ? appearance.alpha : 255))/(255.0f*255.0f);
         const auto tint=D2D1::ColorF(static_cast<float>((rgb>>16)&255)/255.0f,static_cast<float>((rgb>>8)&255)/255.0f,
                                     static_cast<float>(rgb&255)/255.0f,opacity);
-        auto* const bundled = std::wcscmp(family,L"Quicksand")==0 || std::wcscmp(family,L"Allura")==0
-            ? state_->collection.get() : nullptr;
-        if (FAILED(state_->write->CreateTextFormat(family,bundled,weight,
+        if (FAILED(state_->write->CreateTextFormat(family,modern ? nullptr : state_->collection.get(),weight,
             DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,points*(4.0f/3.0f)*unit,L"en-US",format.put()))) { success=false; return; }
         format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -360,18 +356,18 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     const auto seconds=[&] { return reference ? std::wstring(L"00:00:00") : time24+L":"+Two(time.wSecond); };
     const auto compose=[&] {
     if (style==clock::Style::Welfare) {
-        line(time24,L"Segoe UI Light",40,50,1,0xffffff,255);
-        line(Two(time.wDay)+L" "+month,L"Segoe UI Light",20,105,1,0xffffff,255);
-        line(day,L"Georgia",70,0,1,0xffffff,90);
+        line(time24,L"GeosansLight",40,50,1,0xffffff,255);
+        line(Two(time.wDay)+L" "+month,L"GeosansLight",20,105,1,0xffffff,255);
+        line(day,L"Ruthligos",70,0,1,0xffffff,90);
     } else if (style==clock::Style::Mond) {
-        line(Upper(day),L"Segoe UI",40*1.06f,0,5,0xffffff,255);
+        line(Upper(day),L"Anurati",40*1.06f,0,5,0xffffff,255);
         line(Upper(Two(time.wDay)+L"  "+month+L",  "+std::to_wstring(time.wYear)+L"."),L"Quicksand",19*1.06f,72*1.06f,0,0xffffff,255);
         line(L"- "+time24+L" -",L"Quicksand",21*1.06f,116*1.06f,0,0xffffff,255);
     } else if (style==clock::Style::InsideDream) {
         line(day,L"Allura",480*0.2f,0,0,0xffffff,255);
-        line(Upper(Two(time.wDay)+L" "+month+L","+std::to_wstring(time.wYear)+L"."),L"Consolas",60*0.2f,800*0.2f,-1,0xa8b5db,255);
+        line(Upper(Two(time.wDay)+L" "+month+L","+std::to_wstring(time.wYear)+L"."),L"Futurist Fixed-width",60*0.2f,800*0.2f,-1,0xa8b5db,255);
         line(Two(time.wHour%12==0 ? 12 : time.wHour%12)+L":"+Two(time.wMinute)+(time.wHour<12 ? L"|AM" : L"|PM"),
-             L"Consolas",80*0.2f,910*0.2f,0,0xffffff,255);
+             L"Futurist Fixed-width",80*0.2f,910*0.2f,0,0xffffff,255);
     } else if (style==clock::Style::Simple) {
         line(std::to_wstring(time.wMonth)+L"月"+std::to_wstring(time.wDay)+L"日 "+kWeekdays[time.wDayOfWeek],
              L"Microsoft YaHei UI",14,8,0,0xffffff,195,DWRITE_FONT_WEIGHT_SEMI_BOLD);
@@ -406,7 +402,7 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
             left=l; top=t; right=r; bottom=b;
         }
     }
-    const bool panel=card || appearance.material!=clock::kMaterialNone;
+    const bool panel=appearance.material!=clock::kMaterialNone;
     // The window is the strip itself (or the card); the text block is centred
     // on it by its ink, so a swash on one side does not push it off centre.
     const float pixelScale=static_cast<float>(dpi)/96.0f;
@@ -418,7 +414,8 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     bitmap.width=static_cast<unsigned>(std::ceil(fullWidth*pixelScale));
     bitmap.height=static_cast<unsigned>(std::ceil(fullHeight*pixelScale));
     bitmap.panel=panel;
-    bitmap.cornerRadius=panel ? std::min(widget_corner::Resolve(glassScope_,(card ? 34.0f : 22.0f)*scale,scale),
+    const bool hitBody=panel || (interactive && (!appearance.customColor || appearance.alpha!=0));
+    bitmap.cornerRadius=hitBody ? std::min(widget_corner::Resolve(glassScope_,(card ? 34.0f : 22.0f)*scale,scale),
         std::min(fullWidth,fullHeight)/2.0f) : 0.0f;
     Com<IWICBitmap> surface;
     Com<ID2D1RenderTarget> target;
@@ -445,8 +442,8 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     bitmap.pixels.resize(static_cast<std::size_t>(bitmap.width)*bitmap.height);
     if (FAILED(surface->CopyPixels(nullptr,bitmap.width*4,static_cast<UINT>(bitmap.pixels.size()*4),
         reinterpret_cast<BYTE*>(bitmap.pixels.data())))) return false;
-    if (panel) {
-        // The body catches the mouse everywhere, not only on the glyphs.
+    if (hitBody) {
+        // Layered windows ignore zero-alpha pixels. Use the same rounded hit area with or without glass.
         const float bodyWidth=static_cast<float>(bitmap.width),bodyHeight=static_cast<float>(bitmap.height),radius=bitmap.cornerRadius*pixelScale;
         for (unsigned y=0;y<bitmap.height;++y) for (unsigned x=0;x<bitmap.width;++x) {
             auto& pixel=bitmap.pixels[static_cast<std::size_t>(y)*bitmap.width+x];

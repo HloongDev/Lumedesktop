@@ -66,5 +66,6 @@ private:
     std::uint64_t nextClipId_=1;
     std::uint64_t AllocateClipId();
     bool TrimHistory();
+    void Changed(IslandClip* image);
 };
 }

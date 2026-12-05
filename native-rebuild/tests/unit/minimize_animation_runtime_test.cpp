@@ -21,6 +21,8 @@ namespace {
 constexpr UINT Action=WM_APP+180;
 constexpr UINT_PTR FirstPaintTimer=1;
 constexpr wchar_t FirstShowCloaked[]=L"Lume.Fixture.FirstShowCloaked";
+constexpr wchar_t AuxiliaryWindow[]=L"Lume.Fixture.AuxiliaryWindow";
+constexpr wchar_t WasActivated[]=L"Lume.Fixture.WasActivated";
 struct AtomicCreationState {volatile LONG pid=0;DWORD low=0,high=0;BOOL member=FALSE;};
 HANDLE observedJob=nullptr,observedProcess=nullptr;
 bool memberAtCreation=false,failExitWait=false;
@@ -412,6 +414,8 @@ Outline FixtureOutline(RECT bounds) {
             neck/shoulder,deviation/shoulder,true};
 }
 LRESULT CALLBACK Fixture(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
+    if (msg==WM_ACTIVATE && LOWORD(w)!=WA_INACTIVE && GetPropW(hwnd,AuxiliaryWindow))
+        SetPropW(hwnd,WasActivated,LongToHandle(1));
     if (msg==WM_WINDOWPOSCHANGED && (reinterpret_cast<WINDOWPOS*>(l)->flags&SWP_SHOWWINDOW) &&
         !GetPropW(hwnd,FirstShowCloaked)) {
         DWORD cloak=0;
@@ -454,6 +458,15 @@ LRESULT CALLBACK Fixture(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
                 ShowWindow(hwnd,SW_SHOWMINIMIZED);
                 ShowWindow(hwnd,SW_RESTORE);
                 break;
+            case 16: {
+                const auto auxiliary=CreateWindowExW(0,L"LumeMinimizeFixture",L"Lume auxiliary window",
+                    WS_OVERLAPPEDWINDOW,205,155,600,420,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+                if (!auxiliary) return 0;
+                SetPropW(auxiliary,AuxiliaryWindow,LongToHandle(1));
+                ShowWindow(auxiliary,SW_SHOWNOACTIVATE);
+                UpdateWindow(auxiliary);
+                return reinterpret_cast<LRESULT>(auxiliary);
+            }
             case 12: {
                 // Like QQ Music's shadow: an owned layered popup with a border.
                 HWND shadow=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT,L"STATIC",L"shadow",
@@ -475,7 +488,10 @@ LRESULT CALLBACK Fixture(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         }
         return 0;
     }
-    if (msg==WM_DESTROY) {PostQuitMessage(0);return 0;}
+    if (msg==WM_DESTROY) {
+        if (!GetPropW(hwnd,AuxiliaryWindow)) PostQuitMessage(0);
+        return 0;
+    }
     return DefWindowProcW(hwnd,msg,w,l);
 }
 int Child(const wchar_t* title) {
@@ -713,6 +729,45 @@ int wmain(int argc,wchar_t** argv) {
         Check(!IsIconic(target) && IsZoomed(target) && Read(shared->restored)==restoredBeforeQQ+1 &&
               Read(shared->failed)==failedBeforeQQ,"redundant minimize keeps the prepared restore alive");
         play(5,"unmaximize");
+
+        // An app may dispose of a background auxiliary window while restoring
+        // its main window. A program match alone must not animate that close.
+        play(1,"minimize main window before auxiliary window replacement");
+        table.count=0;
+        publisher.Publish(monitor,table);
+        const auto auxiliary=reinterpret_cast<HWND>(SendMessageW(target,Action,16,0));
+        Check(auxiliary && IsWindowVisible(auxiliary),"show same-process auxiliary window without activating it");
+        table.count=1;
+        publisher.Publish(monitor,table);
+        const auto beforeReplacementFrame=Read(shared->dockFrames),beforeReplacementClose=Read(shared->dockClosed),
+            beforeReplacementMinimize=Read(shared->minimized),beforeReplacementRestore=Read(shared->restored),
+            beforeReplacementComplete=Read(shared->dockCompleted);
+        Check(publisher.RecordClick(clickProgram,reinterpret_cast<UINT_PTR>(target),anchor),
+              "record Dock click for the main window");
+        Check(SendMessageTimeoutW(target,dock_animation::ActivatedMessage(),0,0,SMTO_ABORTIFHUNG,250,nullptr)!=0 &&
+              SendMessageTimeoutW(target,Action,5,0,SMTO_ABORTIFHUNG,250,nullptr)!=0,
+              "start restoring the main window from the Dock");
+        Check(Until([&]{return Read(shared->dockFrames)>beforeReplacementFrame;}),
+              "the main window restore starts presenting frames");
+        std::cout<<"dock auxiliary close foreground="<<(GetForegroundWindow()==auxiliary)
+                 <<" ever_activated="<<(GetPropW(auxiliary,WasActivated)!=nullptr)<<std::endl;
+        Check(GetForegroundWindow()!=auxiliary && !GetPropW(auxiliary,WasActivated),
+              "the auxiliary window stays in the background");
+        SendMessageW(auxiliary,Action,8,0);
+        Check(Until([&]{return Read(shared->dockCompleted)>beforeReplacementComplete && !ActiveWorkers(*shared);}),
+              "the main window restore completes");
+        DWORD replacementCloak=99;
+        Check(!IsWindow(auxiliary) && IsWindowVisible(target) && !IsIconic(target) &&
+              SUCCEEDED(DwmGetWindowAttribute(target,DWMWA_CLOAKED,&replacementCloak,sizeof(replacementCloak))) &&
+              !replacementCloak,"the main window stays visible after the auxiliary window closes");
+        std::cout<<"dock auxiliary replacement restored="<<Read(shared->restored)-beforeReplacementRestore
+                 <<" minimized="<<Read(shared->minimized)-beforeReplacementMinimize
+                 <<" closed="<<Read(shared->dockClosed)-beforeReplacementClose
+                 <<" completed="<<Read(shared->dockCompleted)-beforeReplacementComplete<<std::endl;
+        Check(Read(shared->restored)==beforeReplacementRestore+1 && Read(shared->minimized)==beforeReplacementMinimize &&
+              Read(shared->dockClosed)==beforeReplacementClose && Read(shared->dockCompleted)==beforeReplacementComplete+1,
+              "background auxiliary close does not play a second animation");
+
         RECT bounds{};GetWindowRect(target,&bounds);
         const RECT covered{bounds.left+56,bounds.top+56,bounds.left+112,bounds.top+112};
         SetWindowPos(icon,HWND_NOTOPMOST,covered.left,covered.top,56,56,SWP_NOACTIVATE);
@@ -760,6 +815,11 @@ int wmain(int argc,wchar_t** argv) {
         Check(IsWindowVisible(blank) && GetPropW(blank,FirstShowCloaked)==LongToHandle(1) &&
               SUCCEEDED(DwmGetWindowAttribute(blank,DWMWA_CLOAKED,&cloak,sizeof(cloak))) &&
               !cloak && Read(shared->dockFrames)==frames,"blank launch hands off to the visible native window without replay");
+        SendMessageW(target,Action,11,0);
+        GUITHREADINFO threadInfo{sizeof(threadInfo)};
+        GetGUIThreadInfo(tid,&threadInfo);
+        std::cout<<"dock normal close foreground="<<(GetForegroundWindow()==target)
+                 <<" thread_active="<<(threadInfo.hwndActive==target)<<std::endl;
         play(8,"close");
         Check(Read(shared->dockClosed)==1 && Read(shared->dockZoomed)>=2,"separate close and zoom paths");
         UnmapViewOfFile(shared);CloseHandle(mapping);

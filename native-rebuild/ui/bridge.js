@@ -17,14 +17,14 @@ import {validMusicLibraryCommand,validMusicLibraryMessage} from './music-library
 import {validMusicDesktopCommand,validMusicDesktopMessage} from './music-desktop.js';
 import {validNotesCommand,validNotesMessage} from './notes.js';
 import {validRadialShortcut,validRadialState} from './radial.js';
-import {validDockState,validDockSummonShortcut} from './dock.js';
+import {validDockState,validDockSummonMode,validDockSummonShortcut} from './dock.js';
 import {validIslandState,validIslandPreview} from './dynamic-island.js';
 import {validIslandNotificationCommand,validIslandNotificationState} from './island-notifications-protocol.js';
 import {validExpandedLayout} from './expanded-widgets.js';
 // "sevenSegment" and "pixel" are retired: the host shows "simple" for them.
 const styles = ["welfare", "mond", "insideDream", "simple", "largeDate", "analogClassic", "digitalCard", "analogMinimal", "analogSquare", "cityCard"];
 const themes = ["spacious", "split", "todo", "island", "tile", "grid", "countdown", "remaining"];
-const materials = ["liquid-glass", "frosted-glass"];
+const materials = ["liquid-glass", "frosted-glass", "none"];
 // The time widget can also sit bare on the desktop.
 const clockMaterials = ["none", ...materials];
 // The calendar also has an opaque "solid" panel.
@@ -43,7 +43,11 @@ const hexColor = value => typeof value === "string" && /^#[0-9a-f]{6}$/.test(val
 const styleIn = (value,count) => typeof value==="string" && /^[1-9]d?$/.test(value) && Number(value)<=count;
 const pomodoroStyleCount = 2, countdownStyleCount = 3;
 const countdownPresets = ["custom","newYear","springFestival","labourDay","dragonBoat","midAutumn","nationalDay","christmas"];
-const validInstances = m => integerIn(m.instances,1,16) && integerIn(m.instance,1,m.instances);
+const organizerMaxCollections = 64;
+const organizerMaxTitleLength = 80;
+const organizerCollectionId = value => typeof value === "string" &&
+  (value === "default" || value.length === 36 && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value));
+const validInstances = (m,max=16) => integerIn(m.instances,1,max) && integerIn(m.instance,1,m.instances);
 const exactKeys = (value, required, optional = []) => value && typeof value === "object" && !Array.isArray(value) &&
   required.every(key => Object.hasOwn(value,key)) && Object.keys(value).every(key => required.includes(key) || optional.includes(key));
 const wallpaperId = value => {
@@ -399,7 +403,7 @@ export function validHostMessage(m) {
   if (m.type === "navigate") return m.page === "applicationSettings"
     ? exactKeys(m,["version","type","page","section"]) && ["general","user","autostart","diagnostics","support","about"].includes(m.section)
     : m.page==='dynamicIsland'?exactKeys(m,['version','type','page'],['section'])&&
-      (!Object.hasOwn(m,'section')||islandStyleWidgets.includes(m.section))
+      (!Object.hasOwn(m,'section')||m.section==='notifications'||islandStyleWidgets.includes(m.section))
     : m.page==='radial'?exactKeys(m,['version','type','page'],['section'])&&
       (!Object.hasOwn(m,'section')||m.section==='shortcut')
     : m.page==="music"&&m.section==="desktop"?exactKeys(m,["version","type","page","section"])
@@ -453,29 +457,31 @@ export function validHostMessage(m) {
   }
   if (m.type === "organizer-state") {
     const required=[...widgetKeys,"title","count","mode","layout","collections"];
-    const optional=["iconScale","iconSpacing","showNames","instance","instances","collectNew"];
+    const optional=["iconScale","iconSpacing","showNames","instance","instances","collectNew","selectedCollectionId"];
     if(!exactKeys(m,required,Object.keys(m).filter(key=>optional.includes(key))) ||
-      ((m.instance !== undefined || m.instances !== undefined) && !validInstances(m)) ||
+      ((m.instance !== undefined || m.instances !== undefined) && !validInstances(m,organizerMaxCollections)) ||
       (Object.hasOwn(m,"collectNew")&&typeof m.collectNew!=="boolean") ||
       (Object.hasOwn(m,"iconScale")&&!integerIn(m.iconScale,50,120)) ||
       (Object.hasOwn(m,"iconSpacing")&&!integerIn(m.iconSpacing,0,24)) ||
       (Object.hasOwn(m,"showNames")&&typeof m.showNames!=="boolean"))return false;
-    const title=value=>typeof value==="string"&&value.length>0&&[...value].length<=80;
+    const title=value=>typeof value==="string"&&value.length>0&&[...value].length<=organizerMaxTitleLength;
     const collapsed=m.mode==="collapsed";
     if(!validWidgetState(m,collapsed?44:216,120,["","runtime","save","rollback","editor","open","invalid","target","recycle","limit"],1200,720) ||
       (collapsed && (m.width!==260 || m.height!==44)) || !title(m.title) ||
       !integerIn(m.count,0,Number.MAX_SAFE_INTEGER) || !["expanded","collapsed"].includes(m.mode) || !["icons","list"].includes(m.layout) ||
-      !Array.isArray(m.collections) || m.collections.length<1 || m.collections.length>64)return false;
+      !Array.isArray(m.collections) || m.collections.length<1 || m.collections.length>organizerMaxCollections)return false;
     const ids=new Set();
     for(const collection of m.collections) {
       if(!exactKeys(collection,["id","title","enabled","running","count"]) ||
-        typeof collection.id!=="string" || (collection.id!=="default" && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(collection.id)) ||
+        !organizerCollectionId(collection.id) ||
         ids.has(collection.id) || !title(collection.title) || typeof collection.enabled!=="boolean" ||
         typeof collection.running!=="boolean" || !integerIn(collection.count,0,Number.MAX_SAFE_INTEGER))return false;
       ids.add(collection.id);
     }
     const main=m.collections.find(collection=>collection.id==="default");
-    return !!main && main.title===m.title && main.enabled===m.enabled && main.count===m.count;
+    const selected=Object.hasOwn(m,"selectedCollectionId")
+      ?m.collections.find(collection=>collection.id===m.selectedCollectionId):main;
+    return !!main && main.enabled===m.enabled && !!selected && selected.title===m.title && selected.count===m.count;
   }
   if (m.type === "weather-state") {
     const required=[...widgetKeys,"city","loading","weatherError","cacheWriteFailed","hasWeather","systemLocation","instance","instances"];
@@ -670,6 +676,19 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
     },
     send(...parts) {
       const [kind, action, value] = parts;
+      if(kind==="organizer"&&action==="rename"&&parts.length===4) {
+        const title=typeof parts[3]==="string"?parts[3].trim():"";
+        if(!organizerCollectionId(value)||!title||title.length>2*organizerMaxTitleLength||
+          [...title].length>organizerMaxTitleLength||/[\uD800-\uDFFF]/u.test(title)||
+          typeof webview?.postMessage!=="function") return false;
+        const hex=Array.from(new TextEncoder().encode(title),byte=>byte.toString(16).padStart(2,"0")).join("");
+        try {
+          webview.postMessage(["v1",kind,action,value,hex].join("|"));
+          return true;
+        } catch {
+          return false;
+        }
+      }
       const allowed =
         (kind === 'dynamicIsland' && ((parts.length===2 && ['reset','resetAppearance','expand','collapse','focus','stopFocus'].includes(action)) ||
           (parts.length===3 && ((['enabled','locked','hideFullscreen','topmost','hover','autoHide','autoPopupEnabled'].includes(action) && typeof value==='boolean') ||
@@ -695,6 +714,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
         (kind === 'dock' && ((parts.length===2 && action==='reset') ||
           (parts.length===3 && ((['enabled','reflection','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','showStartMenu','launchpadEnabled','systemTray','summonEnabled','summonCapture'].includes(action) && typeof value==='boolean') ||
             (action==='screen' && integerIn(value,0,64)) ||
+            (action==='summonMode' && validDockSummonMode(value)) ||
             (action==='summonShortcut' && validDockSummonShortcut(value)) ||
             (['reflectionRatio','reflectionTransparency'].includes(action) && integerIn(value,0,100)) ||
             (action==='iconScale' && integerIn(value,50,120)) ||
@@ -735,7 +755,8 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
            (["enabled","yearly"].includes(action) && typeof value === "boolean") || (action === "material" && materials.includes(value)))))) ||
         (kind === "performance" && action === "resource-snapshot" && parts.length === 2) ||
         (kind === "performance" && action === "style" && parts.length === 3 && ["1","2","3"].includes(value)) ||
-        (["weather","performance","almanac","calendar","clock","spectrum","organizer","pomodoro","countdown","moments"].includes(kind) && action === "instance" && parts.length === 3 && integerIn(value,1,16)) ||
+        (["weather","performance","almanac","calendar","clock","spectrum","organizer","pomodoro","countdown","moments"].includes(kind) &&
+          action === "instance" && parts.length === 3 && integerIn(value,1,kind==="organizer"?organizerMaxCollections:16)) ||
         (["performance","spectrum","todayTodo","clock"].includes(kind) && action === "color" && parts.length === 2) ||
         (kind === "clock" && parts.length === 2 && ["position","center","centerHorizontal"].includes(action)) ||
         (kind === "clock" && action === "scale" && parts.length === 3 && integerIn(value,50,300)) ||
@@ -748,6 +769,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
         (kind === "weather" && action === "location-settings" && parts.length === 2) ||
         (kind === "weather" && action === "city" && parts.length === 3 && cities.includes(value)) ||
         (kind === "weather" && action === "style" && parts.length === 3 && ["1","2","3","4"].includes(value)) ||
+        (kind === "organizer" && action === "rename" && parts.length === 2) ||
         (kind === "organizer" && action === "iconScale" && parts.length === 3 && integerIn(value,50,120)) ||
         (kind === "organizer" && action === "iconSpacing" && parts.length === 3 && integerIn(value,0,24)) ||
         (["performance","almanac","todayTodo","weather","organizer"].includes(kind) && parts.length === 3 &&

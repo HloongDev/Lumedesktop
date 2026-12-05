@@ -81,6 +81,9 @@ int main() {
         Check(expected.has_value() == actual.has_value() && (!expected || Same(*expected, *actual)), "action preferences");
         ++cases;
     }
+    widget::Preferences bare; bare.transparent = true;
+    const auto solid = ws::ActionPreferences(WidgetAction::Solid, bare, bounds, limits, true);
+    Check(solid && solid->solid && !solid->transparent, "selecting solid removes the bare material");
     if (!failures) std::cout << "widget session common passed " << cases << " cases\n";
     return failures ? 1 : 0;
 }

@@ -128,6 +128,7 @@ void CALLBACK DockDesktopLayer::Event(HWINEVENTHOOK hook, DWORD event, HWND wind
 }
 void DockDesktopLayer::Place() {
     if (!icons_ || !bar_) return;
+    if (summoned_ && !summonFullscreenBypass_ && FullscreenProtected(bar_)) summoned_ = false;
     if (summoned_) {
         covered_ = false;
         KillTimer(icons_, FallbackTimer);
@@ -237,13 +238,18 @@ void DockDesktopLayer::Place() {
     }
     desktop_level::KeepOwnedGlassBelow(bar_);
 }
-bool DockDesktopLayer::Summon() {
+bool DockDesktopLayer::Summon(bool allowFullscreen) {
     if (!icons_ || !bar_) return false;
-    if (!window_layer::SetFullscreenBypass(icons_, true)) return false;
-    if (!window_layer::SetFullscreenBypass(bar_, true)) {
-        window_layer::SetFullscreenBypass(icons_, false);
+    if (allowFullscreen) {
+        if (!window_layer::SetFullscreenBypass(icons_, true)) return false;
+        if (!window_layer::SetFullscreenBypass(bar_, true)) {
+            window_layer::SetFullscreenBypass(icons_, false);
+            return false;
+        }
+    } else if (FullscreenProtected(bar_)) {
         return false;
     }
+    summonFullscreenBypass_ = allowFullscreen;
     summoned_ = true;
     covered_ = false;
     KillTimer(icons_, FallbackTimer);
@@ -258,8 +264,11 @@ bool DockDesktopLayer::Summon() {
 }
 void DockDesktopLayer::Restore() {
     summoned_ = false;
-    if (bar_) window_layer::SetFullscreenBypass(bar_, false);
-    if (icons_) window_layer::SetFullscreenBypass(icons_, false);
+    if (summonFullscreenBypass_) {
+        if (bar_) window_layer::SetFullscreenBypass(bar_, false);
+        if (icons_) window_layer::SetFullscreenBypass(icons_, false);
+        summonFullscreenBypass_ = false;
+    }
     Place();
 }
 }  // namespace lume::platform::windows

@@ -7,7 +7,7 @@
 #include <optional>
 namespace lume::platform::windows {
 // Create: 新建 in the right-click menu asks for another widget of this kind.
-enum class WidgetAction { Close,Settings,Reset,Lock,Liquid,Frosted,Bounds,Refresh,Solid,Create };
+enum class WidgetAction { Close,Settings,Reset,Lock,Liquid,Frosted,Bounds,Refresh,Solid,Transparent,Create };
 struct WidgetWindowPorts {
     std::function<void(WidgetCanvas&,float,float)> draw;
     std::function<void(WidgetAction,const widget::Preferences&)> action;
@@ -61,6 +61,7 @@ struct WidgetWindowPorts {
     // "新建天气" and the like: shown at the top of the default right-click
     // menu when set; choosing it sends WidgetAction::Create.
     std::wstring createLabel={};
+    bool supportsNoMaterial=true;
 };
 inline WidgetWindowPorts WithCreate(WidgetWindowPorts ports,std::wstring label){ports.createLabel=std::move(label);return ports;}
 inline WidgetWindowPorts WithGlassScope(WidgetWindowPorts ports,uint32_t scope){ports.glassScope=scope;return ports;}

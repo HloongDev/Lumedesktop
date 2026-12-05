@@ -17,15 +17,15 @@ namespace lume::shell {
 // change cannot be shown or saved. The widget itself supplies the drawing,
 // its menu and its own settings, kept in a file of their own beside this one.
 //
-// The window is a 320x152 strip or, for a square style, 152x152: Square()
+// The window is a 400x190 strip or, for a square style, 190x190 by default;
+// the original minimums remain available for manual shrinking. Square()
 // says which, and Refit() is called when the style changes shape.
 struct WidgetShellPorts {
     const char* type = "";            // The page's "<type>-state".
     std::wstring windowTitle;
-    ui::PageCommand enable{}, disable{}, liquid{}, frosted{}, reset{};
+    ui::PageCommand enable{}, disable{}, liquid{}, frosted{}, none{}, reset{};
     std::function<void(platform::windows::WidgetCanvas&, float, float)> draw;
-    // The right-click menu: frosted, locked, whether 新建 is offered.
-    std::function<UINT(HWND, POINT, bool, bool, bool)> menu;
+    std::function<UINT(HWND, POINT, const widget::Preferences&, bool canCreate)> menu;
     std::function<void(UINT)> command;
     std::function<std::optional<LRESULT>(HWND, UINT, WPARAM, LPARAM)> event;
     std::function<bool(float, float)> interactiveAt;
@@ -46,8 +46,8 @@ struct WidgetShellPorts {
 class WidgetShell final {
 public:
     using Notify = std::function<void(const std::wstring&, bool)>;
-    static constexpr int Square = 152;
-    static constexpr widget::Limits Limits{320, 152, Square, 152, 720, 720};
+    static constexpr int Square = 190;
+    static constexpr widget::Limits Limits{400, 190, 152, 152, 720, 720};
 
     WidgetShell(HINSTANCE instance, std::string path, Notify notify, std::function<void()> settings,
                 settings::IFileStore* files, WidgetShellPorts ports)
@@ -76,19 +76,16 @@ public:
 
     bool Restore() {
         if (stopped_) return false;
-        // Here, not in the constructor: the widget's own settings (its style)
-        // are loaded after the shell is built.
-        prefs_ = Fitted(prefs_, false);
         applying_ = true; const bool ok = Runtime(prefs_); applying_ = false;
         if (!ok) { const bool layer = window_.PlacementFailed(); Stop(); error_ = layer ? L"layer" : L"runtime"; }
         return ok;
     }
     void Shutdown() { if (stopped_) return; stopped_ = true; Stop(); }
     // The style now has another shape: the window takes that shape's size.
-    bool Refit() { return Apply(Fitted(prefs_, true)); }
+    bool Refit() { return Apply(Fitted(prefs_)); }
     std::wstring State(bool applied = false, bool saved = false) const {
         auto json = widget_session::StateJson({ports_.type, prefs_.enabled, Running(), prefs_.locked,
-            prefs_.frosted ? "frosted-glass" : "liquid-glass", window_.MaterialState(), loaded_.state, error_,
+            prefs_.transparent ? "none" : prefs_.frosted ? "frosted-glass" : "liquid-glass", window_.MaterialState(), loaded_.state, error_,
             prefs_.width, prefs_.height, applied, saved});
         if (!ports_.extra) return json;
         json.pop_back();
@@ -101,9 +98,10 @@ public:
         auto next = prefs_;
         if (command == ports_.enable) next.enabled = true;
         else if (command == ports_.disable) next.enabled = false;
-        else if (command == ports_.liquid) next.frosted = false;
-        else if (command == ports_.frosted) next.frosted = true;
-        else if (command == ports_.reset) { next = Fitted(widget::Defaults(Limits), true); next.enabled = prefs_.enabled; }
+        else if (command == ports_.liquid) { next.frosted = false; next.transparent = false; }
+        else if (command == ports_.frosted) { next.frosted = true; next.transparent = false; }
+        else if (command == ports_.none) { next.frosted = false; next.transparent = true; }
+        else if (command == ports_.reset) { next = Fitted(widget::Defaults(Limits)); next.enabled = prefs_.enabled; }
         else return {};
         bool saved = Apply(next);
         if (command == ports_.reset && ports_.resetOwn) saved = ports_.resetOwn() && saved;
@@ -125,8 +123,8 @@ private:
             return ports_.event ? ports_.event(hwnd, message, w, l) : std::nullopt;
         };
         ports.interactiveAt = [this](float x, float y) { return ports_.interactiveAt && ports_.interactiveAt(x, y); };
-        ports.menu = [this](HWND owner, POINT point, const widget::Preferences&) {
-            return ports_.menu ? ports_.menu(owner, point, prefs_.frosted, prefs_.locked, static_cast<bool>(create_)) : 0u;
+        ports.menu = [this](HWND owner, POINT point, const widget::Preferences& prefs) {
+            return ports_.menu ? ports_.menu(owner, point, prefs, static_cast<bool>(create_)) : 0u;
         };
         ports.command = [this](UINT command, const widget::Preferences&) {
             if (stopped_ || applying_) return;
@@ -134,10 +132,10 @@ private:
         };
         return ports;
     }
-    widget::Preferences Fitted(widget::Preferences value, bool shapeChanged) const {
+    widget::Preferences Fitted(widget::Preferences value) const {
         const bool square = ports_.square && ports_.square();
-        if (square) { if (shapeChanged) { value.width = Square; value.height = Square; } }
-        else if (value.width < Limits.defaultWidth) { value.width = Limits.defaultWidth; if (shapeChanged) value.height = Limits.defaultHeight; }
+        if (square) { value.width = Square; value.height = Square; }
+        else if (value.width < Limits.defaultWidth) { value.width = Limits.defaultWidth; value.height = Limits.defaultHeight; }
         return value;
     }
     void Stop() { if (ports_.running) ports_.running(false); window_.Stop(); }
@@ -168,13 +166,13 @@ private:
         if (stopped_ || applying_) return;
         if (action == WidgetAction::Create) { if (const auto another = create_) another(); return; }
         const auto request = materialSelection_;
-        if (request && (action == WidgetAction::Liquid || action == WidgetAction::Frosted)) {
-            request(action == WidgetAction::Liquid ? ports_.liquid : ports_.frosted, window_.Handle()); return;
+        if (request && (action == WidgetAction::Liquid || action == WidgetAction::Frosted || action == WidgetAction::Transparent)) {
+            request(action == WidgetAction::Liquid ? ports_.liquid : action == WidgetAction::Frosted ? ports_.frosted : ports_.none, window_.Handle()); return;
         }
         if (action == WidgetAction::Settings) { OpenSettings(); return; }
         const auto next = widget_session::ActionPreferences(action, prefs_, bounds, Limits, false);
         if (!next) return;
-        const bool ok = Apply(Fitted(*next, action == WidgetAction::Reset));
+        const bool ok = Apply(action == WidgetAction::Reset ? Fitted(*next) : *next);
         if (notify_) notify_(State(), !ok);
     }
 

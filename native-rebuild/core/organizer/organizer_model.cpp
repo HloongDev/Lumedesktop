@@ -190,7 +190,7 @@ void PromoteFirstChild(State& state,const std::string& hostId){
     heir->parent.clear();heir->bounds=host->bounds;
     if(heir->id!=DefaultCollectionId)heir->enabled=host->enabled;
     heir->locked=host->locked;
-    heir->frosted=host->frosted;heir->mode=host->mode;heir->layout=host->layout;
+    heir->frosted=host->frosted;heir->transparent=host->transparent;heir->mode=host->mode;heir->layout=host->layout;
     heir->iconScale=host->iconScale;heir->iconSpacing=host->iconSpacing;heir->showNames=host->showNames;
     heir->active=host->active==hostId||host->active==heirId?std::string{}:host->active;
     for(auto& value:state.collections)if(value.parent==hostId&&value.id!=heirId)value.parent=heirId;
@@ -236,7 +236,7 @@ Change DetachTab(State& state,std::string_view tabId,Bounds bounds){
     const auto* host=Find(state,tab->parent);if(!host)return Change::Invalid;
     tab->bounds=bounds;
     if(tab->id!=DefaultCollectionId)tab->enabled=true;
-    tab->locked=false;tab->frosted=host->frosted;
+    tab->locked=false;tab->frosted=host->frosted;tab->transparent=host->transparent;
     tab->mode=Mode::Expanded;tab->layout=host->layout;tab->active.clear();
     tab->iconScale=host->iconScale;tab->iconSpacing=host->iconSpacing;tab->showNames=host->showNames;
     const std::string hostId=tab->parent;tab->parent.clear();
@@ -270,7 +270,7 @@ Change MoveTab(State& state,std::string_view tabId,std::size_t to){
         next->parent.clear();next->bounds=previous->bounds;
         if(next->id!=DefaultCollectionId)next->enabled=previous->enabled;
         next->locked=previous->locked;
-        next->frosted=previous->frosted;next->mode=previous->mode;next->layout=previous->layout;
+        next->frosted=previous->frosted;next->transparent=previous->transparent;next->mode=previous->mode;next->layout=previous->layout;
         next->iconScale=previous->iconScale;next->iconSpacing=previous->iconSpacing;next->showNames=previous->showNames;
         next->active=visible==newHost?std::string{}:visible;
         previous->parent=newHost;previous->active.clear();previous->bounds.reset();
@@ -290,7 +290,7 @@ void SyncGroups(State& state){
     for(auto& tab:state.collections){
         if(tab.parent.empty())continue;
         const auto* host=Find(state,tab.parent);if(!host)continue;
-        tab.mode=host->mode;tab.layout=host->layout;tab.frosted=host->frosted;tab.locked=host->locked;
+        tab.mode=host->mode;tab.layout=host->layout;tab.frosted=host->frosted;tab.transparent=host->transparent;tab.locked=host->locked;
         tab.iconScale=host->iconScale;tab.iconSpacing=host->iconSpacing;tab.showNames=host->showNames;
         if(tab.id!=DefaultCollectionId)tab.enabled=true;
         tab.bounds.reset();tab.active.clear();

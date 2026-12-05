@@ -29,12 +29,15 @@ bool Appearance(Reader& reader, clock::Appearance& appearance) {
         else if (key == "customColor") { flag = 32; if (!reader.Boolean(appearance.customColor)) return false; }
         else if (key == "locked") { flag = 64; if (!reader.Boolean(appearance.locked)) return false; }
         else if (key == "material") { flag = 128; if (!reader.Integer(appearance.material)) return false; }
+        else if (key == "legacySize") { flag = 256; if (!reader.Boolean(appearance.legacySize)) return false; }
         else return false;
         if (seen & flag) return false;
         seen |= flag;
     } while (reader.Take(','));
+    // Profiles saved through 1.1.5 used a 152-DIP card and a 320x152-DIP strip.
+    if (!(seen & 256u)) appearance.legacySize = true;
     // "material" arrived later: files written before it keep the profile's default.
-    return reader.Take('}') && (seen | 128u) == 255u && clock::ValidAppearance(appearance);
+    return reader.Take('}') && (seen & 127u) == 127u && clock::ValidAppearance(appearance);
 }
 
 bool Profiles(Reader& reader, clock::Profiles& profiles) {
@@ -77,6 +80,7 @@ bool Clock(Reader& reader, ClockSettings& clock, bool& legacy) {
     if (legacy) {
         if (x < -32768 || x > 32767 || y < -32768 || y > 32767 || opacity < 0 || opacity > 100) return false;
         // Earlier prototypes stored unused compatibility defaults. Preserve only explicit edits.
+        clock.Active().legacySize = true;
         if (x != 1500 || y != 80) { clock.Active().x = x; clock.Active().y = y; }
         if (opacity != 85) clock.Active().alpha = (opacity * 255 + 50) / 100;
     }
@@ -129,7 +133,8 @@ bool JsonSettingsCodec::Encode(const SettingsSnapshot& value, std::string& out) 
         out += ",\"color\":" + std::to_string(p.color) + ",\"alpha\":" + std::to_string(p.alpha);
         out += std::string(",\"customColor\":") + (p.customColor ? "true" : "false");
         out += std::string(",\"locked\":") + (p.locked ? "true" : "false");
-        out += ",\"material\":" + std::to_string(p.material) + "}";
+        out += ",\"material\":" + std::to_string(p.material);
+        out += std::string(",\"legacySize\":") + (p.legacySize ? "true}" : "false}");
     }
     out += "}},\"widgets\":[]}";
     return true;

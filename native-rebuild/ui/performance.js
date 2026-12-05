@@ -3,7 +3,7 @@ import {settingsFrame,settingsSelect,syncSettingsSelect,settingsReset,settingsCo
 import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
 const styles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')],['3',t('样式三','Style 3')]];
 // 样式二 and 样式三 are drawn in one colour; 样式一 keeps its own palette.
 const colorRow=(p,disabled)=>`<div data-performance-color${p.style==='1'?' hidden':''}>${settingsColor('performance-color',t('组件颜色','Component color'),p.color,disabled)}</div>`;

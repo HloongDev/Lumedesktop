@@ -31,7 +31,8 @@ public:
     // Work-area capacity, including zero when a complete notice cannot fit.
     std::size_t Capacity() const;
     bool CanShow() const;
-    bool Show(const ReminderNotice&, const ReminderAppearance&, std::function<bool()> beforeShow);
+    bool Show(const ReminderNotice&, const ReminderAppearance&, std::function<bool()> beforeShow,
+              std::function<void()> presented = {});
     void UpdateAppearance(const ReminderAppearance&);
     void Keep(const std::vector<ReminderNotice>& active);
     bool HasVisible() const;

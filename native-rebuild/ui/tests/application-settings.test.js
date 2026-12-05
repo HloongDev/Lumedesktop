@@ -13,6 +13,9 @@ test('独立设置模块验证固定快照，不接受旧更新协议或凭据',
   const message={version:1,type:'app-settings-state',revision:1,language:'zh-CN',uiTheme:'dark-violet',balancedMode:true,autostart:false,
     busy:false,error:'',update:{status:'idle',version:'',progress:0}};
   assert.equal(isApplicationSettingsSnapshot(message),true);
+  assert.equal(isApplicationSettingsSnapshot({...message,updateReminders:true}),true);
+  assert.equal(isApplicationSettingsSnapshot({...message,updateReminders:false,interfaceScale:70}),true);
+  assert.equal(isApplicationSettingsSnapshot({...message,updateReminders:'yes'}),false);
   for(const fields of [{language:'fr'},{uiTheme:'bright-red'},{balancedMode:1},{autostart:null},{busy:'true'},{revision:-1},
     {revision:Infinity},{error:'<script>'},{token:'secret'},{update:{status:'latest',version:'',progress:0}},
     {update:{status:'available',version:'2',progress:101}}])

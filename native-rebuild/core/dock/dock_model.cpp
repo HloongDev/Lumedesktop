@@ -174,6 +174,7 @@ bool Valid(const Preferences& value, const TextKey& pathKey) {
            value.animationDuration>=50 && value.animationDuration<=2000 &&
            value.launchpadScale>=MinLaunchpadScale&&value.launchpadScale<=MaxLaunchpadScale&&
            value.launchpadIconScale>=MinLaunchpadIconScale&&value.launchpadIconScale<=MaxLaunchpadIconScale&&
+           (value.summonMode == SummonMode::Shortcut || value.summonMode == SummonMode::Edge) &&
            ValidSummonShortcut(value.summonShortcutCode)&&
            ValidEdge(value.edge) && ValidPosition(value.position) && ValidPositionMode(value.positionMode) && ValidPositionOffset(value.positionOffset) &&
            ValidBottomOffset(value.bottomOffset) && ValidIconSpacing(value.iconSpacing) &&
@@ -203,9 +204,16 @@ bool Encode(const Preferences& value, std::string& output) {
                          {"bottomOffset", value.bottomOffset}, {"iconSpacing", value.iconSpacing},
                          {"lumeVisible", value.lumeVisible}, {"lumePosition", value.lumePosition},
                          {"pinned", value.pinned}, {"added", value.added}, {"order", value.order},
-                         {"collections", collections}, {"dockCollections", value.dockCollections}}.dump();
-        if (text.size() > MaxPreferencesBytes) return false;
-        output = std::move(text);
+                         {"collections", collections}, {"dockCollections", value.dockCollections}};
+        // A missing mode is the original shortcut behavior and keeps older
+        // clients able to read preferences that still use that behavior.
+        if (value.summonMode != SummonMode::Shortcut) {
+            if (value.summonMode != SummonMode::Edge) return false;
+            text["summonMode"] = SummonModeName(value.summonMode);
+        }
+        auto encoded = text.dump();
+        if (encoded.size() > MaxPreferencesBytes) return false;
+        output = std::move(encoded);
         return true;
     } catch (...) { return false; }
 }
@@ -227,6 +235,7 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
         optional += json.contains("showStartMenu") ? 1 : 0;
         optional += json.contains("animationDuration") ? 1 : 0;
         optional += json.contains("edge") ? 1 : 0;
+        optional += json.contains("summonMode") ? 1 : 0;
         for (const auto* key : {"transparent", "reflection", "systemTray", "controlCenter", "showRunning", "runningPreview", "animation", "animateRestore", "animateLaunch", "animateClose", "launchpadEnabled", "summonEnabled", "summonShortcutCode", "iconScale", "position", "positionMode", "positionOffset", "bottomOffset", "iconSpacing","launchpadScale","launchpadIconScale",
                                 "screen", "lumeVisible", "lumePosition", "reflectionRatio", "reflectionTransparency"})
             optional += json.contains(key) ? 1 : 0;
@@ -267,6 +276,10 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
             value.screen = screen.get<int>();
         }
         if (json.contains("summonEnabled")) value.summonEnabled = json.at("summonEnabled").get<bool>();
+        if (const auto mode = json.find("summonMode"); mode != json.end()) {
+            if (*mode == "edge") value.summonMode = SummonMode::Edge;
+            else if (*mode != "shortcut") return false;
+        }
         if (json.contains("summonShortcutCode")) {
             if (!json.at("summonShortcutCode").is_number_integer() || json.at("summonShortcutCode") < 0 ||
                 json.at("summonShortcutCode") > 4095) return false;

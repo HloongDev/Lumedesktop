@@ -41,7 +41,7 @@ test('weather keeps pending saves through background updates and uses confirmed 
   assert.equal(state.weatherStatus,'saving');
   state=reduce(state,{type:'host',message:message({city:'shanghai',saved:true,result:'applied',loadStatus:'loaded',enabled:true,weatherError:'unavailable'})});
   assert.equal(state.weatherStatus,'saved');assert.equal(state.weather.city,'shanghai');
-  assert.match(weatherStatus(state),/天气不可用/);
+  assert.match(weatherStatus(state),/天气暂不可用/);
   assert.equal(weatherNotice(state,{previousStatus:'saving'}),'天气设置已应用并保存');
   state=reduce(state,{type:'host',message:message({city:'shanghai',result:'applied',error:'save'})});
   assert.equal(state.weatherStatus,'error');assert.match(weatherStatus(state),/保存失败/);
@@ -67,15 +67,21 @@ test('weather settings hide city selection and retain material and saved city',(
     assert.match(weatherPage(pending),new RegExp(`data-select="${control}" disabled`));
   assert.match(weatherPage(pending),/data-action="weather-reset" disabled/);
 });
-test('automatic location does not show a system permission prompt or settings nudge',async()=>{
-  const {weatherPage}=await import('../weather.js');
+test('weather offers recovery actions only when automatic location fails',()=>{
   const base=reduce(initialState(),{type:'host',message:message({enabled:true,running:true})});
   const off=reduce(initialState(),{type:'host',message:message({enabled:true,running:true,systemLocation:'off'})});
   assert.equal(off.weatherData.systemLocation,'off');
-  assert.doesNotMatch(weatherPage(off),/weather-location-settings|系统定位未开启|打开定位设置/);
-  assert.doesNotMatch(weatherPage(base),/weather-location-settings/);
+  assert.match(weatherPage(off),/data-weather-location-recovery hidden/);
+  assert.match(weatherPage(base),/data-weather-location-recovery hidden/);
+  const missing=reduce(base,{type:'host',message:message({enabled:true,running:true,weatherError:'location'})});
+  assert.match(weatherStatus(missing),/暂时无法自动定位/);
+  assert.doesNotMatch(weatherPage(missing),/data-weather-location-recovery hidden/);
+  assert.match(weatherPage(missing),/data-action="weather-location-settings" hidden/);
+  const denied=reduce(off,{type:'host',message:message({enabled:true,running:true,systemLocation:'off',weatherError:'location'})});
+  assert.match(weatherStatus(denied),/可开启 Windows 定位后重试/);
+  assert.doesNotMatch(weatherPage(denied),/data-action="weather-location-settings" hidden/);
   const fixed=reduce(initialState(),{type:'host',message:message({enabled:true,running:true,systemLocation:'off',city:'beijing'})});
-  assert.doesNotMatch(weatherPage(fixed),/weather-location-settings/);
+  assert.match(weatherPage(fixed),/data-weather-location-recovery hidden/);
   const sent=[];const bridge=createBridge({postMessage:value=>sent.push(value)});
   assert.equal(bridge.send('weather','location-settings'),true);
   assert.equal(sent.at(-1),'v1|weather|location-settings');

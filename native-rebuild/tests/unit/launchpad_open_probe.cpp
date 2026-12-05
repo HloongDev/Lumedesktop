@@ -204,6 +204,7 @@ int main() {
     // LUME_PROBE_REAL: open over the real desktop so the glass samples real
     // sources; the probe then takes no screen samples (glass timing only).
     const bool real = getenv("LUME_PROBE_REAL") != nullptr;
+    const bool transparent = getenv("LUME_PROBE_TRANSPARENT") != nullptr;
     logFrames = real;
     if (const char* log = getenv("LUME_PROBE_FRAME_LOG")) ui_stall::SetLogPath(std::wstring(log, log + strlen(log)));
     if (!real) ShowWindow(host, SW_SHOWNOACTIVATE);
@@ -314,7 +315,8 @@ int main() {
     });
     const int rounds = getenv("LUME_PROBE_ROUNDS") ? std::max(1, atoi(getenv("LUME_PROBE_ROUNDS"))) : 4;
     for (int round = 0; round < rounds; ++round) {
-        if (!getenv("LUME_PROBE_RAPID") || round == 0) launchpad.Prepare(bar, !getenv("LUME_PROBE_LIQUID"));
+        if (!getenv("LUME_PROBE_RAPID") || round == 0)
+            launchpad.Prepare(bar, !getenv("LUME_PROBE_LIQUID"), lume::dock::Edge::Bottom, transparent);
         if (!getenv("LUME_PROBE_RAPID") || round == 0) Pump(round == 0 ? 1500 : 600);
         const double base = real ? 0 : Change(area);
         if (real) std::printf("S t=%.2f\n", std::chrono::duration<double, std::milli>(
@@ -328,7 +330,10 @@ int main() {
             GetWindowRect(launchpad.Handle(), &r);
             if (!capture.Start(r)) { std::cerr << "capture failed\n"; captureDir = nullptr; }
         }
-        launchpad.Show(bar, !getenv("LUME_PROBE_LIQUID"));
+        launchpad.Show(bar, !getenv("LUME_PROBE_LIQUID"), lume::dock::Edge::Bottom, transparent);
+        RECT transparentFrame{};
+        bool transparentFrameStable = true;
+        if (transparent) GetWindowRect(launchpad.Handle(), &transparentFrame);
         std::vector<double> frames;
         // LUME_PROBE_MIDCLOSE=<frames>: close after that many frames of the opening.
         const int frameCount = getenv("LUME_PROBE_MIDCLOSE") ? std::max(1, atoi(getenv("LUME_PROBE_MIDCLOSE"))) : 24;
@@ -347,6 +352,16 @@ int main() {
                 else if (ms > 4 && getenv("LUME_PROBE_GEOMETRY")) std::cout << "  slow message 0x" << std::hex << m.message << std::dec << " " << ms << " ms in frame " << i << std::endl;
             }
             DwmFlush();
+            if (transparent && transparentFrameStable) {
+                RECT current{};
+                GetWindowRect(launchpad.Handle(), &current);
+                if (current.left != transparentFrame.left || current.top != transparentFrame.top ||
+                    current.right != transparentFrame.right || current.bottom != transparentFrame.bottom) {
+                    std::cerr << "transparent launchpad frame moved during opening\n";
+                    ++failures;
+                    transparentFrameStable = false;
+                }
+            }
             // LUME_PROBE_ICONS: as in the app, icons finish loading and the
             // desktop list refreshes while the launchpad is still opening.
             if (getenv("LUME_PROBE_ICONS") && i == 8) launchpad.Invalidate();

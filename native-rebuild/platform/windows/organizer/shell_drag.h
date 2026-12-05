@@ -18,6 +18,8 @@ struct DragOutResult {
     DWORD effect = 0;  // DROPEFFECT_NONE (oleidl.h)
     // Released over the Windows desktop: nothing was dropped there.
     bool desktop = false;
+    // Released over another Lume icon organizer and its drop callback accepted the files.
+    bool organizer = false;
 };
 // As above, but a release over the Windows desktop drops nothing (Explorer
 // would copy or link the file next to itself) and reports `desktop`, so the
@@ -26,9 +28,11 @@ DragOutResult DragPathsOutToDesktop(HWND source, const std::vector<std::wstring>
 // The screen point is over Explorer's desktop (its icon view or wallpaper
 // host), not over a program window or the taskbar.
 bool OverDesktop(POINT screen);
+// The screen point is over another Lume icon organizer window.
+bool OverOrganizer(POINT screen);
 // The screen point is over another program's window, or over a Lume window
 // that takes dropped files: an icon organizer, the island while its file tray
-// is on, the 时光 widget (window_ids::FileDropProp). Lume's other desktop
-// surfaces (clock, Dock, widgets), the taskbar and the desktop itself do not count.
+// is on, the 时光 widget, or the Dock's icon layer (window_ids::FileDropProp).
+// Other desktop surfaces (clock, ordinary widgets), the taskbar and the desktop itself do not count.
 bool OverProgram(POINT screen);
 }

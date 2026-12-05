@@ -215,7 +215,7 @@ public:
     auto* device = graphics ? graphics->device.Get() : nullptr;
     auto* context = graphics ? graphics->context.Get() : nullptr;
     try {
-      if (!device || !context || !winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()) return false;
+      if (!device || !context) return false;
       namespace shaders = lume_material_bytecode;
       winrt::check_hresult(graphics->PixelProgram(Graphics::SceneBlit, shaders::sceneBlit, blit.GetAddressOf()));
       winrt::check_hresult(graphics->PixelProgram(Graphics::SceneClear, shaders::sceneClear, clear.GetAddressOf()));

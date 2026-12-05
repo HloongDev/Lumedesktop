@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace lume::application_settings {
-inline constexpr char CurrentVersion[] = "1.1.5";
+inline constexpr char CurrentVersion[] = "1.1.6";
 inline constexpr char NativeRuntime[] = "native-win32";
 inline constexpr char NativeChannel[] = "native-verification";
 inline constexpr char ManifestUrl[] = "https://lumedesktop.com/updates.json";
@@ -25,6 +25,7 @@ struct Preferences {
     int interfaceScale = 75;
     std::vector<std::string> gamePrograms;
     std::string uiTheme = "dark-violet";
+    bool updateReminders = true;
 };
 enum class ReadStatus { Missing, Loaded, Failed };
 struct FileRead {
@@ -121,6 +122,7 @@ public:
     bool SetGamePrograms(std::vector<std::string> programs);
     bool SetBalancedMode(bool enabled);
     bool SetAutostart(bool enabled);
+    bool SetUpdateReminders(bool enabled);
     bool SetWallpaperDirectory(const std::string& directory);
     bool BeginCheck();
     void FinishCheck(const ManifestResult& result);

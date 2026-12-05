@@ -27,6 +27,7 @@ bool SavesPreferences(const Job& job) {
         job.command.action == ApplicationSettingsAction::ChooseGame || job.command.action == ApplicationSettingsAction::RemoveGame ||
         job.command.action == ApplicationSettingsAction::InterfaceScale ||
         job.command.action == ApplicationSettingsAction::Autostart ||
+        job.command.action == ApplicationSettingsAction::UpdateReminders ||
         job.command.action == ApplicationSettingsAction::SetWallpaperDirectory);
 }
 struct UpdateCompletion {
@@ -295,6 +296,7 @@ struct ApplicationSettingsSession::Impl {
         }
         case ApplicationSettingsAction::BalancedMode: service->SetBalancedMode(job.command.flag); break;
         case ApplicationSettingsAction::Autostart: service->SetAutostart(job.command.flag); break;
+        case ApplicationSettingsAction::UpdateReminders: service->SetUpdateReminders(job.command.flag); break;
         case ApplicationSettingsAction::SetWallpaperDirectory:
             service->SetWallpaperDirectory(job.command.directory); break;
         case ApplicationSettingsAction::InterfaceScale:
@@ -485,6 +487,7 @@ std::optional<std::wstring> ApplicationSettingsSession::HandlePage(const ui::App
     case ApplicationSettingsAction::PreviewInterfaceScale:
     case ApplicationSettingsAction::BalancedMode:
     case ApplicationSettingsAction::Autostart:
+    case ApplicationSettingsAction::UpdateReminders:
     case ApplicationSettingsAction::CheckUpdate:
     case ApplicationSettingsAction::DownloadUpdate:
     case ApplicationSettingsAction::InstallUpdate:

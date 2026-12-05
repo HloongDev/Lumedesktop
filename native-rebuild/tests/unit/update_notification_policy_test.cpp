@@ -21,7 +21,7 @@ struct File final : IPreferencesFile {
 };
 constexpr ClockSample Today{1790726400000LL, 20260930}, Tomorrow{1790812800000LL, 20261001};
 ManifestResult Newer() { return {{"incompatible", "1.2.0", 0}, "update-incompatible"}; }
-void Daily() {
+void SixHourReminder() {
     File file; Policy policy(file); int shown = 0;
     Check(policy.Load() && policy.AutomaticDue(Today), "fresh install checks automatically");
     const auto show = [&](const Notice& notice) {
@@ -29,12 +29,18 @@ void Daily() {
         return true;
     };
     Check(policy.Complete(false, Newer(), Today, show), "first newer release delivered");
-    Check(shown == 1 && !policy.AutomaticDue(Today), "same day is deduplicated");
+    Check(shown == 1 && !policy.AutomaticDue(Today), "daily check is recorded separately");
     Check(policy.Complete(false, Newer(), Today, show) && shown == 1, "repeated completion does not show twice");
     Policy restarted(file);
-    Check(restarted.Load() && !restarted.AutomaticDue(Today), "restart preserves daily deduplication");
-    Check(restarted.AutomaticDue(Tomorrow) && restarted.Complete(false, Newer(), Tomorrow, show) && shown == 2,
-          "same version reminds again on next natural day");
+    const ClockSample due{Today.utcMillis + 6 * 60 * 60000, Today.localDay};
+    const ClockSample earlier{due.utcMillis - 1, Today.localDay};
+    Check(restarted.Load() && !restarted.AutomaticDue(Today), "restart preserves the check date");
+    Check(restarted.Complete(false, Newer(), earlier, show) && shown == 1, "restart preserves the full six-hour wait");
+    Check(!restarted.ReminderCheckDue(earlier, Today.utcMillis) && restarted.ReminderCheckDue(due, earlier.utcMillis),
+          "reminder deadline can request a check between normal polls");
+    Check(!restarted.ReminderCheckDue(due, due.utcMillis), "a probe at the deadline prevents another immediate request");
+    Check(restarted.Complete(false, Newer(), due, show) && shown == 2, "same release reminds at the six-hour deadline");
+    Check(restarted.Complete(false, Newer(), Today, show) && shown == 2, "clock rollback does not replay a reminder");
     Check(!restarted.AutomaticDue(Today), "clock rollback does not repeat prior days");
 }
 void NewReleaseSameDay() {
@@ -42,9 +48,12 @@ void NewReleaseSameDay() {
     const auto show = [&](const Notice& notice) {Check(notice.kind == NoticeKind::Available, "compatible notice supports direct download");++shown;return true;};
     Check(policy.Complete(false, {{"available","1.2.0",0},{}}, Today, show) && shown == 1, "new release is announced");
     Check(policy.Complete(false, {{"available","1.2.0",0},{}}, Today, show) && shown == 1, "polling the same release stays silent");
-    Check(policy.Complete(false, {{"available","1.2.1",0},{}}, Today, show) && shown == 2, "another release on the same day gets a notice");
+    Check(policy.Complete(false, {{"available","1.2.1",0},{}}, Today, show) && shown == 1, "another release cannot bypass the six-hour wait");
     Policy reopened(file);Check(reopened.Load(), "reload reminder ledger");
-    Check(reopened.Complete(false, {{"available","1.2.1",0},{}}, Today, show) && shown == 2, "same-day restart does not repeat");
+    Check(reopened.Complete(false, {{"available","1.2.1",0},{}}, Today, show) && shown == 1, "same-day restart does not repeat");
+    const ClockSample due{Today.utcMillis + ReminderInterval, Today.localDay};
+    Check(reopened.Complete(false, {{"available","1.2.1",0},{}}, due, show) && shown == 2, "the newer release is announced after six hours");
+    Check(reopened.Complete(false, {{"available","1.2.1.0",0},{}}, due, show) && shown == 2, "equivalent version spelling does not bypass the wait");
     Check(reopened.Complete(false, {{"available","1.2.1",0},{}}, Tomorrow, show) && shown == 3, "not updated reminds on the next day");
     Policy installed(file,"1.2.0");Check(installed.Load(), "load updated installation");
     Check(installed.Complete(false, {{"available","1.2.0",0},{}}, Tomorrow, show) && shown == 3, "installed release stops reminders");
@@ -71,7 +80,24 @@ void Manual() {
           "manual checks bypass daily suppression");
     Check(notices.size() == 4 && notices[0].kind == NoticeKind::Current &&
           notices[1].kind == NoticeKind::Error && notices[3].manual, "manual classification is explicit");
-    Check(policy.Complete(false, Newer(), Today, show) && notices.size() == 4, "manual newer delivery suppresses later automatic notice");
+    Check(policy.Complete(false, Newer(), Today, show) && notices.size() == 5 && !notices.back().manual,
+          "manual checks do not consume the automatic island reminder");
+}
+void LegacyAndDisabled() {
+    File file;
+    file.value = {ReadStatus::Loaded,
+        R"({"version":1,"checkedForVersion":"1.1.6","checkedDay":20260930,"notifiedVersion":"1.2.0","notifiedDay":20260930})"};
+    Policy policy(file, "1.1.6");
+    Check(policy.Load() && !policy.AutomaticDue(Today), "legacy check history is retained");
+    int shown = 0;
+    const auto show = [&](const Notice&) { ++shown; return true; };
+    Check(policy.Complete(false, Newer(), Today, show, false) && !shown && !file.writes,
+          "disabled reminders allow background checks without consuming an island notification");
+    Check(policy.Complete(false, Newer(), Today, show) && shown == 1 && file.writes == 1,
+          "legacy silent marker does not suppress the first visible reminder");
+    Policy restarted(file, "1.1.6");
+    Check(restarted.Load() && restarted.Complete(false, Newer(), Today, show) && shown == 1,
+          "the migrated file preserves the real delivery timestamp");
 }
 void Failures() {
     File file; Policy policy(file); int shown = 0;
@@ -124,7 +150,7 @@ void RecoveryAndProtection() {
           policy.Error().empty(), "visible manual error clears stale presentation error");
     file.fail = true;
     Check(!policy.Complete(false, Newer(), Tomorrow, [](const Notice&) { return true; }), "seed dirty in-memory state");
-    file.value = {ReadStatus::Loaded, R"({"version":2})"};
+    file.value = {ReadStatus::Loaded, R"({"version":3})"};
     const int writes = file.writes;
     Check(!policy.Flush() && file.writes == writes, "future replacement is not overwritten during retry");
     Check(!policy.AutomaticDue({0, 20261002}), "unknown replacement pauses further automatic notifications");
@@ -136,7 +162,8 @@ void RecoveryAndProtection() {
 int main() {
     int failures = 0;
     for (const auto& test : std::vector<std::pair<const char*, void(*)()>>{
-        {"daily", Daily}, {"same-day-new-release", NewReleaseSameDay}, {"old-and-installed", OldAndInstalled}, {"manual", Manual},
+        {"six-hour-reminder", SixHourReminder}, {"same-day-new-release", NewReleaseSameDay}, {"old-and-installed", OldAndInstalled},
+        {"manual", Manual}, {"legacy-and-disabled", LegacyAndDisabled},
         {"failures", Failures}, {"invalid-storage", InvalidStorage}, {"validation", Validation},
         {"recovery-and-protection", RecoveryAndProtection}}) {
         try { test.second(); std::cout << "PASS " << test.first << '\n'; }

@@ -48,6 +48,7 @@ bool ClockController::Handle(Action action) {
         p.alpha = defaults.alpha;
         p.customColor = defaults.customColor;
         p.material = defaults.material;
+        p.legacySize = defaults.legacySize;
         break;
     }
     default: return false;

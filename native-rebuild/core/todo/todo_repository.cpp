@@ -110,9 +110,7 @@ LoadResult TodoRepository::SwitchAccount(const std::string &key) {
             source = LoadSource::Primary;
         else if (error == Error::UnsupportedVersion)
             return {source, error, p.Snapshot()};
-        else if (error == Error::ReadFailed)
-            return {source, error, p.Snapshot()};
-        else if (!p.Isolate(p.path))
+        else if (error != Error::ReadFailed && !p.Isolate(p.path))
             return {source, Error::IsolationFailed, p.Snapshot()};
     }
     if (source == LoadSource::Unavailable && backup) {
@@ -142,7 +140,9 @@ LoadResult TodoRepository::SwitchAccount(const std::string &key) {
     }
     for (const auto &task : p.state.tasks)
         p.last = std::max(p.last, task.view.updatedAt);
-    p.writable = true;
+    // An unreadable primary can still contain newer data than the backup.
+    // Show the backup without allowing writes until the primary can be read.
+    p.writable = error != Error::ReadFailed;
     return {source, error, p.Snapshot()};
 }
 CommandResult TodoRepository::Dispatch(const Command &command, Millis now) {

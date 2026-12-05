@@ -166,6 +166,7 @@ DesktopSync SyncDesktop(State& state,const DesktopSnapshot& source,const TextKey
             if(next.collections.size()>=MaxCollections||!ValidId(newCollectionId)||Find(next,newCollectionId))result.limited=true;
             else{
                 Collection collection;collection.id=newCollectionId;collection.title=NewEntriesTitle;
+                collection.bounds=Bounds{0,0,NewCollectionDefaultWidth,NewCollectionDefaultHeight};
                 next.collections.push_back(std::move(collection));
                 // The vector may have moved.
                 applications=Role(next,DesktopRole::Applications);files=Role(next,DesktopRole::Files);

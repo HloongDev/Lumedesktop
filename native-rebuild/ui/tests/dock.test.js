@@ -75,7 +75,7 @@ test('dock state reducer tracks saving, results and errors',()=>{
   let state=reduce(initialState(),{type:'request',scope:'dock',key:'enabled',value:true});
   assert.equal(state.dockStatus,'saving');
   state=reduce(state,{type:'host',message:snapshot({enabled:true,running:true,pinned:2,result:'applied',saved:true,loadStatus:'loaded'})});
-  assert.equal(state.dockStatus,'saved');assert.deepEqual(state.dock,{screen:1,screenCount:1,enabled:true,running:true,material:'liquid-glass',reflection:false,reflectionRatio:50,reflectionTransparency:50,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:400,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,summonEnabled:false,summonShortcutCode:0,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:2,added:0});
+  assert.equal(state.dockStatus,'saved');assert.deepEqual(state.dock,{screen:1,screenCount:1,enabled:true,running:true,material:'liquid-glass',reflection:false,reflectionRatio:50,reflectionTransparency:50,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:400,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,summonEnabled:false,summonMode:'shortcut',summonShortcutCode:0,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:2,added:0});
   state=reduce(state,{type:'host',message:snapshot({error:'limit'})});
   assert.equal(state.dockStatus,'error');assert.match(dockStatus(state),/上限/);
   assert.equal(reduce(initialState(),{type:'unavailable',scope:'all'}).dockStatus,'unavailable');
@@ -206,10 +206,15 @@ test('Dock sidebar has distinct localized navigation and the generated icon fami
 test('Dock summon is opt-in and only accepts safe registered shortcuts',()=>{
   const state=initialState();
   assert.equal(state.dock.summonEnabled,false);
+  assert.equal(state.dock.summonMode,'shortcut');
   assert.equal(dockSummonShortcutDefault,2093);
   assert.equal(state.dock.summonShortcutCode,dockSummonShortcutDefault);
   assert.equal(validDockSummonShortcut(dockSummonShortcutDefault),true);
   assert.equal(validDockState(snapshot({summonEnabled:true})),true,'enabled without a key remains inactive');
+  const edgeState=snapshot({summonEnabled:true,summonMode:'edge'});
+  assert.equal(validDockState(edgeState),true);
+  assert.equal(validDockState(snapshot({summonMode:'unsupported'})),false);
+  assert.equal(reduce(state,{type:'host',message:edgeState}).dock.summonMode,'edge');
   assert.equal(validDockSummonShortcut(0),true);
   assert.equal(validDockSummonShortcut(800),true,'Ctrl+Alt+Space');
   assert.equal(validDockSummonShortcut(2592),true,'Win+Ctrl+Space');
@@ -220,11 +225,14 @@ test('Dock summon is opt-in and only accepts safe registered shortcuts',()=>{
   assert.equal(dockSummonShortcutFromEvent({key:' ',keyCode:32,ctrlKey:true}),544);
   const sent=[],bridge=createBridge({postMessage:value=>sent.push(value)});
   assert.equal(bridge.send('dock','summonEnabled',true),true);
+  assert.equal(bridge.send('dock','summonMode','edge'),true);
+  assert.equal(bridge.send('dock','summonMode','shortcut'),true);
+  assert.equal(bridge.send('dock','summonMode','unsupported'),false);
   assert.equal(bridge.send('dock','summonCapture',true),true);
   assert.equal(bridge.send('dock','summonShortcut',800),true);
   assert.equal(bridge.send('dock','summonShortcut',544),true);
   assert.equal(bridge.send('dock','summonShortcut',0),true);
-  assert.deepEqual(sent,['v1|dock|summonEnabled|true','v1|dock|summonCapture|true',
+  assert.deepEqual(sent,['v1|dock|summonEnabled|true','v1|dock|summonMode|edge','v1|dock|summonMode|shortcut','v1|dock|summonCapture|true',
     'v1|dock|summonShortcut|800','v1|dock|summonShortcut|544','v1|dock|summonShortcut|0']);
 });
 test('Dock validates and restores both saved reflection percentages',()=>{

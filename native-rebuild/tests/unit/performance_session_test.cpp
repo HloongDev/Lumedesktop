@@ -26,10 +26,27 @@ int main(){
     Expect(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM");
     Files files;const auto instance=GetModuleHandleW(nullptr);
     {
+        constexpr const char* path = "performance-1.1.5.json";
+        const std::string previous = R"({"version":1,"enabled":true,"locked":false,"material":"frosted-glass","placed":true,"x":92,"y":116,"width":320,"height":152})";
+        files.values[path] = previous;
+        lume::shell::PerformanceSession restored(instance,path,{},[]{},&files);
+        const auto geometryKept = [](const lume::widget::Preferences& prefs) {
+            return prefs.placed && prefs.x == 92 && prefs.y == 116 && prefs.width == 320 && prefs.height == 152;
+        };
+        Expect(restored.Restore() && restored.Running() && restored.Snapshot().frosted &&
+            geometryKept(restored.Snapshot()) && files.values[path] == previous,
+            "restore preserves a 1.1.5 performance strip's saved size, position and material");
+        SendMessageW(restored.Handle(),WM_CLOSE,0,0);
+        lume::widget::Preferences saved;
+        Expect(!restored.Running() && lume::widget::Decode(files.values[path],saved,{}) &&
+            !saved.enabled && saved.frosted && geometryKept(saved),
+            "a native preference change preserves the 1.1.5 strip geometry");
+    }
+    {
         lume::shell::PerformanceSession session(instance,"performance.json",{},[]{},&files);
         Expect(session.Restore()&&!session.Running()&&!session.Sample(),"disabled restore is resource free");
         Expect(session.State().find(L"\"result\":\"snapshot\"")!=std::wstring::npos,"state notifications are not command acknowledgements");
-        Expect(session.Snapshot().width==320&&session.Snapshot().height==152,"source default size");
+        Expect(session.Snapshot().width==400&&session.Snapshot().height==190,"source default size");
         Expect(!session.HandlePage(PageCommand::CalendarEnable),"module does not consume unrelated commands");
         auto reply=session.HandlePage(PageCommand::PerformanceEnable);
         Expect(reply&&session.Running()&&session.Handle(),"enable opens real sampler window");

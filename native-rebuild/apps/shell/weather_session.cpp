@@ -84,7 +84,7 @@ struct WeatherSession::Impl {
             loaded.state==widget::LoadState::Failed?"failed":"fresh";
         nlohmann::json value{
             {"version",1},{"type","weather-state"},{"enabled",prefs.window.enabled},{"running",Running()},
-            {"locked",prefs.window.locked},{"material",prefs.window.frosted?"frosted-glass":"liquid-glass"},
+            {"locked",prefs.window.locked},{"material",prefs.window.transparent?"none":prefs.window.frosted?"frosted-glass":"liquid-glass"},
             {"materialStatus",status},{"loadStatus",load},{"error",error},{"city",prefs.city},{"style",std::to_string(prefs.style)},
             {"width",prefs.window.width},{"height",prefs.window.height},{"result",applied?"applied":"snapshot"},{"saved",saved},
             {"loading",reading.loading},{"weatherError",DataError(reading.error)},{"cacheWriteFailed",reading.cacheWriteFailed},
@@ -198,8 +198,9 @@ struct WeatherSession::Impl {
         switch(command){
             case PageCommand::WeatherEnable:next.window.enabled=true;break;
             case PageCommand::WeatherDisable:next.window.enabled=false;break;
-            case PageCommand::WeatherLiquidGlass:next.window.frosted=false;break;
-            case PageCommand::WeatherFrostedGlass:next.window.frosted=true;break;
+            case PageCommand::WeatherLiquidGlass:next.window.frosted=false;next.window.transparent=false;break;
+            case PageCommand::WeatherFrostedGlass:next.window.frosted=true;next.window.transparent=false;break;
+            case PageCommand::WeatherMaterialNone:next.window.frosted=false;next.window.transparent=true;break;
             case PageCommand::WeatherReset:next=weather::Preferences{};next.window.enabled=prefs.window.enabled;break;
             case PageCommand::WeatherCityAuto:next.city="auto";break;
             case PageCommand::WeatherCityBeijing:next.city="beijing";break;
@@ -220,8 +221,8 @@ struct WeatherSession::Impl {
     }
     // The right-click menu also lists the four styles, as the settings page does.
     WidgetWindowPorts WithMenu(WidgetWindowPorts ports){
-        ports.menu=[this](HWND owner,POINT point,const widget::Preferences&){
-            return LumeWidgetMenu::ShowWeather(owner,point,prefs.style,prefs.window.frosted,prefs.window.locked,create?L"新建天气":nullptr);
+        ports.menu=[this](HWND owner,POINT point,const widget::Preferences& appearance){
+            return LumeWidgetMenu::ShowWeather(owner,point,prefs.style,appearance.frosted,appearance.locked,create?L"新建天气":nullptr,appearance.transparent);
         };
         ports.command=[this](UINT command,const widget::Preferences&){
             if(stopped||applying||command<LumeWidgetMenu::WeatherStyleCommand||command>LumeWidgetMenu::WeatherStyleCommand+3)return;
@@ -234,8 +235,9 @@ struct WeatherSession::Impl {
         if(stopped||applying)return;
         if(action==WidgetAction::Create){if(const auto another=create)another();return;}
         const auto request=materialSelection;
-        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted)){
-            request(action==WidgetAction::Liquid?ui::PageCommand::WeatherLiquidGlass:ui::PageCommand::WeatherFrostedGlass,window.Handle());return;
+        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Transparent)){
+            request(action==WidgetAction::Transparent?ui::PageCommand::WeatherMaterialNone:
+                action==WidgetAction::Liquid?ui::PageCommand::WeatherLiquidGlass:ui::PageCommand::WeatherFrostedGlass,window.Handle());return;
         }
         if(action==WidgetAction::Settings){if(openSettings)openSettings();return;}
         if(action==WidgetAction::Refresh){Refresh();return;}
@@ -243,8 +245,9 @@ struct WeatherSession::Impl {
         switch(action){
             case WidgetAction::Close:next.window.enabled=false;break;
             case WidgetAction::Lock:next.window.locked=!next.window.locked;break;
-            case WidgetAction::Liquid:next.window.frosted=false;break;
-            case WidgetAction::Frosted:next.window.frosted=true;break;
+            case WidgetAction::Liquid:next.window.frosted=false;next.window.transparent=false;break;
+            case WidgetAction::Frosted:next.window.frosted=true;next.window.transparent=false;break;
+            case WidgetAction::Transparent:next.window.frosted=false;next.window.transparent=true;break;
             case WidgetAction::Solid:return;
             case WidgetAction::Reset:next=weather::Preferences{};next.window.enabled=prefs.window.enabled;break;
             case WidgetAction::Bounds:next.window=bounds;break;

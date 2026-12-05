@@ -78,7 +78,7 @@ void CalendarSession::HandleNative(calendar::Action action) {
     if(request&&action.type==calendar::ActionType::Material) {
         const auto command=action.value==static_cast<int>(calendar::Material::LiquidGlass)?ui::PageCommand::CalendarLiquidGlass:
             action.value==static_cast<int>(calendar::Material::FrostedGlass)?ui::PageCommand::CalendarFrostedGlass:
-            action.value==static_cast<int>(calendar::Material::Solid)?ui::PageCommand::CalendarSolid:ui::PageCommand::Invalid;
+            action.value==static_cast<int>(calendar::Material::Solid)?ui::PageCommand::CalendarSolid:action.value==static_cast<int>(calendar::Material::None)?ui::PageCommand::CalendarMaterialNone:ui::PageCommand::Invalid;
         if(command!=ui::PageCommand::Invalid){request(command,runtime_.Handle());return;}
     }
     const bool ok=Apply(action);

@@ -252,7 +252,7 @@ struct DockWindow::Impl {
     DockSpring anchor;               // bar left edge (icon-layer DIPs) once the pointer leaves
     POINT overlayOrigin{};
     double lastFrame = 0;
-    float pointerX = -1e9f;
+    float pointerX = -1e9f, pointerY = -1e9f;
     std::size_t hover = None, pressed = None, dragged = None, dropSlot = 0;
     POINT pressPoint{};
     float dragX = 0, dragY = 0, grabOffset = 0, grabOffsetY = 0;
@@ -330,10 +330,12 @@ struct DockWindow::Impl {
         desktopLayer.Start(icons, bar);
         iconCanvas = std::make_unique<WidgetCanvas>();
         barCanvas = std::make_unique<WidgetCanvas>();
-        // Files dragged from Explorer or the desktop; the drop target only reads paths.
-        dropTarget.Attach(icons, [this](const OrganizerDropFeedback& feedback) { DragOver(feedback); },
+        // The organizer also hands files to windows marked as drop receivers.
+        // Keep this separate from DesktopShelfProp so pinning leaves its icons in place.
+        if (dropTarget.Attach(icons, [this](const OrganizerDropFeedback& feedback) { DragOver(feedback); },
                           [this](const std::vector<std::string>& paths, POINT point) { return DropPaths(paths, point); },
-                          true);  // 回收站, 此电脑 and other shell locations can be pinned too.
+                           true))  // 回收站, 此电脑 and other shell locations can be pinned too.
+            SetPropW(icons, lume::window_ids::FileDropProp, reinterpret_cast<HANDLE>(1));
         return true;
     }
     // Only the dragged section participates in insertion. Indices always refer
@@ -501,6 +503,11 @@ struct DockWindow::Impl {
         const auto shape = Physical({0, Headroom, overlayWidth, BarHeight});
         if (!barCanvas->Begin(shape.width, shape.height, dpi)) return false;
         barCanvas->Rounded({0, 0, shape.width, shape.height}, 0, 0xffffff, 1.f / 255);
+        const bool vertical = Vertical();
+        const auto stage = vertical ? lume::window_ids::DockVerticalStageProp : lume::window_ids::DockHorizontalStageProp;
+        const auto previousStage = vertical ? lume::window_ids::DockHorizontalStageProp : lume::window_ids::DockVerticalStageProp;
+        SetPropW(bar, stage, icons);
+        RemovePropW(bar, previousStage);
         return barCanvas->Finish(barBitmap) && barSurface.Upload(barBitmap);
     }
     void RestackVisible() {
@@ -557,6 +564,8 @@ struct DockWindow::Impl {
         if (!dock::ValidIconSpacing(look.iconSpacing)) look.iconSpacing = dock::DefaultIconSpacing;
         frosted = look.frosted;
         if (look.transparent) { material.Detach(); lastMaterial = {}; }
+        const float previousPointerX = pointerX, previousPointerY = pointerY;
+        const bool hadPointer = hovering && previousPointerX > -1e8f && previousPointerY > -1e8f;
         pressed = hover = None;
         HidePreview();
         std::map<std::string, Motion> kept;
@@ -587,6 +596,10 @@ struct DockWindow::Impl {
             if (found != screen.end()) motion[Key(items[i])].offset.value = found->second - (barLeft + newOrigin + layoutX[i]);
         }
         visible = true;
+        // A settings/material refresh can happen while the pointer remains
+        // over the Dock. Re-hit-test immediately so the transition never
+        // paints one frame with a stale hover target.
+        RefreshPointer(hadPointer ? previousPointerX : -1e9f, hadPointer ? previousPointerY : -1e9f);
         if (!Paint()) {
             // A transient D2D/layered-window failure must not leave a
             // logically-running but unrendered Dock that future refreshes
@@ -682,7 +695,13 @@ struct DockWindow::Impl {
         // hovering for a drop) the pointer sits on the bar, and a moving
         // contact point makes the engine re-render refraction every frame.
         // Keep the last contact for the gesture, as the launchpad does.
-        if ((dragged != None || gapSlot != None || !dropCollection.empty()) && lastMaterial.size) {
+        if (frosted && lastMaterial.size) {
+            // Frosted glass does not use the liquid interaction contact, so
+            // keep it stable while the pointer moves over icons. Recomputing
+            // this value would submit a material update on every hover frame.
+            p.contactX = lastMaterial.contactX;
+            p.contactY = lastMaterial.contactY;
+        } else if ((dragged != None || gapSlot != None || !dropCollection.empty()) && lastMaterial.size) {
             p.contactX = lastMaterial.contactX;
             p.contactY = lastMaterial.contactY;
         } else {
@@ -911,7 +930,7 @@ struct DockWindow::Impl {
             std::clamp(top, info.rcWork.top + 8, std::max(info.rcWork.top + 8, info.rcWork.bottom - h - 8))};
         if (!previewSurface.Upload(previewBitmap)) { HidePreview(); return; }
         if (opening) {
-            window_layer::SetFullscreenBypass(preview, desktopLayer.Summoned());
+            window_layer::SetFullscreenBypass(preview, desktopLayer.FullscreenBypass());
             if (!reducedMotion) previewSlideStart = AnimationSeconds();
         }
         PresentPreviewFrame();
@@ -1158,9 +1177,27 @@ struct DockWindow::Impl {
         hovering = dragged != None || (y >= Headroom && y <= Headroom + BarHeight && x >= barLeft && x <= barLeft + barWidth) ||
                    (hover != None && y >= Headroom - IconSize * (MaxScale - 1));
         pointerX = x;
+        pointerY = y;
         hover = hovering ? HitAt(x, y) : None;
         SyncPreview();
         Animate();
+    }
+    void RefreshPointer(float fallbackX = -1e9f, float fallbackY = -1e9f) {
+        if (!icons || !visible) return;
+        POINT cursor{};
+        if (GetCursorPos(&cursor)) {
+            RECT bounds{};
+            GetWindowRect(icons, &bounds);
+            if (PtInRect(&bounds, cursor)) {
+                POINT client = cursor;
+                ScreenToClient(icons, &client);
+                const LPARAM position = MAKELPARAM(client.x, client.y);
+                Pointer(Dip(position, false), Dip(position, true));
+                return;
+            }
+        }
+        if (fallbackX > -1e8f && fallbackY > -1e8f) Pointer(fallbackX, fallbackY);
+        else Leave();
     }
     void Leave() { hovering = false; hover = None; SyncPreview(); Animate(); }
     // Pinned insertion slot for a point in icon-layer DIPs, against the rest
@@ -1385,12 +1422,19 @@ struct DockWindow::Impl {
         ghostSurface.Release();
         ghostCanvas.reset();
         clock.Pause();
+        if (icons) RemovePropW(icons, lume::window_ids::FileDropProp);
         dropTarget.Detach();
         material.Detach();
         iconSurface.Release();
         barSurface.Release();
         if (icons) { auto old = icons; icons = nullptr; DestroyWindow(old); }
-        if (bar) { auto old = bar; bar = nullptr; DestroyWindow(old); }
+        if (bar) {
+            auto old = bar;
+            bar = nullptr;
+            RemovePropW(old, lume::window_ids::DockHorizontalStageProp);
+            RemovePropW(old, lume::window_ids::DockVerticalStageProp);
+            DestroyWindow(old);
+        }
         iconCanvas.reset();
         barCanvas.reset();
         iconBitmap = {};
@@ -1599,11 +1643,15 @@ bool DockWindow::Show(std::vector<dock::Item> items, bool frosted) {
 bool DockWindow::Show(std::vector<dock::Item> items, const DockAppearance& look) { return impl_->Show(std::move(items), look); }
 void DockWindow::Stop() { impl_->Stop(); }
 bool DockWindow::Paint() { return impl_->Paint(); }
-bool DockWindow::SummonTemporarily() {
-    if (!impl_->visible || !impl_->icons || !impl_->bar || !impl_->desktopLayer.Summon()) return false;
+bool DockWindow::SummonTemporarily(bool allowFullscreen) {
+    if (!impl_->visible || !impl_->icons || !impl_->bar || !impl_->desktopLayer.Summon(allowFullscreen)) return false;
     if (impl_->Paint()) return true;
     impl_->desktopLayer.Restore();
     return false;
+}
+bool DockWindow::IsTemporarilySummoned() const { return impl_->desktopLayer.Summoned(); }
+bool DockWindow::OwnsInputWindow(HWND window) const {
+    return window && (window == impl_->icons || window == impl_->bar || window == impl_->preview);
 }
 bool DockWindow::ContainsPreviewPoint(POINT screen) const { return impl_->ContainsPreviewPoint(screen); }
 void DockWindow::RestoreDesktopLayer() {

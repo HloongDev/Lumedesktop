@@ -10,19 +10,19 @@ public:
 	// ShowActions: 11 打开设置，其余命令保持调用方约定。
 	// createLabel: "新建天气" and the like, the first entry when given; it returns CreateCommand.
 	static constexpr UINT CreateCommand = 1460;
-	static UINT ShowActions(HWND owner, POINT position, bool canRefresh, bool canCreate, bool compact = false, bool list = false, bool frosted = false, bool canMaterial = false, bool locked = false, bool canCalendarTheme = false, int calendarTheme = 0, bool solid = false, const wchar_t* createLabel = nullptr);
+	static UINT ShowActions(HWND owner, POINT position, bool canRefresh, bool canCreate, bool compact = false, bool list = false, bool frosted = false, bool canMaterial = false, bool locked = false, bool canCalendarTheme = false, int calendarTheme = 0, bool solid = false, const wchar_t* createLabel = nullptr, bool none = false, bool supportsNone = true);
 	static UINT Show(HWND owner, POINT position, int x, int y,
 		int scalePercent, bool locked, int timeStyle = 0, int material = -1);
     // Radial popup has no draggable position; command 13 opens shortcut settings.
-	static UINT ShowRadial(HWND owner, POINT position, bool frosted);
-    static constexpr UINT OrganizerRemoveIcon=13, OrganizerDeleteIcon=14;
+	static UINT ShowRadial(HWND owner, POINT position, bool frosted, bool none = false);
+    static constexpr UINT OrganizerRemoveIcon=13, OrganizerDeleteIcon=14, OrganizerMaterialNone=93;
     static UINT ShowOrganizer(HWND, POINT, bool collapsed, bool list, bool frosted, bool locked,
-                              bool canDelete = false, bool canRemove = false);
+                              bool canDelete = false, bool canRemove = false, bool none = false);
     // 50 edit, 51 delete, 52 new task, 53 new checklist; other widget commands unchanged.
-    static UINT ShowTodayTodo(HWND, POINT, bool item, bool writable, bool canCreate, bool frosted, bool locked, bool solid = false);
+    static UINT ShowTodayTodo(HWND, POINT, bool item, bool writable, bool canCreate, bool frosted, bool locked, bool solid = false, bool none = false);
     static UINT ShowNotes(HWND owner, POINT position, bool frosted, bool locked);
     enum DockSystemCommand : UINT { AddStartMenu = 60, AddThisPC, AddRecycleBin, AddControlPanel, AddNetwork, AddUserFolder };
-    // Material submenu adds "无" (command 7) for a Dock without glass.
+    // Material submenu adds "无材质" (command 7) for a Dock without glass.
     static UINT ShowDock(HWND owner, POINT position, bool frosted, bool none = false, bool startPinned = true);
     // Dynamic island: 8/9 material, 7 none, 11 settings, 12 countdown edit, 1 close.
     static UINT ShowIsland(HWND owner, POINT position, bool frosted, bool none, bool editCountdown);
@@ -48,7 +48,7 @@ public:
 	// shared position commands, then 11 settings, 12 lock and 1 close.
 	// 天气：样式子菜单返回 WeatherStyleCommand + 0..3，其余同 ShowActions。
 	static constexpr UINT WeatherStyleCommand = 1440;
-	static UINT ShowWeather(HWND owner, POINT position, int style, bool frosted, bool locked, const wchar_t* createLabel = nullptr);
+	static UINT ShowWeather(HWND owner, POINT position, int style, bool frosted, bool locked, const wchar_t* createLabel = nullptr, bool none = false);
 	// 性能：样式子菜单返回 PerformanceStyleCommand + 0..1；样式二另有组件颜色 (IDM_LUME_WIDGET_COLOR)。
 	static constexpr UINT PerformanceStyleCommand = 1450;
 	// A widget with actions of its own and a list of styles (the tomato timer,
@@ -60,9 +60,9 @@ public:
 	enum class PanelIcon { None, Refresh, Reset, Color };
 	struct PanelEntry { std::wstring label; PanelIcon icon = PanelIcon::None; };
 	static UINT ShowPanel(HWND owner, POINT position, const std::vector<PanelEntry>& actions, const wchar_t* styleTitle,
-		const std::vector<std::wstring>& styles, int style, bool frosted, bool locked, const wchar_t* createLabel = nullptr);
+		const std::vector<std::wstring>& styles, int style, bool frosted, bool locked, const wchar_t* createLabel = nullptr, bool none = false);
 	// 日历样式五..八 (the square styles): CalendarSquareCommand + 0..3.
 	static constexpr UINT CalendarSquareCommand = 1470;
-	static UINT ShowPerformance(HWND owner, POINT position, int style, bool frosted, bool locked, const wchar_t* createLabel = nullptr);
+	static UINT ShowPerformance(HWND owner, POINT position, int style, bool frosted, bool locked, const wchar_t* createLabel = nullptr, bool none = false);
 	static UINT ShowSpectrum(HWND owner, POINT position, int style, int scalePercent, bool locked, int x, int y, const wchar_t* createLabel = nullptr);
 };

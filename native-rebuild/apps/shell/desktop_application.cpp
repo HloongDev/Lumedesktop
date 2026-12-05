@@ -140,12 +140,16 @@ MusicFontAssetSessionOptions MusicFontOptions(const DesktopApplicationOptions& o
 }
 UpdateNotificationOptions UpdateOptions(const DesktopApplicationOptions& options,
                                        UpdateNotificationSession::RequestCheck check,
-                                       std::function<bool(const update_notification::Notice&)> show) {
+                                       std::function<bool(const update_notification::Notice&)> show,
+                                       std::function<bool(const update_notification::Notice&)> automatic,
+                                       std::function<bool()> enabled) {
     auto notifications=options.updateNotification;notifications.verification=options.verification;
     // Only an explicitly injected update transport may drive a verification schedule.
     if(options.verification&&options.applicationSettings.testPorts.updates&&!notifications.testPorts.requestCheck)
         notifications.testPorts.requestCheck=std::move(check);
     if(!notifications.showInApp)notifications.showInApp=std::move(show);
+    if(!notifications.showAutomatic)notifications.showAutomatic=std::move(automatic);
+    if(!notifications.automaticEnabled)notifications.automaticEnabled=std::move(enabled);
     return notifications;
 }
 }
@@ -168,9 +172,8 @@ struct DesktopApplication::State {
         }
         Wake();
     }
-    // The calendar's todo form, opened from the island below the capsule. It
-    // writes through the shared TodoSession, so every todo view refreshes.
-    void OpenIslandTodoEditor(const std::string& id,calendar::Date day,HWND fallbackOwner=nullptr){
+    // Both desktop entry points use the same editor and TodoSession.
+    void OpenIslandTodoEditor(const std::string& id,calendar::Date day,HWND sourceWindow=nullptr){
         if(exiting||!todos)return;
         if(islandEditor.IsOpen()){SetForegroundWindow(islandEditor.Handle());return;}
         const auto snapshot=todos->Read();
@@ -185,7 +188,7 @@ struct DesktopApplication::State {
             seed.patch.schedule=todo::DefaultSchedule(day,now,time);
             if(!seed.patch.schedule)return;
         }
-        OpenIslandSheet(std::move(seed),std::move(existing),now,fallbackOwner,TodoSheetWindow::Mode::Task,
+        OpenIslandSheet(std::move(seed),std::move(existing),now,sourceWindow,TodoSheetWindow::Mode::Task,
             [this](const todo::Command& command){
                 todo::CommandResult result;result.error=todo::Error::ReadOnly;
                 if(exiting||!todos)return result;
@@ -193,10 +196,10 @@ struct DesktopApplication::State {
             });
     }
     void OpenIslandSheet(todo::Command seed,std::optional<todo::TaskView> existing,todo::Millis now,
-                         HWND fallbackOwner,TodoSheetWindow::Mode mode,TodoSheetWindow::Save save,
+                         HWND sourceWindow,TodoSheetWindow::Mode mode,TodoSheetWindow::Save save,
                          std::optional<TodoSheetWindow::CountdownAppearance> countdownAppearance={}){
-        const HWND islandOwner=dynamicIsland.Handle();
-        const HWND owner=(mode==TodoSheetWindow::Mode::Countdown||!islandOwner)?fallbackOwner:islandOwner;
+        HWND owner=sourceWindow;
+        if(!owner&&mode==TodoSheetWindow::Mode::Task)owner=dynamicIsland.Handle();
         RECT anchor{};
         if(!IsWindow(owner)||!GetWindowRect(owner,&anchor))return;
         const unsigned dpi=GetDpiForWindow(owner);
@@ -319,6 +322,18 @@ struct DesktopApplication::State {
             value.externalSetPlaying=[this](bool playing){systemMedia.SetPlaying(playing);};
         }
         value.openSettings=[this]{Open(ManagerPage::DynamicIsland);};
+        value.openUpdateSettings=[this]{Open(ManagerPage::About);};
+        value.openReminderSettings=[this]{
+            if(exiting)return;
+            islandSettingsSection="notifications";
+            Open(ManagerPage::DynamicIsland);
+        };
+        value.openPomodoroSettings=[this]{Open(ManagerPage::Pomodoro);};
+        value.openCountdownSettings=[this]{
+            if(exiting)return;
+            const auto island=dynamicIsland.Handle();
+            OpenIslandCountdownEditor(IsWindow(island)?island:window.Handle());
+        };
         value.editWidget=[this](dynamic_island::ExpandedWidget widget,HWND owner){
             if(widget==dynamic_island::ExpandedWidget::Countdown){OpenIslandCountdownEditor(owner);return;}
             islandSettingsSection=dynamic_island::ExpandedWidgetIds[static_cast<std::size_t>(widget)];
@@ -420,7 +435,12 @@ struct DesktopApplication::State {
             Notifier(ManagerPage::Pomodoro),
             [this,instance](std::string path,PomodoroSession::Notify notify){
                 auto open=[this,file=path]{pomodoro.Show(file);Open(ManagerPage::Pomodoro);};
-                return std::make_unique<PomodoroSession>(instance,std::move(path),std::move(notify),std::move(open));},
+                auto session=std::make_unique<PomodoroSession>(instance,std::move(path),std::move(notify),std::move(open));
+                session->SetCompletionHandler([this](pomodoro::Phase phase){
+                    if(!exiting)dynamicIsland.RecordPomodoroReminder(phase);
+                });
+                return session;
+            },
             [](const PomodoroSession& session){return session.Snapshot().enabled;}),
         countdown(this->options.countdownPreferencesPath,ui::PageCommand::CountdownInstanceFirst,ui::PageCommand::CountdownEnable,
             Notifier(ManagerPage::Countdown),
@@ -514,7 +534,9 @@ struct DesktopApplication::State {
         musicPreferences(std::filesystem::u8path(this->options.musicPreferencesPath),files),
         musicFonts(MusicFontOptions(this->options,[this]{return SelectedFontFamilies();})),
         updateNotifications(instance,UpdateOptions(this->options,[this](bool manual){return RequestUpdate(manual);},
-            [this](const update_notification::Notice& notice){return PresentUpdate(notice);}),
+            [this](const update_notification::Notice& notice){return PresentUpdate(notice);},
+            [this](const update_notification::Notice& notice){return !exiting&&dynamicIsland.ShowUpdateNotice(notice.version);},
+            [this]{return !exiting&&applicationSettings.Preferences().updateReminders&&dynamicIsland.UpdateRemindersEnabled();}),
             [this](bool manual){return RequestUpdate(manual);},[this]{Wake();}),
         reminders(instance,files,todos->BaseDirectory().empty()?std::string{}:todos->BaseDirectory()+"/local/reminder-ledger.json",
             LocalReminderPorts{[this]{return todos->Read();},&todos->Time(),WindowsLocalTime::NowMillis,
@@ -522,7 +544,8 @@ struct DesktopApplication::State {
                 [this]{ReminderStatus();Wake();},
                 this->options.verification ? this->options.verificationReminderAllowed : std::function<bool()>{},
                 // With the dynamic island on, reminders appear in it instead of the popup.
-                [this](const ReminderNotice& notice){return !exiting&&dynamicIsland.ShowNotice(notice.taskId,notice.title,notice.time);}}) {
+                [this](const ReminderNotice& notice){return !exiting&&dynamicIsland.ShowNotice(notice.taskId,notice.title,notice.time);},
+                [this](const ReminderNotice& notice){if(!exiting)dynamicIsland.RecordTodoReminder(notice.title,notice.time,notice.taskId);}}) {
         applicationSettings.SetUpdateObserver([this](bool manual,const application_settings::ManifestResult& result){
             if(exiting)return;
             updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");
@@ -582,8 +605,12 @@ struct DesktopApplication::State {
                 if(command->action==ui::ApplicationSettingsAction::CheckUpdate&&updateNotifications.RequestManual()) {
                     if(!exiting)Post(applicationSettings.State());
                 } else if(const auto reply=applicationSettings.HandlePage(*command,window.Handle()))Post(*reply);
+            } else if(const auto rename=ui::ParseOrganizerRenamePageJson(message)) {
+                if(const auto reply=organizer.RenameFromPage(*rename)){Post(*reply);Wake();}
             } else if(const auto accountCommand=ui::ParseAccountPageJson(message))account.HandlePage(*accountCommand,window.Handle());
-            else if(const auto notificationReply=dynamicIsland.HandleNotifications(message))Post(*notificationReply);
+            else if(const auto notificationReply=dynamicIsland.HandleNotifications(message)){
+                Post(*notificationReply);updateNotifications.Wake();
+            }
             else if(const auto toolsReply=dynamicIsland.HandleTools(message))Post(*toolsReply);
             else if(const auto glassReply=glassSettings.Handle(message))Post(*glassReply);
             else if(const auto boardReply=todoBoard.Handle(message))Post(*boardReply);
@@ -1159,8 +1186,9 @@ struct DesktopApplication::State {
         if(page==ManagerPage::MusicDesktop) {
             Post(L"{\"version\":1,\"type\":\"navigate\",\"page\":\"music\",\"section\":\"desktop\"}");return;
         }
-        if(page==ManagerPage::ApplicationSettings||page==ManagerPage::Account) {
-            const auto section=page==ManagerPage::Account?L"user":openDiagnosticsOnNext?(diagnostics::FeatureEnabled?L"diagnostics":L"support"):L"general";
+        if(page==ManagerPage::ApplicationSettings||page==ManagerPage::Account||page==ManagerPage::About) {
+            const auto section=page==ManagerPage::About?L"about":page==ManagerPage::Account?L"user":
+                openDiagnosticsOnNext?(diagnostics::FeatureEnabled?L"diagnostics":L"support"):L"general";
             openDiagnosticsOnNext=false;
             Post(std::wstring(L"{\"version\":1,\"type\":\"navigate\",\"page\":\"applicationSettings\",\"section\":\"")+
                 section+L"\"}");return;
@@ -1273,7 +1301,7 @@ struct DesktopApplication::State {
     void Dispatch(ui::PageCommand command,bool permissionChecked=false,HWND source=nullptr){
         if(exiting)return;
         if(!permissionChecked&&materialPermission.Defer(command,source?source:window.Handle(),thread,options.verification,source))return;
-        if(source&&(command==ui::PageCommand::TodayTodoLiquidGlass||command==ui::PageCommand::TodayTodoFrostedGlass||command==ui::PageCommand::TodayTodoSolid)){
+        if(source&&(command==ui::PageCommand::TodayTodoLiquidGlass||command==ui::PageCommand::TodayTodoFrostedGlass||command==ui::PageCommand::TodayTodoSolid||command==ui::PageCommand::TodayTodoMaterialNone)){
             if(const auto message=todayTodo.HandleMaterialSelection(command,source)){Post(*message);Wake();}
             return;
         }
@@ -1306,7 +1334,11 @@ struct DesktopApplication::State {
         else if(const auto organizerMessage=organizer.HandlePage(command)){Post(*organizerMessage);Wake();}
         else if(const auto radialMessage=RadialReply(command)){Post(*radialMessage);Wake();}
         else if(const auto dockMessage=dock.HandlePage(command)){Post(*dockMessage);Wake();}
-        else if(const auto islandMessage=dynamicIsland.HandlePage(command)){Post(*islandMessage);Wake();}
+        else if(const auto islandMessage=dynamicIsland.HandlePage(command)){
+            Post(*islandMessage);
+            if(command==ui::PageCommand::IslandEnable||command==ui::PageCommand::IslandDisable)updateNotifications.Wake();
+            Wake();
+        }
         else if(const auto iconsMessage=desktopIcons.HandlePage(command)){Post(*iconsMessage);Wake();}
         else if(const auto next=ui::TaskbarPreferencesForPage(command,taskbar.Preferences())) {
             taskbar.Apply(*next);Post(taskbar.State());Wake();
@@ -1327,8 +1359,8 @@ struct DesktopApplication::State {
         if(!options.verification) {
             SetGamePreferences(applicationSettings.Preferences());
             window_layer::balancedPolicy=[this](const auto& context){return ObserveGame(context);};
-            // Screen selection overlays also cover the entire display. Leave
-            // automatic component hiding off while this feature is suspended.
+            // Screen selection overlays can cover a full display. Keep visual
+            // suppression disabled while resource balancing still runs.
             desktopLevel.Start(instance, false);
         }
         lume::platform::windows::window_layer::observer=[](HWND window, auto kind, bool hidden){

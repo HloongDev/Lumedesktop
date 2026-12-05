@@ -55,7 +55,18 @@ export function syncSettingsInstances(root,scope,item) {
   const host=root.querySelector?.(`[data-settings-instances="${scope}"]`);if(!host)return;
   const count=Number.isInteger(item?.instances)?item.instances:1,current=Number.isInteger(item?.instance)?item.instance:1;
   if(host.dataset.count===String(count)&&host.dataset.current===String(current))return;
+  if(scope==='organizer'&&host.dataset.count===String(count)) {
+    host.dataset.current=String(current);
+    const tabs=host.querySelectorAll('[role="tab"]');
+    tabs.forEach((tab,index)=>tab.setAttribute('aria-selected',String(index+1===current)));
+    tabs[current-1]?.scrollIntoView({block:'nearest',inline:'nearest'});
+    return;
+  }
   host.outerHTML=settingsInstances(scope,item);
+  if(scope==='organizer'&&count>1) {
+    const selected=root.querySelector(`[data-settings-instances="organizer"] [aria-selected="true"]`);
+    selected?.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
 }
 export function settingsGroup(body,label='',{collapsible=false}={}) {
   const group=collapsible?'details':'div',head=collapsible?'summary':'div';

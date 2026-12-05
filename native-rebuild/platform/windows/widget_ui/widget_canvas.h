@@ -68,7 +68,7 @@ public:
     // Immutable premultiplied BGRA pixels prepared by the caller. No file I/O.
     bool ImageBitmap(std::shared_ptr<const WidgetBitmap>, WidgetRect, float opacity = 1);
     // Bounded retained UI frames (rather than 256px icons), stretched into bounds.
-    bool ImageFrame(std::shared_ptr<const WidgetBitmap>, WidgetRect, float opacity = 1);
+    bool ImageFrame(std::shared_ptr<const WidgetBitmap>, WidgetRect, float opacity = 1, bool highQuality = false);
     std::size_t CachedImages()const;
     std::size_t CachedImageVariants()const;
     std::size_t CachedBitmaps()const;

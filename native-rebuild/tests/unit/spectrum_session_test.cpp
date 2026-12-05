@@ -11,6 +11,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <thread>
 namespace {
 void Expect(bool ok,const char* message){if(!ok){std::cerr<<message<<'\n';std::exit(1);}}
 class Files:public lume::settings::IFileStore{
@@ -23,6 +24,61 @@ public:
     bool Remove(const std::string& p)override{values.erase(p);return true;}
     std::map<std::string,std::string> values;bool fail=false;
 };
+void SpectrumDragArea() {
+    const auto name = L"LumeSpectrumDragTest-" + std::to_wstring(GetCurrentProcessId());
+    const auto desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    Expect(desktop != nullptr, "create isolated spectrum drag desktop");
+    std::thread test([&] {
+        Expect(SetThreadDesktop(desktop) != FALSE, "bind spectrum drag test to its desktop");
+        Expect(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize spectrum drag test COM");
+        const auto instance = GetModuleHandleW(nullptr);
+        WNDCLASSW hostClass{};
+        hostClass.hInstance = instance;
+        hostClass.lpfnWndProc = DefWindowProcW;
+        hostClass.lpszClassName = L"LumeSpectrumTestDesktopHost";
+        Expect(RegisterClassW(&hostClass) != 0, "register spectrum desktop stand-in");
+        hostClass.lpszClassName = L"SHELLDLL_DefView";
+        Expect(RegisterClassW(&hostClass) != 0, "register spectrum icon view stand-in");
+        const auto host = CreateWindowExW(WS_EX_NOACTIVATE, L"LumeSpectrumTestDesktopHost", L"", WS_POPUP,
+            0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
+        Expect(host && CreateWindowExW(0, L"SHELLDLL_DefView", L"", WS_CHILD,
+            0, 0, 1, 1, host, nullptr, instance, nullptr), "create spectrum desktop stand-in");
+        ShowWindow(host, SW_SHOWNOACTIVATE);
+        for (const bool locked : {false, true}) {
+            Files files;
+            lume::spectrum::Preferences prefs;
+            prefs.window.enabled = true;
+            prefs.window.locked = locked;
+            prefs.window.placed = true;
+            prefs.window.x = 100;
+            prefs.window.y = 100;
+            Expect(lume::spectrum::EncodePreferences(prefs, files.values["drag.json"]), "save spectrum drag fixture");
+            lume::shell::SpectrumSession session(instance, "drag.json", {}, [] {}, &files);
+            Expect(session.Restore() && session.Running(), "start spectrum for drag testing");
+            const auto window = session.Handle();
+            RECT bounds{};
+            GetWindowRect(window, &bounds);
+            const auto centerX = (bounds.left + bounds.right) / 2;
+            const auto height = bounds.bottom - bounds.top;
+            const POINT upperBody{centerX, bounds.top + height / 4};
+            const POINT baseline{centerX, bounds.top + height * 7 / 10};
+            const auto hit = WindowFromPoint(upperBody);
+            if (locked) {
+                Expect(hit != window && lume::platform::windows::desktop_level::SurfaceOwner(hit) != window,
+                    "locked spectrum lets clicks through the blank upper area");
+            } else {
+                Expect(hit == window, "unlocked spectrum receives clicks in the blank upper area before any audio frame");
+                Expect(SendMessageW(window, WM_NCHITTEST, 0, MAKELPARAM(upperBody.x, upperBody.y)) == HTCLIENT,
+                    "blank upper area uses the existing client drag path");
+            }
+            Expect(WindowFromPoint(baseline) == window, "the spectrum baseline remains available for the context menu");
+        }
+        DestroyWindow(host);
+        CoUninitialize();
+    });
+    test.join();
+    CloseDesktop(desktop);
+}
 // Writes each rendered style for a by-eye check when LUME_SPECTRUM_PREVIEW
 // names a path prefix: <prefix>-pulse.png and <prefix>-blocks.png.
 void SavePreview(const lume::platform::windows::WidgetBitmap& bitmap,const wchar_t* style){
@@ -46,6 +102,7 @@ void SavePreview(const lume::platform::windows::WidgetBitmap& bitmap,const wchar
 int main(){
     using lume::ui::PageCommand;
     namespace spectrum=lume::spectrum;
+    SpectrumDragArea();
     // Protocol: per-style settings live under the style name.
     Expect(lume::ui::ParsePageCommand(L"v1|spectrum|enabled|true")==PageCommand::SpectrumEnable,"enable command");
     Expect(lume::ui::ParsePageCommand(L"v1|spectrum|reset")==PageCommand::SpectrumReset,"reset command");

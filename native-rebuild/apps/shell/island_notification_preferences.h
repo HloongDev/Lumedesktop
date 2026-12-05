@@ -25,6 +25,7 @@ struct IslandNotificationSettings {
     bool messagesQQ = false;
     bool messagesWeChat = false;
     bool messagePreview = false;
+    bool updateEnabled = true;
 };
 
 // Page preferences only. Reading or saving these settings never grants access,

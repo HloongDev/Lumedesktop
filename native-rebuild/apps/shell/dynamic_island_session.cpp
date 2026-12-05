@@ -16,6 +16,8 @@
 #include <utility>
 #include <algorithm>
 #include <chrono>
+#include <ctime>
+#include <cwchar>
 #include <deque>
 #include <atomic>
 #include <limits>
@@ -24,6 +26,55 @@
 namespace lume::shell {
 using namespace platform::windows;
 namespace {
+constexpr std::size_t MaxHistoryEntries = 20;
+constexpr std::size_t MaxHistoryBytes = 2 * 1024 * 1024;
+struct SavedReminder {
+    std::string kind;
+    std::wstring title, body;
+    std::int64_t displayedAt = 0;
+    std::string taskId;
+    std::uint64_t id = 0;
+};
+struct HistorySourceName {
+    std::string_view kind;
+    const wchar_t* chinese;
+    const wchar_t* english;
+};
+constexpr HistorySourceName HistorySources[] = {
+    {"update", L"更新提醒", L"Update"},
+    {"todo", L"待办提醒", L"To-do"},
+    {"pomodoro", L"番茄钟", L"Pomodoro"},
+    {"countdown", L"倒数日", L"Countdown"},
+    {"water", L"喝水", L"Water"},
+    {"stand", L"久坐", L"Stand"},
+    {"sleep", L"睡眠", L"Sleep"},
+    {"off-work", L"下班", L"Off work"},
+    {"off-work-squidward", L"下班", L"Off work"},
+    {"severe", L"恶劣天气", L"Severe weather"},
+    {"rain", L"降雨", L"Rain"},
+    {"temperature", L"降温", L"Temperature drop"},
+    {"qq", L"QQ 通知", L"QQ"},
+    {"wechat", L"微信提醒", L"WeChat"},
+};
+const HistorySourceName* FindHistorySource(std::string_view kind) {
+    const auto found = std::find_if(std::begin(HistorySources), std::end(HistorySources),
+        [kind](const auto& source) { return source.kind == kind; });
+    return found == std::end(HistorySources) ? nullptr : found;
+}
+std::wstring HistoryTime(std::int64_t timestamp) {
+    if (timestamp <= 0 || timestamp > 32535215999LL) return {};
+    const auto seconds = static_cast<std::time_t>(timestamp);
+    std::tm local{};
+    if (localtime_s(&local, &seconds) != 0) return {};
+    wchar_t value[32]{};
+    if (!std::wcsftime(value, std::size(value), L"%Y-%m-%d %H:%M", &local)) return {};
+    return value;
+}
+std::wstring HistoryText(std::wstring_view text, std::size_t maxLength) {
+    text = text.substr(0, maxLength);
+    if (!text.empty() && text.back() >= 0xD800 && text.back() <= 0xDBFF) text.remove_suffix(1);
+    return std::wstring(text);
+}
 struct ReminderVoice {
     NotificationAudio audio;
     std::function<void(bool)> playback;
@@ -70,6 +121,9 @@ struct DynamicIslandSession::Impl {
     LocalSettingsFileStore local;
     settings::IFileStore& files;
     IslandNotificationPreferences notificationPreferences;
+    std::deque<SavedReminder> reminderHistory;
+    std::uint64_t nextReminderId = 0;
+    std::shared_ptr<const std::vector<IslandHistoryEntry>> reminderHistoryView;
     IslandToolsPreferences toolsPreferences;
     IslandReminderScheduler reminderScheduler;
     IslandNotificationReceiver notificationReceiver;
@@ -132,6 +186,8 @@ struct DynamicIslandSession::Impl {
         tools->ApplyPreferences(toolSettings.clipboardEnabled,toolSettings.stashEnabled,static_cast<std::size_t>(toolSettings.clipboardLimit));
         toolsError=toolsPreferences.Error();
         tools->onChanged=[this]{ToolsChanged();};
+        LoadHistory();
+        SyncHistory();
         window.SetToolsData(tools);
         window.SetTodoSource(options.todos);
         const auto loaded=store.Load(options.preferencesPath);prefs=loaded.value;load=loaded.state;
@@ -148,6 +204,141 @@ struct DynamicIslandSession::Impl {
     }
     template<class F> void EachWindow(F action) {
         action(window);for(const auto& mirror:mirrors)action(*mirror);
+    }
+    std::string HistoryPath() const {
+        const auto& path = options.preferencesPath;
+        if (path.empty()) return {};
+        const auto suffix = path.rfind(".json");
+        return suffix != std::string::npos && suffix + 5 == path.size()
+            ? path.substr(0, suffix) + "-reminder-history.json" : path + ".reminder-history.json";
+    }
+    void LoadHistory() {
+        const auto path = HistoryPath();
+        std::string bytes;
+        if (path.empty() || !files.ReadBounded(path, MaxHistoryBytes, bytes)) return;
+        const auto document = nlohmann::json::parse(bytes, nullptr, false);
+        if (!document.is_object() || document.value("version", nlohmann::json{}) != 1) return;
+        const auto entries = document.find("entries");
+        if (entries == document.end() || !entries->is_array()) return;
+        bool overLimit = false;
+        for (const auto& row : *entries) {
+            if (!row.is_object() || !row.contains("kind") || !row["kind"].is_string() ||
+                !row.contains("title") || !row["title"].is_string() ||
+                !row.contains("body") || !row["body"].is_string() ||
+                !row.contains("displayedAt") || !row["displayedAt"].is_number_integer()) continue;
+            const auto kind = row["kind"].get<std::string>();
+            const auto title = lume::text::Wide(row["title"].get_ref<const std::string&>());
+            const auto body = lume::text::Wide(row["body"].get_ref<const std::string&>());
+            const auto timestamp = row["displayedAt"].get<std::int64_t>();
+            if (!FindHistorySource(kind) || title.empty() || title.size() > 128 ||
+                body.size() > 512 || HistoryTime(timestamp).empty()) continue;
+            if (reminderHistory.size() == MaxHistoryEntries) {
+                overLimit = true;
+                break;
+            }
+            std::string taskId;
+            if (const auto target = row.find("taskId"); kind == "todo" && target != row.end() && target->is_string())
+                taskId = BoundedTaskId(target->get_ref<const std::string&>());
+            reminderHistory.push_back({kind, title, body, timestamp, std::move(taskId), ++nextReminderId});
+        }
+        if (overLimit) SaveHistory();
+    }
+    static std::string BoundedTaskId(std::string_view id) {
+        return id.size() <= 128 && id.find('\0') == std::string_view::npos ? std::string(id) : std::string{};
+    }
+    bool SaveHistory() {
+        const auto path = HistoryPath();
+        if (path.empty()) return false;
+        auto entries = nlohmann::json::array();
+        for (const auto& row : reminderHistory) {
+            entries.push_back({{"kind", row.kind}, {"title", lume::text::Utf8(row.title)},
+                {"body", lume::text::Utf8(row.body)}, {"displayedAt", row.displayedAt}});
+            if (!row.taskId.empty()) entries.back()["taskId"] = row.taskId;
+        }
+        const auto bytes = nlohmann::json{{"version", 1}, {"entries", std::move(entries)}}.dump();
+        const auto temporary = path + ".tmp";
+        if (bytes.size() <= MaxHistoryBytes && files.Write(temporary, bytes) && files.Rename(temporary, path)) return true;
+        files.Remove(temporary);
+        diag::Log("island-notifications", "reminder history save failed");
+        return false;
+    }
+    auto FindHistoryEntry(std::uint64_t id) {
+        return std::find_if(reminderHistory.begin(), reminderHistory.end(),
+            [id](const auto& item) { return item.id == id; });
+    }
+    bool OpenHistoryEntry(std::uint64_t id) {
+        if (stopped) return false;
+        const auto found = FindHistoryEntry(id);
+        if (found == reminderHistory.end()) return false;
+        const auto kind = found->kind;
+        if (kind == "qq" || kind == "wechat") return notificationReceiver.OpenApp(kind, NotificationOpenOrigin::History);
+        if (kind == "todo" && !found->taskId.empty() && options.todos.openTask) {
+            const auto taskId = found->taskId;
+            options.todos.openTask(taskId);
+            return true;
+        }
+        std::function<void()> launch;
+        if (kind == "update") launch = options.openUpdateSettings;
+        else if (kind == "todo") launch = options.todos.openCalendar;
+        else if (kind == "pomodoro") launch = options.openPomodoroSettings;
+        else if (kind == "countdown") launch = options.openCountdownSettings;
+        else if (kind == "severe" || kind == "rain" || kind == "temperature") launch = options.openWeatherSettings;
+        else launch = options.openReminderSettings;
+        if (!launch) return false;
+        launch();
+        return true;
+    }
+    void DeleteHistoryEntry(std::uint64_t id) {
+        if (stopped) return;
+        const auto found = FindHistoryEntry(id);
+        if (found == reminderHistory.end()) return;
+        const auto index = found - reminderHistory.begin();
+        auto row = std::move(*found);
+        reminderHistory.erase(found);
+        if (!SaveHistory()) {
+            reminderHistory.insert(reminderHistory.begin() + index, std::move(row));
+            return;
+        }
+        SyncHistory();
+    }
+    void AttachHistory(IslandWindow& target) {
+        target.SetHistorySource(reminderHistoryView,
+            [this](std::uint64_t id) { return OpenHistoryEntry(id); },
+            [this](std::uint64_t id) { DeleteHistoryEntry(id); });
+    }
+    void SyncHistory() {
+        auto rows = std::make_shared<std::vector<IslandHistoryEntry>>();
+        rows->reserve(reminderHistory.size());
+        for (const auto& row : reminderHistory) {
+            const auto* source = FindHistorySource(row.kind);
+            if (source) rows->push_back({english ? source->english : source->chinese,
+                row.title, row.body, HistoryTime(row.displayedAt), row.kind == "update", row.id, row.kind});
+        }
+        reminderHistoryView = std::move(rows);
+        EachWindow([&](auto& target) { AttachHistory(target); });
+    }
+    std::function<void()> RecordWhenShown(std::string kind, std::wstring_view title, std::wstring_view body,
+                                         std::string_view taskId = {}) {
+        const auto savedTitle = HistoryText(title, 128);
+        if (!FindHistorySource(kind) || savedTitle.empty()) return {};
+        auto first = std::make_shared<bool>(true);
+        return [this, first, kind = std::move(kind), savedTitle, savedBody = HistoryText(body, 512),
+                savedTaskId = BoundedTaskId(taskId)] {
+            if (stopped || !std::exchange(*first, false)) return;
+            const auto shownAt = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            reminderHistory.push_front({kind, savedTitle, savedBody, shownAt, savedTaskId, ++nextReminderId});
+            if (reminderHistory.size() > MaxHistoryEntries) reminderHistory.pop_back();
+            SaveHistory();
+            SyncHistory();
+        };
+    }
+    bool PresentNotification(IslandNotification notice) {
+        const auto body = notice.icon == "qq" || notice.icon == "wechat" ? std::wstring_view{} : std::wstring_view{notice.body};
+        notice.shown = RecordWhenShown(notice.icon, notice.title, body);
+        bool accepted = false;
+        EachWindow([&](auto& target) { accepted = target.ShowNotification(notice) || accepted; });
+        return accepted;
     }
     bool Expanded() const {
         return window.Expanded()||std::any_of(mirrors.begin(),mirrors.end(),[](const auto& mirror){return mirror->Expanded();});
@@ -187,6 +378,7 @@ struct DynamicIslandSession::Impl {
                 if(action!=dynamic_island::Action::Tick)Action(action,mirrorIndex<mirrors.size()?mirrors[mirrorIndex]->Handle():nullptr);
             },options.notificationAllowed,options.editWidget);
             mirror->SetToolsData(tools);
+            AttachHistory(*mirror);
             mirror->SetTodoSource(options.todos);mirrors.push_back(std::move(mirror));
         }
         const auto released=ReleasedDisplay(value);
@@ -657,7 +849,7 @@ struct DynamicIslandSession::Impl {
         }
         if(tick.locked)ClearNotifications();
         else if(!pendingNotifications.empty()){
-            bool shown=false;EachWindow([&](auto& target){shown=target.ShowNotification(pendingNotifications.front().notice)||shown;});
+            const bool shown=PresentNotification(pendingNotifications.front().notice);
             if(shown){diag::Log("island-notifications","accepted type="+pendingNotifications.front().notice.icon);pendingNotifications.pop_front();}
             else if(pendingNotifications.front().notice.immediate){
                 diag::Log("island-notifications","timed-voice-skipped type="+pendingNotifications.front().notice.icon);
@@ -672,9 +864,8 @@ struct DynamicIslandSession::Impl {
                 lastCountdownNoticeDay!=display.countdownDate&&dynamic_island::HasExpandedWidget(display.expandedWidgets,dynamic_island::ExpandedWidget::Countdown)){
             IslandNotification notice{"countdown-"+std::to_string(display.countdownDate),
                 display.countdownTitle.empty()?(english?L"Countdown":L"倒数日"):lume::text::Wide(display.countdownTitle),
-                english?L"Today is the target date.":L"今天是目标日。"};
-            bool shown=false;
-            EachWindow([&](auto& target){shown=target.ShowNotification(notice)||shown;});
+                english?L"Today is the target date.":L"今天是目标日。", {}, "countdown"};
+            const bool shown=PresentNotification(std::move(notice));
             if(shown){lastCountdownNoticeDay=display.countdownDate;SaveDisplay(display);}
         }
         NotifyNotificationRuntime();
@@ -1032,11 +1223,48 @@ void DynamicIslandSession::Update(dynamic_island::Media media){
        static_cast<std::uint64_t>(old.position)!=static_cast<std::uint64_t>(next.position)||
        old.energy!=next.energy||old.spectrum!=next.spectrum)impl_->Paint();
 }
-void DynamicIslandSession::SetEnglish(bool english){impl_->english=english;if(!impl_->stopped)impl_->Paint();}
+void DynamicIslandSession::SetEnglish(bool english){
+    const bool changed=impl_->english!=english;
+    impl_->english=english;
+    if(!impl_->stopped){
+        if(changed)impl_->SyncHistory();
+        impl_->Paint();
+    }
+}
 void DynamicIslandSession::Shutdown(){impl_->Shutdown();}
 bool DynamicIslandSession::ShowNotice(const std::string& id,const std::wstring& title,const std::wstring& time){
     if(impl_->stopped||!impl_->prefs.enabled)return false;
-    bool shown=false;impl_->EachWindow([&](auto& target){shown=target.ShowNotice(id,title,time)||shown;});return shown;
+    const auto record=impl_->RecordWhenShown("todo",title,time,id);
+    bool shown=false;
+    impl_->EachWindow([&](auto& target){shown=target.ShowNotice(id,title,time,record)||shown;});
+    return shown;
+}
+void DynamicIslandSession::RecordTodoReminder(const std::wstring& title, const std::wstring& time, const std::string& taskId) {
+    const auto record = impl_->RecordWhenShown("todo", title, time, taskId);
+    if (record) record();
+}
+void DynamicIslandSession::RecordPomodoroReminder(pomodoro::Phase phase) {
+    const wchar_t* title = phase == pomodoro::Phase::Focus
+        ? (impl_->english ? L"Focus session complete" : L"专注结束")
+        : (impl_->english ? L"Break complete" : L"休息结束");
+    const auto record = impl_->RecordWhenShown("pomodoro", title, {});
+    if (record) record();
+}
+bool DynamicIslandSession::UpdateRemindersEnabled() const {
+    return !impl_->stopped && impl_->notificationsEnabled && impl_->notificationPreferences.Snapshot().updateEnabled;
+}
+bool DynamicIslandSession::ShowUpdateNotice(const std::string& version) {
+    if (!UpdateRemindersEnabled() || version.empty() || version.size() > 80 || impl_->NotificationContext().locked) return false;
+    const auto displayVersion = lume::text::Wide(version);
+    if (displayVersion.empty()) return false;
+    IslandNotification notice{"update-" + version,
+        impl_->english ? L"LumeDesktop update available" : L"LumeDesktop 有新版本",
+        impl_->english ? L"Version " + displayVersion + L" · Click for details" : L"版本 " + displayVersion + L" · 点击查看更新",
+        impl_->options.openUpdateSettings, "update", "lume-update"};
+    // The scheduling ledger counts only a popup actually shown. If the island
+    // is busy with another reminder, the automatic scheduler will try again.
+    notice.requireImmediate = true;
+    return impl_->PresentNotification(std::move(notice));
 }
 void DynamicIslandSession::RefreshTodos(){if(!impl_->stopped)impl_->EachWindow([](auto& target){target.RefreshTodos();});}
 void DynamicIslandSession::RefreshWeather(){impl_->RefreshWeather();}

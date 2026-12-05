@@ -64,7 +64,7 @@ int main() {
         f.group.SetGlassKind(scope::Almanac, [&](uint32_t which) { forgotten.push_back(which); }, [&] { ++selections; });
         Expect(f.group.SelectedGlassScope() == scope::Almanac, "the first widget keeps the kind's glass scope");
         Expect(f.group.Restore(), "the first widget restores");
-        Expect(Has(f.group.State(), L"\"instance\":1,\"instances\":1}"), "one widget: instance 1 of 1");
+        Expect(Has(f.group.State(), L"\"instance\":1,\"instances\":1}"), "an empty widget list keeps its valid first selection");
         auto reply = f.group.HandlePage(PageCommand::AlmanacEnable);
         Expect(reply && Has(*reply, L"\"enabled\":true") && Has(*reply, L"\"instances\":1}") && f.group.Handle(), "the first widget is enabled from the page");
         Expect(!f.group.HandlePage(PageCommand::WeatherEnable), "another kind's command is not consumed");
@@ -273,6 +273,12 @@ int main() {
         reply = clocks.HandlePage(static_cast<PageCommand>(static_cast<int>(PageCommand::ClockScaleFirst) + 137 - 50));
         Expect(reply && clocks.Selected().Snapshot().Active().scale == 140 && clocks->Snapshot().Active().scale == 100, "and so does its size");
         Expect(saved.size() == 2 && saved[clockPath].style == "welfare", "each time widget saved its own settings");
+        reply = clocks.HandlePage(PageCommand::ClockDisable, clocks.Handle());
+        Expect(reply && Has(*reply, L"\"instance\":1,\"instances\":1}") && !clocks->Running() && clocks.Selected().Running(),
+               "closing the first time widget leaves only the enabled second in the settings count");
+        reply = clocks.HandlePage(PageCommand::ClockEnable, clocks.Handle());
+        Expect(reply && Has(*reply, L"\"instance\":2,\"instances\":2}") && clocks->Running(),
+               "the first time widget can be enabled again while the second remains selected");
         reply = clocks.HandlePage(PageCommand::ClockDisable, clocks.Selected().Handle());
         Expect(reply && Has(*reply, L"\"instance\":1,\"instances\":1}") && clocks->Running(), "closing the second time widget leaves the first running");
         clocks.Shutdown();

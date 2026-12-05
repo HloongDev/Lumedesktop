@@ -82,7 +82,7 @@ function markup(e,{standalone}){
 
 // Opens the sheet inside `container`. onSave receives the commands to send,
 // in order: [{action:'add'|'update'|'complete'|'restore', fields}]. Returns
-// {close, showError, setBusy}.
+// {close, showError, setBusy, setOriginal}.
 export function openTodoSheet(container,{draft,today,original=null,standalone=false,onSave,onDelete,onClose,onDrag}){
   const doc=container.ownerDocument,view=doc.defaultView,e=draft;
   container.innerHTML=markup(e,{standalone});container.hidden=false;
@@ -123,6 +123,7 @@ export function openTodoSheet(container,{draft,today,original=null,standalone=fa
     const parts=[e.subtasks.length?t(`${e.subtasks.length} 个子任务`,`${e.subtasks.length} sub-steps`):'',notes?t('有备注','notes'):''].filter(Boolean);
     form.querySelector('[data-tb-more-summary]').textContent=parts.length?parts.join(' · '):t('子任务与备注','Sub-steps and notes');
     form.querySelector('[data-tb-save]').disabled=busy||!field('title').value.trim();
+    if(!standalone)form.querySelectorAll('button[data-tb-close],button[data-tb-sheet-delete]').forEach(node=>{node.disabled=busy;});
   }
   let busy=false;
   function addStep(input){
@@ -172,6 +173,7 @@ export function openTodoSheet(container,{draft,today,original=null,standalone=fa
   }
   const onClick=event=>{
     const target=event.target.closest('button,[data-tb-close]');if(!target||!container.contains(target))return;
+    if(busy&&!standalone)return;
     const d=target.dataset;
     if(d.tbClose!==undefined)close();
     else if(d.tbColor){e.color=d.tbColor;form.querySelectorAll('[data-tb-color]').forEach(node=>node.setAttribute('aria-checked',String(node===target)));
@@ -194,7 +196,8 @@ export function openTodoSheet(container,{draft,today,original=null,standalone=fa
     showError('');
   };
   const onKey=event=>{
-    if(event.key==='Escape'){event.stopPropagation();close();return;}
+    if(event.key==='Escape'){event.stopPropagation();if(!busy||standalone)close();return;}
+    if(busy&&!standalone)return;
     if(event.key!=='Enter')return;
     if(event.ctrlKey||event.metaKey){event.preventDefault();submit();return;}
     if(event.target.matches('[data-tb-step-input]')){event.preventDefault();addStep(event.target);return;}
@@ -213,9 +216,17 @@ export function openTodoSheet(container,{draft,today,original=null,standalone=fa
     const done=()=>{container.hidden=true;container.innerHTML='';onClose?.();};
     if(reduced()||standalone)done();else setTimeout(done,220);
   }
-  function showError(text){const node=form.querySelector('[data-tb-sheet-error]');if(node){node.textContent=text;node.hidden=!text;}}
-  function setBusy(value){busy=value;form.toggleAttribute('aria-busy',value);sync();}
+  function showError(text){
+    const node=form.querySelector('[data-tb-sheet-error]');node.textContent=text;node.hidden=!text;
+    if(text)node.scrollIntoView?.({block:'nearest'});
+  }
+  function setBusy(value){
+    busy=value;form.setAttribute('aria-busy',String(value));
+    if(!standalone)form.querySelector('.tb-sheet__body').inert=value;
+    sync();
+  }
+  function setOriginal(task){original=task;}
   renderSteps();
   requestAnimationFrame(()=>{container.classList.add('is-open');field('title').focus();field('title').setSelectionRange(e.title.length,e.title.length);});
-  return {close,showError,setBusy,get closed(){return closed;}};
+  return {close,showError,setBusy,setOriginal,get closed(){return closed;}};
 }

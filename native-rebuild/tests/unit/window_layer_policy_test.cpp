@@ -68,6 +68,8 @@ void FullscreenProtectionDisabled(){
         return IsWindowVisible(widget)&&IsWindowVisible(dock)&&IsWindowVisible(island)&&
             !Suppressed(widget)&&!Suppressed(dock)&&!Suppressed(island)&&!balancedIdle;
     };
+    Check(gameChecks==1&&balancedPolicyIdle&&!balancedIdle&&visible(),
+          "balanced resource policy runs while fullscreen component hiding is disabled");
     constexpr RECT screen{0,0,800,600};
     simulated.foreignForeground=true;
     simulated.fullscreen={screen};
@@ -75,11 +77,30 @@ void FullscreenProtectionDisabled(){
     Check(visible()&&!Protected(screen,ReadContext()),"an unrecognized fullscreen crop overlay leaves all residents visible");
     simulated.fullscreen.clear();simulated.exclusive=simulated.allDisplays=true;
     Refresh();Pump();
-    Check(visible()&&gameChecks==0,"exclusive notifications and balanced mode cannot hide residents during capture");
+    Check(visible()&&gameChecks>=3&&!balancedIdle,
+          "exclusive notifications keep residents visible while the balanced policy continues to run");
     simulated={};Refresh();Pump();
     Check(visible(),"dismissed overlay leaves residents visible");
     Stop();contextReader={};
     for(HWND window:{island,dock,widget})DestroyWindow(window);
+}
+void PopupContentOcclusion(){
+    using namespace window_layer;
+    Check(ForegroundCanOccludeContent(0),"opaque foreground bounds can occlude desktop content");
+    Check(!ForegroundCanOccludeContent(WS_EX_LAYERED)&&!ForegroundCanOccludeContent(WS_EX_TRANSPARENT),
+          "layered and transparent foregrounds do not claim full content occlusion");
+    HWND widget=Make(L"LumePopupOcclusionWidget",{30,30,230,200});
+    Check(Register(widget,Kind::Desktop),"register popup occlusion fixture");
+    Context simulated;simulated.foreignForeground=true;simulated.foregroundBounds={0,0,800,600};
+    contextReader=[&]{return simulated;};Start(false);
+    Check(ContentOccluded(widget)&&!ContentVisible(widget)&&IsWindowVisible(widget)&&!Suppressed(widget)&&
+          GetPropW(widget,lume::window_ids::ContentOccludedProp),
+          "full-screen popup pauses covered desktop content without hiding its owner window");
+    simulated.foregroundBounds={0,0,120,100};Update(simulated);
+    Check(!ContentOccluded(widget)&&ContentVisible(widget)&&
+          !GetPropW(widget,lume::window_ids::ContentOccludedProp),
+          "uncovered desktop content resumes when the foreground no longer covers it");
+    Stop();contextReader={};DestroyWindow(widget);
 }
 void DesktopPeekScenario(){
     using namespace window_layer;
@@ -594,7 +615,7 @@ int main(){
     wchar_t name[80]{};swprintf_s(name,L"LumeLayerPolicy-%lu",GetCurrentProcessId());
     HDESK desktop=CreateDesktopW(name,nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if(!desktop)return 2;
-    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();FullscreenProtectionDisabled();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
+    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
     if(!failures)std::puts("PASS isolated display policy: fullscreen, multimonitor, families, late callbacks and application ceilings");
     return failures?1:0;
 }

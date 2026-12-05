@@ -33,7 +33,7 @@ enum class MenuKind
 	Material,
 	CalendarTheme,
 	OrganizerDisplay,
-	OrganizerDeletion,
+	OrganizerIconActions,
 	DockSystemIcons,
 	TimeStyle,
 	SpectrumStyle,
@@ -56,7 +56,8 @@ enum class MenuIcon
 	Material,
 	Settings,
 	Reset,
-	Pin
+	Pin,
+	Trash
 };
 
 struct MenuItem
@@ -76,6 +77,19 @@ struct OrganizerMenuOptions {
 	bool list = false;
 	bool canDelete = false;
 	bool canRemove = false;
+};
+
+struct MaterialMenu {
+    UINT selected = 8;
+    UINT noneCommand = 0;
+    bool offersSolid = false;
+    static MaterialMenu Glass(bool frosted) { return {frosted ? 9u : 8u}; }
+    static MaterialMenu Widget(bool frosted, bool none, UINT command = 7) {
+        return {none ? command : frosted ? 9u : 8u, command};
+    }
+    static MaterialMenu Calendar(bool frosted, bool solid, bool none) {
+        return {none ? 7u : solid ? 20u : frosted ? 9u : 8u, 7, true};
+    }
 };
 
 struct MenuState
@@ -101,7 +115,7 @@ struct MenuState
 	int y = 0;
 	int scalePercent = 100;
 	bool locked = false;
-	bool frosted = false;
+	MaterialMenu material{};
 	int calendarTheme = 0;
 	int timeStyle = 0;
 	// The time widget's material (0 none, 1 liquid, 2 frosted); -1 elsewhere.
@@ -171,33 +185,27 @@ void AddPositionItems(MenuState* state)
 	};
 }
 
-// The Dock's material submenu also offers "none"; it carries its state in
-// timeStyle, which the material submenu does not otherwise use.
-constexpr int kDockMaterialGlass = -1, kDockMaterialNone = -2;
 constexpr UINT kMaterialNoneCommand = 7;
-// The calendar adds an opaque "普通" choice.
-constexpr int kCalendarMaterialGlass = -3, kCalendarMaterialSolid = -4;
 constexpr UINT kMaterialSolidCommand = 20;
 
 void AddMaterialItems(MenuState* state)
 {
-	const bool dock = state->timeStyle == kDockMaterialGlass || state->timeStyle == kDockMaterialNone;
-	const bool none = state->timeStyle == kDockMaterialNone;
-	const bool calendar = state->timeStyle == kCalendarMaterialGlass || state->timeStyle == kCalendarMaterialSolid;
-	const bool solid = state->timeStyle == kCalendarMaterialSolid;
 	state->items.clear();
 	if (state->clockMaterial >= 0)
 	{
-		// The card clocks (style 7 and up) always sit on a material.
-		if (state->timeStyle < 7) state->items.push_back({ L"无材质", kMaterialNoneCommand, MenuKind::Material, MenuIcon::None, false, state->clockMaterial == 0 });
+		state->items.push_back({ L"无材质", kMaterialNoneCommand, MenuKind::Material, MenuIcon::None, false, state->clockMaterial == 0 });
 		state->items.push_back({ L"液态玻璃", 8, MenuKind::Material, MenuIcon::None, false, state->clockMaterial == 1 });
 		state->items.push_back({ L"磨砂玻璃", 9, MenuKind::Material, MenuIcon::None, false, state->clockMaterial == 2 });
 		return;
 	}
-	if (calendar) state->items.push_back({ L"\u666e\u901a", kMaterialSolidCommand, MenuKind::Material, MenuIcon::None, false, solid });
-	state->items.push_back({ L"\u6db2\u6001\u73bb\u7483", 8, MenuKind::Material, MenuIcon::None, false, !none && !solid && !state->frosted });
-	state->items.push_back({ L"\u78e8\u7802\u73bb\u7483", 9, MenuKind::Material, MenuIcon::None, false, !none && !solid && state->frosted });
-	if (dock) state->items.push_back({ L"\u65e0", kMaterialNoneCommand, MenuKind::Material, MenuIcon::None, false, none });
+    const auto& material = state->material;
+    const auto add = [&](const wchar_t* label, UINT command) {
+        state->items.push_back({label, command, MenuKind::Material, MenuIcon::None, false, material.selected == command});
+    };
+    if (material.offersSolid) add(L"普通", kMaterialSolidCommand);
+    add(L"液态玻璃", 8);
+    add(L"磨砂玻璃", 9);
+    if (material.noneCommand) add(L"无材质", material.noneCommand);
 }
 
 void AddCalendarThemeItems(MenuState* state)
@@ -284,7 +292,7 @@ void AddPanelStyleItems(MenuState* state)
 bool IsActionSubmenu(MenuKind kind)
 {
 	return kind == MenuKind::PanelStyle || kind == MenuKind::PerformanceStyle || kind == MenuKind::WeatherStyle || kind == MenuKind::DockSystemIcons || kind == MenuKind::SpectrumStyle || kind == MenuKind::Material || kind == MenuKind::CalendarTheme ||
-		kind == MenuKind::OrganizerDisplay || kind == MenuKind::OrganizerDeletion || kind == MenuKind::TimeStyle;
+		kind == MenuKind::OrganizerDisplay || kind == MenuKind::OrganizerIconActions || kind == MenuKind::TimeStyle;
 }
 
 int ItemHeight(const MenuState* state, const MenuItem& item)
@@ -375,6 +383,16 @@ void AddRoundedRect(Gdiplus::GraphicsPath& path, Gdiplus::RectF rect, float radi
 
 void DrawIcon(Gdiplus::Graphics& graphics, MenuIcon icon, float x, float y, bool enabled, std::uint32_t rgb)
 {
+    const Gdiplus::Color ink(enabled ? 255 : 105, static_cast<BYTE>((rgb >> 16) & 255),
+        static_cast<BYTE>((rgb >> 8) & 255), static_cast<BYTE>(rgb & 255));
+    if (icon == MenuIcon::Trash) {
+        Gdiplus::Pen pen(ink, 1.4f);
+        const Gdiplus::PointF bin[]{{x+4.5f,y+6.5f},{x+5.5f,y+15.5f},{x+12.5f,y+15.5f},{x+13.5f,y+6.5f}};
+        graphics.DrawLines(&pen, bin, 4);
+        graphics.DrawLine(&pen, x+3.5f, y+5.5f, x+14.5f, y+5.5f);
+        graphics.DrawLine(&pen, x+7.0f, y+3.0f, x+11.0f, y+3.0f);
+        return;
+    }
     using lume::platform::windows::icon_art::Icon;
     Icon art;
     switch (icon)
@@ -393,9 +411,7 @@ void DrawIcon(Gdiplus::Graphics& graphics, MenuIcon icon, float x, float y, bool
     case MenuIcon::Pin: art = Icon::Pin; break;
     default: return;
     }
-    lume::platform::windows::icon_art::Draw(graphics, art, x, y, 18.0f,
-        Gdiplus::Color(enabled ? 255 : 105, static_cast<BYTE>((rgb >> 16) & 255),
-            static_cast<BYTE>((rgb >> 8) & 255), static_cast<BYTE>(rgb & 255)));
+    lume::platform::windows::icon_art::Draw(graphics, art, x, y, 18.0f, ink);
 }
 void DrawMenu(MenuState* state, HDC hdc)
 {
@@ -449,12 +465,15 @@ void DrawMenu(MenuState* state, HDC hdc)
 
 		const float iconX = rect.X + 12.0f;
 		const float iconY = rect.Y + (rect.Height - 18.0f) / 2.0f;
-		DrawIcon(graphics, item.icon, iconX, iconY, item.enabled, theme.foreground);
+		const auto ink = state->kind == MenuKind::OrganizerIconActions &&
+			item.command == LumeWidgetMenu::OrganizerDeleteIcon && item.enabled
+			? (theme.dark ? 0xff9292u : 0xa4262cu) : theme.foreground;
+		DrawIcon(graphics, item.icon, iconX, iconY, item.enabled, ink);
 		const float textInset = state->compact ? 12.0f : 42.0f;
 		Gdiplus::RectF textRect(rect.X + textInset, rect.Y,
 			rect.Width - textInset - (state->compact ? 12.0f : 26.0f), rect.Height);
 		lume::platform::windows::direct_write::Draw(graphics, item.label, textRect,
-			item.enabled ? color(theme.foreground) : color(theme.secondary), textStyle);
+			item.enabled ? color(ink) : color(theme.secondary), textStyle);
 
 		Gdiplus::Pen markPen(color(theme.foreground, theme.dark ? 220 : 180), 1.5f);
 		if (item.command == 0 && item.submenu != MenuKind::Root)
@@ -488,7 +507,7 @@ UINT GetMenuWindowDpi(HWND window)
 
 UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 	int x, int y, int scalePercent, bool locked,
-	const std::vector<MenuItem>* rootItems = nullptr, bool frosted = false,
+	const std::vector<MenuItem>* rootItems = nullptr, MaterialMenu material = {},
 	int calendarTheme = 0, int timeStyle = 0, bool compact = false,
 	LumeWidgetMenu::Scope scope = LumeWidgetMenu::Scope::Desktop, OrganizerMenuOptions organizer = {}, int clockMaterial = -1);
 
@@ -503,7 +522,7 @@ void OpenSubmenu(MenuState* state, int index)
 	ClientToScreen(state->window, &child);
 	const UINT command = ShowPopup(state->window, child, item.submenu,
 		state->x, state->y, state->scalePercent, state->locked, item.children.empty() ? nullptr : &item.children,
-		state->frosted, state->calendarTheme, state->timeStyle, false, state->scope, state->organizer, state->clockMaterial);
+		state->material, state->calendarTheme, state->timeStyle, false, state->scope, state->organizer, state->clockMaterial);
 	state->childOpen = false;
 	if (command)
 	{
@@ -544,6 +563,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 		return 0;
 	case WM_ERASEBKGND:
 		return 1;
+	case WM_PRINTCLIENT:
+		DrawMenu(state, reinterpret_cast<HDC>(wParam));
+		return 0;
 	case WM_PAINT:
 	{
 		PAINTSTRUCT paint;
@@ -755,7 +777,7 @@ bool RegisterWindowClass()
 
 UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 	int x, int y, int scalePercent, bool locked,
-	const std::vector<MenuItem>* rootItems, bool frosted, int calendarTheme, int timeStyle, bool compact,
+	const std::vector<MenuItem>* rootItems, MaterialMenu material, int calendarTheme, int timeStyle, bool compact,
 	LumeWidgetMenu::Scope scope, OrganizerMenuOptions organizer, int clockMaterial)
 {
 	if (!RegisterWindowClass()) return 0;
@@ -781,7 +803,7 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 	state.y = y;
 	state.scalePercent = scalePercent;
 	state.locked = locked;
-	state.frosted = frosted;
+	state.material = material;
 	state.calendarTheme = calendarTheme;
 	state.timeStyle = timeStyle;
 	state.clockMaterial = clockMaterial;
@@ -810,11 +832,12 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 			{L"图标",7,MenuKind::Root,MenuIcon::None,false,!organizer.list}
 		};
 	}
-	else if (kind == MenuKind::OrganizerDeletion)
+	else if (kind == MenuKind::OrganizerIconActions)
 	{
 		state.items = {
-			{L"移除图标", LumeWidgetMenu::OrganizerRemoveIcon, MenuKind::Root, MenuIcon::None, false, false, organizer.canRemove},
-			{L"删除图标", LumeWidgetMenu::OrganizerDeleteIcon, MenuKind::Root, MenuIcon::None, false, false, organizer.canDelete}
+			{L"移出收纳", LumeWidgetMenu::OrganizerRemoveIcon, MenuKind::Root, MenuIcon::Close, false, false, organizer.canRemove},
+			{L"", 0, MenuKind::Root, MenuIcon::None, true},
+			{L"删除图标", LumeWidgetMenu::OrganizerDeleteIcon, MenuKind::Root, MenuIcon::Trash, false, false, organizer.canDelete}
 		};
 	}
 	else AddMaterialItems(&state);
@@ -909,12 +932,12 @@ UINT LumeWidgetMenu::Show(HWND owner, POINT position, int x, int y,
 	int scalePercent, bool locked, int timeStyle, int material)
 {
 	return ShowPopup(owner, position, MenuKind::Root,
-		x, y, scalePercent, locked, nullptr, false, false, timeStyle, false, Scope::Desktop, {}, material);
+		x, y, scalePercent, locked, nullptr, {}, 0, timeStyle, false, Scope::Desktop, {}, material);
 }
 
 UINT LumeWidgetMenu::ShowActions(HWND owner, POINT position, bool canRefresh,
 	bool canCreate, bool compact, bool list, bool frosted, bool canMaterial,
-	bool locked, bool canCalendarTheme, int calendarTheme, bool solid, const wchar_t* createLabel)
+	bool locked, bool canCalendarTheme, int calendarTheme, bool solid, const wchar_t* createLabel, bool none, bool supportsNone)
 {
 	std::vector<MenuItem> items;
 	if (createLabel)
@@ -938,11 +961,11 @@ UINT LumeWidgetMenu::ShowActions(HWND owner, POINT position, bool canRefresh,
 	items.push_back({ L"\u6253\u5f00\u8bbe\u7f6e", 11, MenuKind::Root, MenuIcon::Settings });
 	items.push_back({ L"\u9501\u5b9a\u4f4d\u7f6e", 12, MenuKind::Root, MenuIcon::Lock, false, locked });
 	items.push_back({ L"\u5173\u95ed\u7ec4\u4ef6", 1, MenuKind::Root, MenuIcon::Close });
-	return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false,
-		&items, frosted, calendarTheme,
-		canCalendarTheme ? (solid ? kCalendarMaterialSolid : kCalendarMaterialGlass) : 0);
+    const auto material = canCalendarTheme ? MaterialMenu::Calendar(frosted,solid,none) :
+        supportsNone ? MaterialMenu::Widget(frosted,none) : MaterialMenu::Glass(frosted);
+	return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, material, calendarTheme);
 }
-UINT LumeWidgetMenu::ShowWeather(HWND owner, POINT position, int style, bool frosted, bool locked, const wchar_t* createLabel)
+UINT LumeWidgetMenu::ShowWeather(HWND owner, POINT position, int style, bool frosted, bool locked, const wchar_t* createLabel, bool none)
 {
 	std::vector<MenuItem> items{
 		{ L"天气样式", 0, MenuKind::WeatherStyle, MenuIcon::Color },
@@ -956,9 +979,9 @@ UINT LumeWidgetMenu::ShowWeather(HWND owner, POINT position, int style, bool fro
 	if (createLabel)
 		items.insert(items.begin(), { createLabel, CreateCommand, MenuKind::Root, MenuIcon::Create });
 	weatherMenuStyle = style;
-	return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, frosted, 0, 0);
+	return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, MaterialMenu::Widget(frosted,none));
 }
-UINT LumeWidgetMenu::ShowPerformance(HWND owner, POINT position, int style, bool frosted, bool locked, const wchar_t* createLabel)
+UINT LumeWidgetMenu::ShowPerformance(HWND owner, POINT position, int style, bool frosted, bool locked, const wchar_t* createLabel, bool none)
 {
 	std::vector<MenuItem> items{
 		{ L"性能样式", 0, MenuKind::PerformanceStyle, MenuIcon::Color },
@@ -971,10 +994,10 @@ UINT LumeWidgetMenu::ShowPerformance(HWND owner, POINT position, int style, bool
 	if (createLabel)
 		items.insert(items.begin(), { createLabel, CreateCommand, MenuKind::Root, MenuIcon::Create });
 	performanceMenuStyle = style;
-	return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, frosted, 0, 0);
+	return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, MaterialMenu::Widget(frosted,none));
 }
 UINT LumeWidgetMenu::ShowPanel(HWND owner, POINT position, const std::vector<PanelEntry>& actions, const wchar_t* styleTitle,
-	const std::vector<std::wstring>& styles, int style, bool frosted, bool locked, const wchar_t* createLabel)
+	const std::vector<std::wstring>& styles, int style, bool frosted, bool locked, const wchar_t* createLabel, bool none)
 {
 	std::vector<MenuItem> items;
 	if (createLabel) items.push_back({ createLabel, CreateCommand, MenuKind::Root, MenuIcon::Create });
@@ -992,7 +1015,7 @@ UINT LumeWidgetMenu::ShowPanel(HWND owner, POINT position, const std::vector<Pan
 	items.push_back({ L"关闭组件", 1, MenuKind::Root, MenuIcon::Close });
 	panelMenuStyles = styles;
 	panelMenuStyle = style;
-	return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, frosted, 0, 0);
+	return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, MaterialMenu::Widget(frosted,none));
 }
 UINT LumeWidgetMenu::ShowSpectrum(HWND owner, POINT position, int style, int scalePercent, bool locked, int x, int y, const wchar_t* createLabel)
 {
@@ -1007,9 +1030,9 @@ UINT LumeWidgetMenu::ShowSpectrum(HWND owner, POINT position, int style, int sca
 	};
 	if (createLabel)
 		items.insert(items.begin(), { createLabel, CreateCommand, MenuKind::Root, MenuIcon::Create });
-	return ShowPopup(owner, position, MenuKind::Root, x, y, scalePercent, locked, &items, false, 0, style);
+	return ShowPopup(owner, position, MenuKind::Root, x, y, scalePercent, locked, &items, {}, 0, style);
 }
-UINT LumeWidgetMenu::ShowRadial(HWND owner, POINT position, bool frosted)
+UINT LumeWidgetMenu::ShowRadial(HWND owner, POINT position, bool frosted, bool none)
 {
     std::vector<MenuItem> items {
         { L"\u6750\u8d28\u8bbe\u7f6e", 0, MenuKind::Material, MenuIcon::Material },
@@ -1018,23 +1041,23 @@ UINT LumeWidgetMenu::ShowRadial(HWND owner, POINT position, bool frosted)
         { L"\u6253\u5f00\u8bbe\u7f6e", 11, MenuKind::Root, MenuIcon::Settings },
         { L"\u5173\u95ed\u8f6e\u76d8", 1, MenuKind::Root, MenuIcon::Close }
     };
-    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, frosted, false);
+    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, MaterialMenu::Widget(frosted,none));
 }
-UINT LumeWidgetMenu::ShowOrganizer(HWND owner,POINT position,bool collapsed,bool list,bool frosted,bool locked,bool canDelete,bool canRemove)
+UINT LumeWidgetMenu::ShowOrganizer(HWND owner,POINT position,bool collapsed,bool list,bool frosted,bool locked,bool canDelete,bool canRemove,bool none)
 {
     std::vector<MenuItem> items{
         {L"显示方式",0,MenuKind::OrganizerDisplay,MenuIcon::Size},
         {L"新建收纳",3,MenuKind::Root,MenuIcon::Create},
-        {L"材质设置",0,MenuKind::Material,MenuIcon::Material}
+        {L"材质设置",0,MenuKind::Material,MenuIcon::Material},
+        {L"删除设置",0,MenuKind::OrganizerIconActions,MenuIcon::None}
     };
-	items.push_back({L"删除设置",0,MenuKind::OrganizerDeletion,MenuIcon::Close});
     items.insert(items.end(),{
         {L"",0,MenuKind::Root,MenuIcon::None,true},
         {L"打开设置",11,MenuKind::Root,MenuIcon::Settings},
         {L"锁定位置",12,MenuKind::Root,MenuIcon::Lock,false,locked},
         {L"关闭组件",1,MenuKind::Root,MenuIcon::Close}
     });
-	return ShowPopup(owner,position,MenuKind::Root,0,0,100,false,&items,frosted,0,0,false,Scope::Desktop,{collapsed,list,canDelete,canRemove});
+	return ShowPopup(owner,position,MenuKind::Root,0,0,100,false,&items,MaterialMenu::Widget(frosted,none,OrganizerMaterialNone),0,0,false,Scope::Desktop,{collapsed,list,canDelete,canRemove});
 }
 
 UINT LumeWidgetMenu::ShowItems(HWND owner, POINT position, const std::vector<Action>& actions, bool compact, Scope scope)
@@ -1044,7 +1067,7 @@ UINT LumeWidgetMenu::ShowItems(HWND owner, POINT position, const std::vector<Act
     for (const auto& action : actions)
         items.push_back({action.label, action.command, MenuKind::Root, MenuIcon::None,
             action.label.empty() && !action.command, false, action.enabled});
-    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, false, false, 0, compact, scope);
+    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, {}, 0, 0, compact, scope);
 }
 
 UINT LumeWidgetMenu::ShowNotes(HWND owner, POINT position, bool frosted, bool locked)
@@ -1057,7 +1080,7 @@ UINT LumeWidgetMenu::ShowNotes(HWND owner, POINT position, bool frosted, bool lo
         { L"锁定位置", 12, MenuKind::Root, MenuIcon::Lock, false, locked },
         { L"关闭便签", 1, MenuKind::Root, MenuIcon::Close }
     };
-    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, frosted, false);
+    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, MaterialMenu::Glass(frosted));
 }
 
 namespace {
@@ -1080,8 +1103,7 @@ UINT DockPopup(HWND owner, POINT position, bool frosted, bool none, bool startPi
     if (canCloseWindow) items.push_back({L"关闭窗口", 24, MenuKind::Root, MenuIcon::Close});
     if (canRemove) items.push_back({L"移除图标", 21, MenuKind::Root, MenuIcon::Close});
     items.push_back({L"关闭 Dock", 1, MenuKind::Root, MenuIcon::Close});
-    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, frosted, false,
-                     none ? kDockMaterialNone : kDockMaterialGlass);
+    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, MaterialMenu::Widget(frosted,none));
 }
 }
 
@@ -1099,8 +1121,7 @@ UINT LumeWidgetMenu::ShowIsland(HWND owner, POINT position, bool frosted, bool n
         { L"关闭组件", 1, MenuKind::Root, MenuIcon::Close }
     };
     if (editCountdown) items.insert(items.begin(), { L"编辑倒数日", 12, MenuKind::Root, MenuIcon::Settings });
-    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, frosted, false,
-        none ? kDockMaterialNone : kDockMaterialGlass);
+    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, MaterialMenu::Widget(frosted,none));
 }
 
 UINT LumeWidgetMenu::ShowDockItem(HWND owner, POINT position, bool pinned, bool removable,
@@ -1128,7 +1149,7 @@ UINT LumeWidgetMenu::ShowDockItem(HWND owner, POINT position, bool pinned, bool 
         items.push_back({ L"", 0, MenuKind::Root, MenuIcon::None, true });
         items.push_back({ L"关闭窗口", 24, MenuKind::Root, MenuIcon::Close });
     }
-    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, false, false);
+    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items);
 }
 
 UINT LumeWidgetMenu::ShowLaunchpadAdd(HWND owner, POINT position)
@@ -1137,7 +1158,7 @@ UINT LumeWidgetMenu::ShowLaunchpadAdd(HWND owner, POINT position)
         { L"添加文件…", 30, MenuKind::Root, MenuIcon::Create },
         { L"新建收纳", 40, MenuKind::Root, MenuIcon::Create }
     };
-    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, false, false);
+    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items);
 }
 
 UINT LumeWidgetMenu::ShowLaunchpadCollection(HWND owner, POINT position, bool dockActions, bool pinned)
@@ -1149,7 +1170,7 @@ UINT LumeWidgetMenu::ShowLaunchpadCollection(HWND owner, POINT position, bool do
     };
     if (dockActions) items.insert(items.begin(), {pinned ? L"从 Dock 移除" : L"添加到 Dock", pinned ? 45u : 44u,
         MenuKind::Root, MenuIcon::Pin});
-    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, false, false);
+    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items);
 }
 
 UINT LumeWidgetMenu::ShowLaunchpadAddKind(HWND owner, POINT position)
@@ -1158,7 +1179,7 @@ UINT LumeWidgetMenu::ShowLaunchpadAddKind(HWND owner, POINT position)
         { L"文件…", 30, MenuKind::Root, MenuIcon::Create },
         { L"文件夹…", 31, MenuKind::Root, MenuIcon::Create }
     };
-    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, false, false);
+    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items);
 }
 
 UINT LumeWidgetMenu::ShowScreenshotPin(HWND owner, POINT position)
@@ -1166,7 +1187,7 @@ UINT LumeWidgetMenu::ShowScreenshotPin(HWND owner, POINT position)
     return ShowItems(owner, position, {{L"复制", 1}, {L"保存", 2}, {L"100% 缩放", 3}, {L"关闭", 4}});
 }
 
-UINT LumeWidgetMenu::ShowTodayTodo(HWND owner,POINT position,bool item,bool writable,bool,bool frosted,bool locked,bool solid){
+UINT LumeWidgetMenu::ShowTodayTodo(HWND owner,POINT position,bool item,bool writable,bool,bool frosted,bool locked,bool solid,bool none){
     std::vector<MenuItem> items;
     if(item){
         items.push_back({L"编辑待办",50,MenuKind::Root,MenuIcon::Settings,false,false,writable});
@@ -1179,6 +1200,5 @@ UINT LumeWidgetMenu::ShowTodayTodo(HWND owner,POINT position,bool item,bool writ
     items.push_back({L"打开设置",11,MenuKind::Root,MenuIcon::Settings});
     items.push_back({L"锁定位置",12,MenuKind::Root,MenuIcon::Lock,false,locked});
     items.push_back({L"关闭组件",1,MenuKind::Root,MenuIcon::Close});
-    return ShowPopup(owner,position,MenuKind::Root,0,0,100,false,&items,frosted,0,
-        solid?kCalendarMaterialSolid:kCalendarMaterialGlass);
+    return ShowPopup(owner,position,MenuKind::Root,0,0,100,false,&items,MaterialMenu::Calendar(frosted,solid,none));
 }

@@ -3,8 +3,8 @@ import {settingsFrame,settingsSelect,syncSettingsSelect,settingsReset,settingsCo
 import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')]];
-// 样式一 is a 320×152 strip; the other two are 152×152 squares.
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
+// 样式一 is a 400×190 strip by default; the other two are 190×190 squares by default.
 export const countdownStyles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')],['3',t('样式三','Style 3')]];
 export const countdownPresets=()=>[['springFestival',t('春节','Spring Festival')],['newYear',t('元旦','New Year’s Day')],['labourDay',t('劳动节','Labour Day')],
   ['dragonBoat',t('端午节','Dragon Boat Festival')],['midAutumn',t('中秋节','Mid-Autumn Festival')],['nationalDay',t('国庆节','National Day')],

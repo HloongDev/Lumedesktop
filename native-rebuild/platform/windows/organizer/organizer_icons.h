@@ -7,10 +7,12 @@
 #include <string>
 #include <vector>
 namespace lume::platform::windows {
-// Per-owner icon working-set budget, shared as an implementation by the Dock,
-// launchpad and organizer. Large organizers request a viewport-sized subset;
-// this is a bitmap/queue budget, never a collection item limit.
+// Standard icon working-set budget used by Dock and Launchpad, and the
+// prefetch budget for organizer windows.
 inline constexpr std::size_t MaxIconPaths = 256;
+// At 1200x720 DIP the organizer has at most 52 columns and 30 intersecting
+// rows of 22-DIP icons at 50%, zero spacing, and with names hidden.
+inline constexpr std::size_t MaxOrganizerViewportIconPaths = 52 * 32;
 unsigned OrganizerIconPixelsForDpi(unsigned dpi);
 std::shared_ptr<const WidgetBitmap> ReadOrganizerIcon(const std::wstring&,const std::atomic_bool& cancelled,unsigned pixelSize=64);
 // Independent feature resource. Paint only reads immutable pixels; Shell
@@ -22,7 +24,7 @@ public:
     using Notify=std::function<void()>;
     // Recent mode retains other tabs' completed icons in a bounded LRU cache.
     // Default mode keeps only wanted paths, as used by the Dock.
-    explicit OrganizerIconCache(Loader={},bool keepRecent=false);
+    explicit OrganizerIconCache(Loader={},bool keepRecent=false,std::size_t maxWanted=MaxIconPaths);
     ~OrganizerIconCache();
     OrganizerIconCache(const OrganizerIconCache&)=delete;
     OrganizerIconCache& operator=(const OrganizerIconCache&)=delete;
@@ -30,8 +32,8 @@ public:
     // post a notification; it must not call SetPaths/Stop.
     // A size change refreshes each path once while retaining its old visible
     // bitmap. Completed paths keep only one bitmap, not one per historical DPI.
-    // Input order is load priority. Recent mode retains at most MaxIconPaths
-    // completed paths; current paths are protected from eviction.
+    // Input order is load priority. Recent mode retains up to the larger of
+    // MaxIconPaths and the current request count. Current paths cannot be evicted.
     bool SetPaths(const std::vector<std::wstring>&,Notify,unsigned pixelSize=64);
     // Explicit owner polling: two delayed recovery batches, then stop until
     // the wanted paths/DPI change. Successful icons are never re-extracted.

@@ -20,11 +20,15 @@ int main() {
     bool valid = true;
     window.ConfigureApplicationCommands([&](std::wstring_view message) {
         const auto json = nlohmann::json::parse(message);
-        if (json.value("scope", "") == "app-settings") {
-            valid = valid && json.value("action", "") == "language" && json.value("value", "") == "en";
+        const auto scope = json.value("scope", "");
+        const auto action = json.value("action", "");
+        // The real page asks for its initial settings and account state at startup.
+        if (action == "snapshot" && (scope == "app-settings" || scope == "account")) return;
+        if (scope == "app-settings") {
+            valid = valid && action == "language" && json.value("value", "") == "en";
             ++settings;
-        } else if (json.value("scope", "") == "account") {
-            valid = valid && json.value("action", "") == "login";
+        } else if (scope == "account") {
+            valid = valid && action == "login" && !json.contains("value");
             ++account;
         } else valid = false;
         if (settings == 1 && account == 1) window.RequestClose();

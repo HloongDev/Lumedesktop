@@ -30,6 +30,8 @@ struct Probe {
     std::mutex mutex;
     std::vector<std::string> cities;
     std::optional<Snapshot> cached;
+    bool firstLocationMiss = false;
+    Millis locationRetryAt = 0;
 };
 class Backend final : public IWeatherBackend {
 public:
@@ -44,13 +46,14 @@ public:
             std::lock_guard lock(p_.mutex);
             p_.cities.emplace_back(city);
         }
-        ++p_.calls;
+        const auto attempt = ++p_.calls;
         while (p_.block && !p_.release && (p_.ignoreCancel || !cancel.Cancelled()))
             std::this_thread::sleep_for(1ms);
         if (cancel.Cancelled()) p_.cancelled = true;
         // Deliberately return a result even after cancel: the UI mailbox must
         // independently reject the previous generation.
-        if (p_.invalidLocation) return {{{}, ProviderError::InvalidLocation, 0}, false};
+        if (p_.invalidLocation || (p_.firstLocationMiss && attempt == 1))
+            return {{{}, ProviderError::InvalidLocation, p_.locationRetryAt}, false};
         if (p_.fail) return {{{}, ProviderError::Unavailable, 0}, false};
         return {{Sample(city), ProviderError::None, 0}, false};
     }
@@ -140,8 +143,20 @@ void FailureCacheAndTimer() {
     failed.Stop();
     Expect(p.alive == 0, "recovery backend released");
 }
+void AutoLocationRetry() {
+    Probe p;
+    p.block = false;
+    p.firstLocationMiss = true;
+    p.locationRetryAt = Now + 40;
+    WeatherWorker worker(Factory(p), [&] { ++p.notices; }, [] { return Now; }, 1h);
+    Expect(worker.Start("auto"), "start with a transient automatic location failure");
+    Until([&] { return p.calls >= 2 && worker.Latest().snapshot.has_value(); },
+        "automatic location retries sooner than the regular weather refresh");
+    Expect(p.calls == 2 && !worker.Latest().loading && worker.Latest().error == ProviderError::None,
+        "successful retry restores the weather with only one extra fetch");
+}
 }
 int main() {
-    LifecycleAndMerge(); SwitchAndCancel(); FailureCacheAndTimer();
+    LifecycleAndMerge(); SwitchAndCancel(); FailureCacheAndTimer(); AutoLocationRetry();
     std::cout << "weather single-worker refresh, cache, switch, failure and cancellation passed\n";
 }

@@ -287,7 +287,8 @@ std::size_t ReminderPresenter::Capacity() const {
 bool ReminderPresenter::CanShow() const {
     const auto self=impl_; return !self->stopped && self->graphicsReady && self->entries.size()<self->Bounds().capacity;
 }
-bool ReminderPresenter::Show(const ReminderNotice& notice, const ReminderAppearance& appearance, std::function<bool()> beforeShow) {
+bool ReminderPresenter::Show(const ReminderNotice& notice, const ReminderAppearance& appearance,
+                             std::function<bool()> beforeShow, std::function<void()> presented) {
     const auto self=impl_;
     if (self->stopped || !self->graphicsReady || notice.taskId.empty()) return false;
     self->appearance=appearance; self->Layout();
@@ -310,6 +311,7 @@ bool ReminderPresenter::Show(const ReminderNotice& notice, const ReminderAppeara
     // key may be consumed silently, but its hidden window must never reappear.
     if (self->allowed && !self->allowed()) { self->Remove(entry); return true; }
     entry->ready=true; self->Layout();
+    if (presented && entry->window && IsWindowVisible(entry->window)) presented();
     return true;
 }
 void ReminderPresenter::UpdateAppearance(const ReminderAppearance& appearance) {

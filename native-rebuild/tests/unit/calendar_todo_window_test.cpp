@@ -44,11 +44,22 @@ int main(){
     Save(window.TodoEditor(),"add",R"({"title":"跨月日程","date":"2026-10-25","allDay":true,"days":1,"color":"none"})");Pump();
     Expect(!window.TodoEditor().IsOpen()&&!window.AgendaOpen()&&window.Model().Selected().month==10,"todo save switches month and keeps its integrated board");
     Expect(GetFocus()==window.Handle(),"save restores keyboard focus to calendar");
-    preferences.theme=calendar::Theme::Spacious;Expect(window.Configure(preferences),"switch to classic for reminder-opened agenda");
+    Expect(!window.AgendaLayout().rows.empty(),"integrated board displays the saved task");
+    Click(window,window.AgendaLayout().rows.front().edit);
+    Expect(window.TodoEditor().IsOpen(),"integrated board task opens its editor");
+    for(auto key:{VK_RETURN,VK_SPACE}){
+        Close(window.TodoEditor());Pump();
+        Expect(!window.TodoEditor().IsOpen()&&GetFocus()==window.Handle(),"cancel returns to the integrated board");
+        SendMessageW(window.Handle(),WM_KEYDOWN,static_cast<WPARAM>(key),0);Pump();
+        Expect(window.TodoEditor().IsOpen(),"integrated board keyboard reopens the same row editor");
+    }
+    Close(window.TodoEditor());Pump();
+    preferences.theme=calendar::Theme::Spacious;preferences.Active()->height=320;
+    Expect(window.Configure(preferences),"switch to classic for reminder-opened agenda");
     Expect(window.OpenTodoById(repository.Read().tasks[0].id),"existing task remains reachable from its reminder");Pump();
     Expect(window.TodoEditor().IsOpen(),"reminder entry opens existing editor without a header action");Close(window.TodoEditor());Pump();
     Expect(repository.Read().tasks.size()==1&&window.AgendaLayout().rows.size()==1,"saved task visible");
-    Click(window,window.AgendaLayout().rows[0].edit);Close(window.TodoEditor());Pump();
+    Click(window,window.AgendaLayout().rows[0].edit);Expect(window.TodoEditor().IsOpen(),"visible agenda row opens its editor");Close(window.TodoEditor());Pump();
     Expect(!window.TodoEditor().IsOpen()&&GetFocus()==window.Handle(),"Escape closes row editor and restores owner focus");
     SendMessageW(window.Handle(),WM_KEYDOWN,VK_RETURN,0);Pump();Expect(window.TodoEditor().IsOpen(),"cancel restores logical row Edit focus");window.CancelTodoEditor();
     Click(window,window.AgendaLayout().rows[0].check);Expect(repository.Read().tasks[0].completed,"checkbox completes");

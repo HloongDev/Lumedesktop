@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$RuntimeRoot,
-    [string]$OutputDirectory = 'H:\refactor\project',
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\..\build-artifacts\native-rebuild\music-runtime-cache\download'),
     [string]$NodePath = 'C:\Program Files\nodejs\node.exe'
 )
 $ErrorActionPreference = 'Stop'

@@ -16,20 +16,17 @@ namespace lume::shell {
 using namespace platform::windows;
 namespace {
 // The strip every rectangular widget starts with (weather, almanac, music).
-// The square style is 152 wide, so the window may be; the other styles are
-// kept at the strip's width or more (Fitted).
-constexpr widget::Limits Limits{320,152,kPerformanceSquare,152,720,720};
-// The size a window takes for a style: the square style starts as a square,
-// and a window narrower than the strip goes back to it for the others.
-widget::Preferences Fitted(widget::Preferences value,int style,bool styleChanged){
-    if(PerformanceIsSquare(style)){if(styleChanged){value.width=kPerformanceSquare;value.height=kPerformanceSquare;}}
-    else if(value.width<Limits.defaultWidth){value.width=Limits.defaultWidth;if(styleChanged)value.height=Limits.defaultHeight;}
+// The minimum stays small enough for saved square and strip layouts.
+constexpr widget::Limits Limits{400,190,kPerformanceMinimumSquare,152,720,720};
+// Give a new shape enough room without changing restored or edited bounds.
+widget::Preferences Fitted(widget::Preferences value,int style){
+    if(PerformanceIsSquare(style)){value.width=kPerformanceSquare;value.height=kPerformanceSquare;}
+    else if(value.width<Limits.defaultWidth){value.width=Limits.defaultWidth;value.height=Limits.defaultHeight;}
     return value;
 }
-// Until 1.1.5 the widget started at 340x216. One still at that size was never
-// resized, so it takes the shared size; a size the user chose is kept.
+// Preserve the result of the 1.1.5 migration for the older default size.
 widget::LoadedPreferences Unified(widget::LoadedPreferences loaded){
-    if(loaded.value.width==340&&loaded.value.height==216){loaded.value.width=Limits.defaultWidth;loaded.value.height=Limits.defaultHeight;}
+    if(loaded.value.width==340&&loaded.value.height==216){loaded.value.width=320;loaded.value.height=152;}
     return loaded;
 }
 // The style and its colour live beside the window preferences, in their own
@@ -72,15 +69,15 @@ struct PerformanceSession::Impl{
         };
         ports.contentVisibilityChanged=[this](bool visible){monitor.SetActive(visible);};
         ports.glassScope=lume::platform::windows::glass_scope::Performance;
-        ports.menu=[this](HWND owner,POINT point,const widget::Preferences&){
-            return LumeWidgetMenu::ShowPerformance(owner,point,look.style,prefs.frosted,prefs.locked,create?L"新建性能":nullptr);
+        ports.menu=[this](HWND owner,POINT point,const widget::Preferences& appearance){
+            return LumeWidgetMenu::ShowPerformance(owner,point,look.style,appearance.frosted,appearance.locked,create?L"新建性能":nullptr,appearance.transparent);
         };
         ports.command=[this](UINT command,const widget::Preferences&){MenuCommand(command);};
         return ports;
     }
     ~Impl(){Shutdown();}
     std::wstring State(bool applied=false,bool saved=false)const{
-        auto json=widget_session::StateJson({"performance",prefs.enabled,Running(),prefs.locked,prefs.frosted?"frosted-glass":"liquid-glass",window.MaterialState(),loaded.state,error,prefs.width,prefs.height,applied,saved});
+        auto json=widget_session::StateJson({"performance",prefs.enabled,Running(),prefs.locked,prefs.transparent?"none":prefs.frosted?"frosted-glass":"liquid-glass",window.MaterialState(),loaded.state,error,prefs.width,prefs.height,applied,saved});
         json.pop_back();
         return json+L",\"style\":\""+std::to_wstring(look.style)+L"\",\"color\":\""+widget_session::ColorText(look.color)+L"\"}";
     }
@@ -140,9 +137,10 @@ struct PerformanceSession::Impl{
         switch(command){
             case ui::PageCommand::PerformanceEnable:next.enabled=true;break;
             case ui::PageCommand::PerformanceDisable:next.enabled=false;break;
-            case ui::PageCommand::PerformanceLiquidGlass:next.frosted=false;break;
-            case ui::PageCommand::PerformanceFrostedGlass:next.frosted=true;break;
-            case ui::PageCommand::PerformanceReset:next=Fitted(widget::Defaults(Limits),look.style,true);next.enabled=prefs.enabled;break;
+            case ui::PageCommand::PerformanceLiquidGlass:next.frosted=false;next.transparent=false;break;
+            case ui::PageCommand::PerformanceFrostedGlass:next.frosted=true;next.transparent=false;break;
+            case ui::PageCommand::PerformanceMaterialNone:next.frosted=false;next.transparent=true;break;
+            case ui::PageCommand::PerformanceReset:next=Fitted(widget::Defaults(Limits),look.style);next.enabled=prefs.enabled;break;
             default:return {};
         }
         // Restore defaults keeps the style in use and puts its colour back.
@@ -154,13 +152,14 @@ struct PerformanceSession::Impl{
         if(stopped||applying)return;
         if(action==WidgetAction::Create){if(const auto another=create)another();return;}
         const auto request=materialSelection;
-        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted)){
-            request(action==WidgetAction::Liquid?ui::PageCommand::PerformanceLiquidGlass:ui::PageCommand::PerformanceFrostedGlass,window.Handle());return;
+        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Transparent)){
+            request(action==WidgetAction::Transparent?ui::PageCommand::PerformanceMaterialNone:
+                action==WidgetAction::Liquid?ui::PageCommand::PerformanceLiquidGlass:ui::PageCommand::PerformanceFrostedGlass,window.Handle());return;
         }
         if(action==WidgetAction::Settings){if(openSettings)openSettings();return;}
         const auto next=widget_session::ActionPreferences(action,prefs,bounds,Limits,false);
         if(!next)return;
-        const bool ok=Apply(Fitted(*next,look.style,false));if(notify)notify(State(),!ok);
+        const bool ok=Apply(action==WidgetAction::Reset?Fitted(*next,look.style):*next);if(notify)notify(State(),!ok);
     }
     // A style and the window size that goes with it.
     bool ApplyStyle(int style){
@@ -168,7 +167,7 @@ struct PerformanceSession::Impl{
         auto next=look;next.style=style;
         const bool changesShape=PerformanceIsSquare(style)!=PerformanceIsSquare(look.style);
         if(!ApplyLook(next))return false;
-        return !changesShape||Apply(Fitted(prefs,style,true));
+        return !changesShape||Apply(Fitted(prefs,style));
     }
     // 性能样式 from the right-click menu; the colour is on the settings page.
     void MenuCommand(UINT command){

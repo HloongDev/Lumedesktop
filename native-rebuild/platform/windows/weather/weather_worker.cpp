@@ -28,6 +28,7 @@ struct WeatherWorker::State {
                 std::chrono::milliseconds(600000 + std::random_device{}() % 60000);
             auto deadline = Steady::now();
             std::uint64_t loadedGeneration = 0;
+            bool locationRetryUsed = false;
             for (;;) {
                 std::string requested;
                 std::uint64_t requestGeneration = 0;
@@ -54,6 +55,7 @@ struct WeatherWorker::State {
                         if (cached && Usable(*cached, requested)) latest.snapshot = std::move(cached);
                     }
                     loadedGeneration = requestGeneration;
+                    locationRetryUsed = false;
                 }
                 Notify();
                 bool invalidateLocation = false;
@@ -84,11 +86,22 @@ struct WeatherWorker::State {
                     latest.loading = false;
                     latest.cacheWriteFailed = fetched.cacheWriteFailed;
                     busy = false;
-                    deadline = Steady::now() + delay;
+                    const auto completed = Steady::now();
+                    deadline = completed + delay;
                     const auto now = clock();
-                    if (result.retryAt > now)
-                        deadline = std::max(deadline, Steady::now() +
-                            std::chrono::milliseconds(std::min(result.retryAt - now, Day)));
+                    const bool locationMiss = requested == "auto" && latest.error == ProviderError::InvalidLocation;
+                    if (!locationMiss) locationRetryUsed = false;
+                    if (result.retryAt > now) {
+                        const auto retry = completed + std::chrono::milliseconds(std::min(result.retryAt - now, Day));
+                        if (locationMiss && !locationRetryUsed) {
+                            // Give a transient location failure one early retry.
+                            // Persistent failures return to the normal refresh interval.
+                            deadline = std::min(deadline, retry);
+                            locationRetryUsed = true;
+                        } else {
+                            deadline = std::max(deadline, retry);
+                        }
+                    }
                 }
                 Notify();
             }

@@ -802,14 +802,12 @@ bool CalendarRenderer::Render(const calendar::Preferences& prefs,const calendar:
     const float monthWidth=c.Measure(month,l.monthFont),yearWidth=c.Measure(year,l.yearFont);
     const float titleWidth=split?c.Measure(label,l.monthFont):monthWidth+labelGap+yearWidth;
     l=CalculateCalendarLayout(prefs.theme,w,h,titleWidth,view.agendaOpen,prefs.boardView,rows); l.cornerRadius=panelCorner(l.cornerRadius); if(outputLayout) *outputLayout=l;
+    // The same rounded body accepts input for every material, including none.
+    c.Rounded({0,0,w,h},l.cornerRadius,D2D1::ColorF(0,0,0,1.0f/255));
     if(prefs.MaterialChoice()==calendar::Material::Solid){
-        // Even a fully transparent panel colour keeps blank areas clickable and draggable.
-        c.Rounded({0,0,w,h},l.cornerRadius,D2D1::ColorF(0,0,0,1.0f/255));
         c.Rounded({0,0,w,h},l.cornerRadius,Color(prefs.PanelColor()));
         c.Rounded({.5f,.5f,w-1,h-1},l.cornerRadius-.5f,D2D1::ColorF(1,1,1,.08f),1);
     }
-    // Alpha 1 preserves mouse hit testing over otherwise transparent blank areas.
-    else c.Rounded({0,0,w,h},l.cornerRadius,D2D1::ColorF(0,0,0,1.0f/255));
     const auto text=Color(prefs.TextColor()),highlight=Color(prefs.HighlightColor());
     auto covered=[&](CalendarRect r){return view.pickerVisible&&Intersects(r,l.picker);};
     if(view.hover==1&&!covered(l.title))c.Rounded(l.title,5,D2D1::ColorF(1,1,1,.07f));
@@ -821,7 +819,7 @@ bool CalendarRenderer::Render(const calendar::Preferences& prefs,const calendar:
         if(active||hover){
             c.Rounded(r,r.width/2,active?D2D1::ColorF(0,0,0,.12f):D2D1::ColorF(1,1,1,.08f));
             c.Rounded(r,r.width/2,D2D1::ColorF(1,1,1,active?.3f:.4f),1);
-        }else if(!view.materialReady){
+        }else if(prefs.MaterialChoice()!=calendar::Material::None&&!view.materialReady){
             c.Rounded(r,r.width/2,D2D1::ColorF(.706f,.773f,.788f,.14f));
             c.Rounded(r,r.width/2,D2D1::ColorF(1,1,1,.18f),1);
         }

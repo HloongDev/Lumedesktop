@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/dynamic_island/expanded_widgets.h"
+#include <optional>
+#include <string>
 #include <string_view>
 
 namespace lume::ui {
@@ -84,6 +86,7 @@ enum class PageCommand {
     DockNoMaterial, DockReflectionOn, DockReflectionOff,
     DockSystemTrayOn, DockSystemTrayOff,
     DockSummonEnable, DockSummonDisable, DockSummonCaptureBegin, DockSummonCaptureEnd,
+    DockSummonShortcutMode, DockSummonEdgeMode,
     DockSummonShortcutFirst,
     DockSummonShortcutLast = DockSummonShortcutFirst + 4095,
     DockScreenFirst, DockScreenLast = DockScreenFirst + 64,
@@ -173,7 +176,8 @@ enum class PageCommand {
     ClockInstanceFirst, ClockInstanceLast = ClockInstanceFirst + 15,
     SpectrumInstanceFirst, SpectrumInstanceLast = SpectrumInstanceFirst + 15,
     PerformanceStyle3, CalendarTile, CalendarGrid, CalendarCountdown, CalendarRemaining, ClockCityCard,
-    OrganizerInstanceFirst, OrganizerInstanceLast = OrganizerInstanceFirst + 15,
+    // Organizer selection follows the collection model's capacity.
+    OrganizerInstanceFirst, OrganizerInstanceLast = OrganizerInstanceFirst + 63,
     OrganizerCollectNewOn, OrganizerCollectNewOff,
     // The tomato timer.
     PomodoroEnable, PomodoroDisable, PomodoroLiquidGlass, PomodoroFrostedGlass, PomodoroReset,
@@ -199,6 +203,12 @@ enum class PageCommand {
     MomentsShuffleOn, MomentsShuffleOff, MomentsAdd, MomentsClear,
     MomentsRemoveFirst, MomentsRemoveLast = MomentsRemoveFirst + 59,
     MomentsInstanceFirst, MomentsInstanceLast = MomentsInstanceFirst + 15,
+    OrganizerRename,
+    // Appended so existing numeric command ranges remain stable.
+    CalendarMaterialNone, PerformanceMaterialNone, AlmanacMaterialNone,
+    WeatherMaterialNone, OrganizerMaterialNone, RadialMaterialNone,
+    TodayTodoMaterialNone, PomodoroMaterialNone, CountdownMaterialNone,
+    MomentsMaterialNone,
 };
 
 // Only the exact, versioned page protocol is accepted; no normalization.
@@ -206,5 +216,13 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept;
 
 // WebView JSON must be a canonical, unescaped JSON string with no surrounding whitespace.
 PageCommand ParsePageJson(std::wstring_view json) noexcept;
+
+struct OrganizerRenamePageCommand {
+    std::string collectionId;
+    std::string title;
+};
+
+// The settings editor sends the collection ID and a bounded, hex-encoded UTF-8 title.
+std::optional<OrganizerRenamePageCommand> ParseOrganizerRenamePageJson(std::wstring_view json) noexcept;
 
 }  // namespace lume::ui

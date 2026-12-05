@@ -33,6 +33,7 @@ import {mountDockSummonShortcut,syncDockControls} from './dock.js';
 import {islandStatus,syncIslandControls,validIslandHoverDelay,previewIslandHoverDelay} from './dynamic-island.js';
 import {createComponentSettingsController} from './component-settings.js';
 import {createComponentSettingsCommands} from './component-settings-commands.js';
+import {mountOrganizerTitleEditor} from './organizer.js';
 import {islandStyleWidgets} from './island-styles.js';
 import {mountExpandedWidgetPicker} from './expanded-widgets.js';
 import {mountTodoBoards} from './todo-board.js';
@@ -65,6 +66,7 @@ import { createWallpaperScrollMemory } from "./wallpaper-navigation.js";
 import { mountApplicationSettings } from "./application-settings.js";
 import { createNoticeController } from "./notice.js";
 import { createLumeModalController } from "./lume-modal.js";
+import { createDailyUpdateReminder } from "./daily-update-reminder.js";
 import { setLanguage, t } from "./localization.js";
 import { initialMusicState, normalizeMusicState, applyMusicLyrics, applyMusicScore } from "./music-runtime-state.js";
 import { DIAGNOSTICS_ENABLED, createDiagnosticsRecorder, buildDiagnosticReport, diagnosticReportText } from "./diagnostics.js";
@@ -81,7 +83,7 @@ const diagnostics = {
   },
   buildReport: options => buildDiagnosticReport({
     ...options,
-    version: "1.1.5",
+    version: "1.1.6",
     events: diagnosticsRecorder.list(),
     health: diagnosticsRecorder.health(),
     native: diagnosticsRecorder.native(),
@@ -157,6 +159,8 @@ const glass=mountGlassSettings(content,{send:(action,fields)=>bridge.glassSettin
   isFrosted:component=>state[component]?.material==='frosted-glass'});
 const componentCommands=createComponentSettingsCommands({getState:()=>state,request,
   send:(...command)=>bridge.send(...command),showNotice,resetGlass:component=>glass.reset(component)});
+const unmountOrganizerTitleEditor=mountOrganizerTitleEditor(content,{getState:()=>state,
+  save:(collectionId,title)=>request('organizer','rename',collectionId,title)});
 const unmountSelect=mountSettingsSelect(content,(id,value)=>componentCommands.select(id,value));
 const unmountChoice=mountSettingsChoice(content);
 const radialShortcut=mountRadialShortcut(content,{
@@ -230,6 +234,8 @@ const modal = createLumeModalController(document, {
     return accepted;
   },
 });
+const dailyUpdateReminder = createDailyUpdateReminder(update =>
+  state.visible && modal.showPageUpdateReminder(update));
 const applicationSettings = mountApplicationSettings(content, {
   bridge,
   diagnostics,
@@ -237,9 +243,9 @@ const applicationSettings = mountApplicationSettings(content, {
     language: document.documentElement.lang || "zh-CN",
     view: state.view,
   }),
-  // Availability prompts use the native daily/version ledger; snapshots drive progress.
-  onUpdateChange: (update, busy) => {
+  onUpdateChange: (update, busy, updateReminders) => {
     modal.syncUpdate(update, busy, false);
+    dailyUpdateReminder.observe(update, busy, updateReminders);
   },
   onAccountBusyChange: (busy) => titlebar.setAccountBusy(busy),
   onBack: () => dispatch({ type: "back" }),
@@ -871,6 +877,9 @@ content.addEventListener("click", (event) => {
   } else if (button.dataset.dockRunningPreview!==undefined) {
     const preview=button.dataset.dockRunningPreview==='true';
     if(state.dock.showRunning&&preview!==state.dock.runningPreview)request('dock','runningPreview',preview);
+  } else if (button.dataset.dockSummonMode) {
+    const mode=button.dataset.dockSummonMode;
+    if(state.dock.summonEnabled&&mode!==state.dock.summonMode)request('dock','summonMode',mode);
   } else if (button.dataset.dockMaterial) {
     if(button.dataset.dockMaterial!==state.dock.material)request('dock','material',button.dataset.dockMaterial);
   } else if (button.dataset.dockPosition) {
@@ -989,6 +998,7 @@ content.addEventListener(
   true,
 );
 document.addEventListener("visibilitychange", updateVisibility);
+window.addEventListener("focus", dailyUpdateReminder.tryShow);
 const unsubscribe = bridge.subscribe((message) => {
   interactionMotion.capture();
   if(message.type==='island-tools-state') {
@@ -1095,18 +1105,23 @@ const unsubscribe = bridge.subscribe((message) => {
       dispatch({type:"navigate",view:"music"});
       return;
     }
-    tab = message.page==="dynamicIsland" ? "home" : message.page==="todayTodo" ? "todo" : message.page==="dock" ? "dock" : "settings";
-    if(message.page==='dynamicIsland'&&message.section)state={...state,islandStyleWidget:message.section};
+    const isIsland=message.page==='dynamicIsland';
+    const showIslandNotifications=isIsland&&message.section==='notifications';
+    const showIslandStyle=isIsland&&message.section&&!showIslandNotifications;
+    tab = isIsland ? (showIslandNotifications ? 'notifications' : 'home') : message.page==="todayTodo" ? "todo" : message.page==="dock" ? "dock" : "settings";
+    if(showIslandStyle)state={...state,islandStyleWidget:message.section};
     if (state.view !== message.page) {
       state = {...state, view:message.page, history:["icons","taskbar","minimize","radial","dock","dynamicIsland"].includes(message.page)?["home","desktopBeauty"]:["home","desktopBeauty","widgets"]};
       state.musicReturn=null;
     }
     render();
-    if(message.page==='dynamicIsland'&&message.section)content.querySelector('[data-island-styles]')?.scrollIntoView({block:'nearest'});
+    if(showIslandNotifications)sendIslandNotificationCommand({version:1,scope:'island-notifications',action:'snapshot'});
+    if(showIslandStyle)content.querySelector('[data-island-styles]')?.scrollIntoView({block:'nearest'});
     if(message.page==='radial'&&message.section==='shortcut')radialShortcut.start({waitForState:true});
   } else if (message.type === "visibility") {
     state = reduce(state, { type: "host", message });
     updateVisibility();
+    if (state.visible) dailyUpdateReminder.tryShow();
     if (!message.visible && state.visible === false &&
       state.visibilityGeneration === message.generation)
       visibilityCleanup.acknowledge(message.generation);
@@ -1128,6 +1143,7 @@ window.addEventListener("beforeunload", () => {
   closeMusicPage();
   musicDesktopController?.dispose();
   unmountSelect();
+  unmountOrganizerTitleEditor();
   unmountChoice();
   unmountRanges();
   radialShortcut.dispose();
@@ -1146,7 +1162,10 @@ render();
 initialized = true;
 prepareInitialView(content).then(() => {
   if (!bridge.send("ready")) dispatch({ type: "unavailable", scope:"all" });
-  else applicationSettings.requestSnapshot();
+  else {
+    dailyUpdateReminder.open();
+    applicationSettings.requestSnapshot();
+  }
 }).catch(() => {
   // Keep the native startup deadline active; its visible error path handles
   // missing local assets instead of declaring an incomplete first page ready.

@@ -91,7 +91,9 @@ public:
     bool Show(std::vector<dock::Item>, const DockAppearance&);
     void Stop();
     bool Paint();
-    bool SummonTemporarily();
+    bool SummonTemporarily(bool allowFullscreen = true);
+    bool IsTemporarilySummoned() const;
+    bool OwnsInputWindow(HWND window) const;
     void RestoreDesktopLayer();
     bool ContainsPreviewPoint(POINT screen) const;
     // Coalesce asynchronous icon completions into one queued redraw.

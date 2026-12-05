@@ -26,6 +26,8 @@ export function validApplicationSettingsCommand(action, fields) {
     return exact(fields, ["value"]) && ["zh-CN", "zh-TW", "en"].includes(fields.value);
   if (action === "uiTheme")
     return exact(fields, ["value"]) && ["dark-violet", "light-blue"].includes(fields.value);
+  if (action === "updateReminders")
+    return exact(fields, ["value"]) && typeof fields.value === "boolean";
   if (["balancedMode", "autostart"].includes(action))
     return exact(fields, ["value"]) && typeof fields.value === "boolean";
   return ["snapshot", "checkUpdate", "downloadUpdate", "installUpdate",
@@ -58,13 +60,14 @@ export function validApplicationSettingsState(message) {
     if (!Array.isArray(message.gamePrograms)||message.gamePrograms.length>16||!message.gamePrograms.every(p=>text(p,2048)&&p.length>0))return false;
     base.push("gamePrograms");
   }
-  const withPaths = [...base, "dataDirectory", "wallpaperDirectory"];
+  const settingsKeys=Object.hasOwn(message||{},"updateReminders")?[...base,"updateReminders"]:base;
+  const withPaths = [...settingsKeys, "dataDirectory", "wallpaperDirectory"];
   // Older states carry no paths; accept both shapes so a host upgrade cannot
   // lock the page out, but validate the paths whenever they are present.
   const withScale=Object.hasOwn(message||{},'interfaceScale');
-  const keys=withScale?[...base,'interfaceScale']:base;
+  const keys=withScale?[...settingsKeys,'interfaceScale']:settingsKeys;
   const pathKeys=withScale?[...withPaths,'interfaceScale']:withPaths;
-  const shapes=[base,withPaths,keys,pathKeys];
+  const shapes=[settingsKeys,withPaths,keys,pathKeys];
   const validShapes=hasTheme?shapes.map(shape=>[...shape,"uiTheme"]):shapes;
   if (!validShapes.some(shape=>exact(message,shape))) return false;
   if (withScale && (!Number.isInteger(message.interfaceScale)||message.interfaceScale<50||message.interfaceScale>75))return false;
@@ -74,6 +77,7 @@ export function validApplicationSettingsState(message) {
   if (message.version !== 1 || message.type !== "app-settings-state" || !integer(message.revision) ||
     !["zh-CN", "zh-TW", "en"].includes(message.language) ||
     !["balancedMode", "autostart", "busy"].every((key) => typeof message[key] === "boolean") ||
+    (Object.hasOwn(message||{},"updateReminders")&&typeof message.updateReminders!=="boolean") ||
     !errorCode(message.error)) return false;
   const update = message.update;
   return exact(update, ["status", "version", "progress"]) &&

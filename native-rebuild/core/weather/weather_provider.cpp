@@ -119,7 +119,10 @@ struct WeatherProvider::State {
         HttpRequest request;
         request.url = std::move(url);
         request.timeoutMs = met ? 12000 : 10000;
-        request.headers = {{"User-Agent", "Lume/1.1.5 (Windows desktop weather)"},
+        // MET Norway asks clients to identify themselves with a contactable
+        // User-Agent. Keep the project URL in the shipped client so operators
+        // can reach us without relying on a paid provider's page scraping.
+        request.headers = {{"User-Agent", "Lume/1.1.6 (Windows desktop weather; https://github.com/HloongDev/Lumedesktop)"},
             {"Accept", met ? "application/json" : "text/html, application/json"},
             {"Accept-Encoding", "gzip, deflate"}};
         if (!modified.empty() && SafeHeader(modified))
@@ -236,14 +239,10 @@ ProviderResult WeatherProvider::Fetch(std::string_view city, const Location& loc
         if (now < state_->previousTime) state_->publicRetryAt = state_->metRetryAt = 0;
         state_->previousTime = now;
         const auto key = Coordinate(location.latitude) + "," + Coordinate(location.longitude);
-        auto snapshot = state_->Public(city, location, key, cancel);
-        Check(cancel);
-        if (snapshot) return {std::move(snapshot), ProviderError::None, 0};
-        auto result = state_->Met(city, location, key, cancel);
-        Check(cancel);
-        if (result.retryAt && state_->publicRetryAt > now)
-            result.retryAt = std::min(result.retryAt, state_->publicRetryAt);
-        return result;
+        // Use the openly documented MET Norway forecast as the sole runtime
+        // source. The QWeather parser and bounded cache remain for reading
+        // historical cache files, but no new request is made to that site.
+        return state_->Met(city, location, key, cancel);
     } catch (const Cancelled&) { return {{}, ProviderError::Cancelled, 0}; }
     catch (...) { return {{}, ProviderError::Unavailable, 0}; }
 }

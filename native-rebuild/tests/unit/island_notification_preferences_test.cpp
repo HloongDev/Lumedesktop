@@ -60,7 +60,7 @@ int main() {
         Check(state["loaded"] == "fresh" && state["revision"] == 0 && files.writes == 0,
             "opening the page does not create or mutate settings");
         const auto defaults = state["preferences"];
-        Check(defaults.size() == 18 && !defaults.contains("careEnabled") && !defaults.contains("weatherEnabled") &&
+        Check(defaults.size() == 19 && defaults["updateEnabled"] == true && !defaults.contains("careEnabled") && !defaults.contains("weatherEnabled") &&
             !defaults.contains("messagesEnabled") && defaults["offWorkTime"] == "18:00" && defaults["offWorkStyle"] == "default",
             "current shape has direct child settings, an 18:00 work time and the unchanged default style");
         for (const auto* key : {"waterEnabled", "standEnabled", "sleepEnabled", "offWorkEnabled", "weatherSevere",
@@ -73,7 +73,9 @@ int main() {
             const auto original = Json{{"version", 1}, {"preferences", value}}.dump();
             invalidFiles.values["invalid-notifications.json"] = original;
             IslandNotificationPreferences invalid(invalidFiles, "invalid.json");
-            Check(State(invalid)["loaded"] == "failed" && State(invalid)["preferences"] == defaults &&
+            auto disabled = defaults;
+            disabled["updateEnabled"] = false;
+            Check(State(invalid)["loaded"] == "failed" && State(invalid)["preferences"] == disabled &&
                 invalidFiles.writes == 0 && invalidFiles.values["invalid-notifications.json"] == original,
                 "partial, hybrid, unknown and malformed shapes fail closed without replacing the source file");
         };
@@ -81,6 +83,7 @@ int main() {
             Files legacyFiles;
             auto legacy = defaults;
             legacy.erase("offWorkStyle");
+            legacy.erase("updateEnabled");
             for (const auto* key : {"waterEnabled", "standEnabled", "sleepEnabled", "weatherSevere",
                     "weatherRain", "weatherTemperatureDrop", "messagesQQ", "messagesWeChat", "messagePreview"}) legacy[key] = true;
             legacy["careEnabled"] = (mask & 1) != 0;
@@ -121,7 +124,23 @@ int main() {
             auto malformedMaster = legacy; malformedMaster["careEnabled"] = 0; badShape(malformedMaster);
             auto malformedChild = legacy; malformedChild["waterEnabled"] = "true"; badShape(malformedChild);
         }
-        for (const auto& item : defaults.items()) { auto partial = defaults; partial.erase(item.key()); badShape(partial); }
+        for (const auto& item : defaults.items()) {
+            if (item.key() == "updateEnabled") continue;
+            auto partial = defaults; partial.erase(item.key()); badShape(partial);
+        }
+        {
+            auto prior = defaults;
+            prior.erase("updateEnabled");
+            Files previousFiles;
+            previousFiles.values["previous-notifications.json"] = Json{{"version", 1}, {"preferences", prior}}.dump();
+            IslandNotificationPreferences previous(previousFiles, "previous.json");
+            Check(State(previous)["loaded"] == "loaded" && previous.Snapshot().updateEnabled,
+                "previous direct preferences pick up default-on update reminders");
+            Check(Set(previous, "updateEnabled", false)["saved"] == true,
+                "update reminders can be disabled");
+            IslandNotificationPreferences reopened(previousFiles, "previous.json");
+            Check(!reopened.Snapshot().updateEnabled, "explicit update opt-out survives reopening");
+        }
         for (const auto* key : {"careEnabled", "weatherEnabled", "messagesEnabled"}) {
             auto hybrid = defaults; hybrid[key] = true; badShape(hybrid);
         }
@@ -186,7 +205,7 @@ int main() {
             Check(Set(preferences, input["key"].get<std::string>().c_str(), input["value"])["saved"] == true,
                 "valid boundary values save without rounding away the user's setting");
         state = Send(preferences, {{"version", 1}, {"scope", "island-notifications"}, {"action", "reset"}});
-        Check(state["saved"] == true && state["preferences"] == defaults, "reset turns all direct child switches off and restores the default style");
+        Check(state["saved"] == true && state["preferences"] == defaults, "reset restores default switches and the default style");
         IslandNotificationPreferences resetReloaded(files, "island.json");
         Check(State(resetReloaded)["preferences"] == defaults, "reset survives reopening");
         const auto validFile = files.values.at("island-notifications.json");
@@ -196,7 +215,8 @@ int main() {
             IslandNotificationPreferences broken(files, "island.json");
             state = State(broken);
             Check(files.lastLimit == 4096 && state["loaded"] == "failed" && state["error"] == "load" &&
-                state["preferences"] == defaults && files.values.at("island-notifications.json") == corrupt,
+                state["preferences"].at("updateEnabled") == false && state["preferences"].at("messagesQQ") == false &&
+                files.values.at("island-notifications.json") == corrupt,
                 "bounded or corrupt files fail closed without overwriting the user's file");
             NoReceiving(state);
         }
