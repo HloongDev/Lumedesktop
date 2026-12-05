@@ -8,6 +8,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+  # MSVC 14.51 (VS 2026) promotes <experimental/coroutine> deprecation to a hard
+  # error (C2338/STL1011); the official build uses 14.44 where it is only a warning.
+  add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
 endif()
 
 include(CTest)
