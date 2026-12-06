@@ -975,7 +975,21 @@ struct LaunchpadWindow::Impl {
         else PositionSearch();
         Paint();
         ShowWindow(search, SW_SHOW);
+        if (GetForegroundWindow() != window) SetForegroundWindow(window);
         SetFocus(search);
+        if (GetFocus() != search) {
+            // The rename menu is its own top-level window, so by the time
+            // it closes the launchpad is no longer the foreground window.
+            // SetFocus only works inside the foreground queue: attach to
+            // that queue long enough to hand the editor its caret.
+            const DWORD foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+            const DWORD ownThread = GetCurrentThreadId();
+            if (foregroundThread && foregroundThread != ownThread &&
+                AttachThreadInput(foregroundThread, ownThread, TRUE)) {
+                SetFocus(search);
+                AttachThreadInput(foregroundThread, ownThread, FALSE);
+            }
+        }
         SendMessageW(search, EM_SETSEL, 0, -1);
     }
     void EndRename(bool commit) {
