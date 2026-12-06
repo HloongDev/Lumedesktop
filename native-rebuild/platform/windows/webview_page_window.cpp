@@ -686,6 +686,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         const auto integrity=integrityTask->result;integrityTask.reset();KillTimer(hwnd,kIntegrityPoll);
         const auto directory=ExecutableDirectory();
         const auto profile=ProfileDirectory(verification);
+        const auto cache=profile.empty()?std::filesystem::path{}:profile.parent_path()/L"UiRecovery"/BuiltUiIdentity();
         if(integrity.directory.empty()){
             if(verification)std::cerr<<"UI integrity failed: "<<std::filesystem::path(integrity.failedFile).u8string()
                 <<" damaged="<<integrity.damaged<<'\n';
@@ -697,6 +698,18 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         Startup(integrity.recovered?"ui-recovered":"ui-verified");
         diag::Log("webview-startup",std::string(integrity.recovered?"ui-recovered":"ui-verified")+
             " files="+std::to_string(BuiltUiManifest().size())+" damaged="+std::to_string(integrity.damaged));
+        // A healthy tree seeds the private mirror, so a cleaner removing both
+        // ui and ui-recovery still leaves a verified source to start from.
+        // The copy runs in the background and never delays the first paint.
+        if(!integrity.recovered&&!cache.empty()){
+            static std::once_flag seedOnce;
+            std::call_once(seedOnce,[directory,cache]{
+                std::thread([directory,cache]{
+                    if(!SeedUiCache(directory/L"ui",cache,BuiltUiManifest()))
+                        diag::Log("webview-startup","ui-mirror-seed-failed");
+                }).detach();
+            });
+        }
         loader = LoadLibraryExW((directory / L"WebView2Loader.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!loader) { Fail(L"无法加载 WebView2Loader.dll", HRESULT_FROM_WIN32(GetLastError())); return; }
         using CreateEnvironment = HRESULT(STDAPICALLTYPE*)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
