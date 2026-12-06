@@ -109,6 +109,18 @@ bool CopyVerified(const fs::path& source,const fs::path& cache,const UiIntegrity
     return Matches(cache,entry);
 }
 }
+bool SeedUiCache(const fs::path& ui,const fs::path& cache,const std::vector<UiIntegrityEntry>& entries){
+    if(entries.empty()||cache.empty())return false;
+    if(std::all_of(entries.begin(),entries.end(),[&](const auto& entry){return Matches(cache,entry);}))return true;
+    if(!Directory(cache,true))return false;
+    for(const auto& entry:entries){
+        if(Matches(cache,entry))continue;
+        // Seeding from a damaged tree would poison the mirror: every source
+        // file is checked against the compiled digest before it is copied.
+        if(!Matches(ui,entry)||!CopyVerified(ui,cache,entry))return false;
+    }
+    return true;
+}
 const std::vector<UiIntegrityEntry>& BuiltUiManifest(){return UiIntegrityEntries;}
 const char* BuiltUiIdentity(){return UiIntegrityId;}
 UiIntegrityResult PrepareUiDirectory(const fs::path& ui,const fs::path& backup,const fs::path& cache,
