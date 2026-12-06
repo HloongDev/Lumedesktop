@@ -25,6 +25,13 @@ int main() {
     Check(Decode(R"({"version":1,"enabled":false,"frosted":false,"pinned":[],"added":[],"reflectionTransparency":18})",
                  savedReflection, key) && savedReflection.reflectionTransparency == 18,
           "explicitly saved reflection transparency remains unchanged");
+    // A preferences file written by another build may carry keys this build
+    // does not know. Ignoring them keeps the Dock alive; rejecting the file
+    // hides the entire Dock with no explanation.
+    Preferences future;
+    Check(Decode(R"({"version":1,"enabled":true,"frosted":false,"pinned":[],"added":[],"someFutureKey":1,"another":{"nested":true}})",
+                 future, key) && future.enabled,
+          "unknown keys are ignored instead of failing the whole file");
     // Launchpad merge, de-duplication, ordering and "added" marking.
     const auto items = LaunchpadItems({"C:\\Users\\a\\Desktop\\Zed.lnk", "C:\\Users\\a\\Desktop\\notes.txt",
                                        "C:\\Users\\a\\Desktop\\Apps"},

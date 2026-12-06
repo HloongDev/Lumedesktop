@@ -227,20 +227,14 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
         if (!json.is_object()) return false;
         const bool ordered = json.contains("order");
         const bool hasCollections = json.contains("collections");
-        std::size_t optional = ordered ? 1 : 0;
-        optional += hasCollections ? 1 : 0;
-        optional += json.contains("dockCollections") ? 1 : 0;
-        optional += json.contains("removed") ? 1 : 0;
-        optional += json.contains("launchpadMaximized") ? 1 : 0;
-        optional += json.contains("showStartMenu") ? 1 : 0;
-        optional += json.contains("animationDuration") ? 1 : 0;
-        optional += json.contains("edge") ? 1 : 0;
-        optional += json.contains("summonMode") ? 1 : 0;
-        for (const auto* key : {"transparent", "reflection", "systemTray", "controlCenter", "showRunning", "runningPreview", "animation", "animateRestore", "animateLaunch", "animateClose", "launchpadEnabled", "summonEnabled", "summonShortcutCode", "iconScale", "position", "positionMode", "positionOffset", "bottomOffset", "iconSpacing","launchpadScale","launchpadIconScale",
-                                "screen", "lumeVisible", "lumePosition", "reflectionRatio", "reflectionTransparency"})
-            optional += json.contains(key) ? 1 : 0;
-        if (json.size() != 5u + optional || !json.contains("version") || json.at("version") != 1 ||
-            !json.at("enabled").is_boolean() || !json.at("frosted").is_boolean()) return false;
+        // Unknown keys are ignored on purpose: a preferences file written by
+        // another build (older or newer) must not take the whole Dock down.
+        // The required keys are checked individually below.
+        if (!json.contains("version") || json.at("version") != 1 ||
+            !json.contains("enabled") || !json.at("enabled").is_boolean() ||
+            !json.contains("frosted") || !json.at("frosted").is_boolean() ||
+            !json.contains("pinned") || !json.at("pinned").is_array() ||
+            !json.contains("added") || !json.at("added").is_array()) return false;
         Preferences value;
         value.enabled = json.at("enabled").get<bool>();
         value.frosted = json.at("frosted").get<bool>();
