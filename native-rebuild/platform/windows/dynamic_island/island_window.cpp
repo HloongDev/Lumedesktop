@@ -382,8 +382,8 @@ struct IslandWindow::Impl {
     ULONGLONG refreshRetryAt = 0;
     double lastSeconds = 0;
     float drawnWidth = 0, drawnHeight = 0;
-    // Retain a stable allocation through transitions; release expanded high
-    // water pixels once the compact shape has settled.
+    // Retain a stable allocation through transitions so expanding does not
+    // reallocate the backing bitmap on the first frame.
     float canvasWidth=480,canvasHeight=260;
     ULONGLONG activeUntil = 0;
     ULONGLONG automaticActiveUntil = 0;
@@ -392,6 +392,21 @@ struct IslandWindow::Impl {
     bool menuOpen = false, animating = false;
     WidgetMaterialRuntime glass;
     LumeMaterialParameters lastGlass{};
+    std::vector<std::uint32_t> glassContent;
+    unsigned glassContentWidth = 0, glassContentHeight = 0;
+    std::uint32_t contentGeneration = 0;
+    WidgetBitmap inputMask;
+    bool pullCandidate = false;
+    bool pullDragging = false;
+    bool pullFromExpanded = false;
+    int pullStartScreenY = 0;
+    int pullLastScreenY = 0;
+    double pullLastAt = 0;
+    float pullVelocityY = 0;
+    float pullBaseWidth = 0, pullBaseHeight = 0;
+    float pullTargetWidth = 0, pullTargetHeight = 0;
+    float pullProgress = 0;
+    POINT pullLensAt{};
     EditWidget editWidget;
     static inline std::vector<Impl*> instances;
     static inline HHOOK outsideHook=nullptr;  // Shared only while at least one island is expanded.
@@ -418,6 +433,9 @@ struct IslandWindow::Impl {
         return GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&info)!=FALSE;
     }
     bool Glass() const { return display.material != IslandMaterial::None; }
+    bool UseGlassContent() const {
+        return Glass() && !sampleRendering && glass.State() != WidgetMaterialState::TransparentFallback;
+    }
     bool AboveApplications() const { return display.topmost || transientLayer; }
     bool Attached() const {return display.shape==IslandShape::Standard;}
     bool Wanted() const { return !suppressed; }  // The idle pill always shows.
@@ -584,6 +602,7 @@ struct IslandWindow::Impl {
         trajectory.clear();
         keyframes.clear();
         shapeFrames.clear();
+        SyncMotionStage();
     }
     // The motion is sampled ahead (every TrajectoryStepMs, from the current
     // state to rest) whenever it starts or its targets change. Each frame reads
@@ -667,6 +686,7 @@ struct IslandWindow::Impl {
             for (int i = 0; i < 6; ++i) { m.x[i] = work[i].x; m.v[i] = work[i].v; }
             trajectory.push_back(m);
         }
+        SyncMotionStage();
     }
     double TrajectoryIndex(LONGLONG at) const {
         return static_cast<double>(at - trajectoryStart) * 1000.0 / static_cast<double>(QpcFrequency()) / TrajectoryStepMs;
@@ -752,7 +772,51 @@ struct IslandWindow::Impl {
         POINT at{center - liveWidth / 2,
                  static_cast<LONG>(std::lround(shown + (tucked - shown) * std::clamp(tuck.x, 0.f, 1.2f)))};
         const auto opacity = static_cast<BYTE>(std::lround(std::clamp(presence.x, 0.f, 1.f) * 255));
-        if (!surface.Upload(bitmap, static_cast<unsigned>(liveWidth), static_cast<unsigned>(liveHeight)) ||
+        const unsigned wPx = static_cast<unsigned>(liveWidth);
+        const unsigned hPx = static_cast<unsigned>(liveHeight);
+        if (UseGlassContent() && bitmap.width >= wPx && bitmap.height >= hPx) {
+            pullLensAt = at;
+            const std::size_t pixelCount = static_cast<std::size_t>(wPx) * hPx;
+            glassContent.resize(pixelCount);
+            for (unsigned y = 0; y < hPx; ++y) {
+                const auto* src = bitmap.pixels.data() + static_cast<std::size_t>(y) * bitmap.width;
+                auto* dst = glassContent.data() + static_cast<std::size_t>(y) * wPx;
+                std::memcpy(dst, src, static_cast<std::size_t>(wPx) * sizeof(std::uint32_t));
+            }
+            glassContentWidth = wPx;
+            glassContentHeight = hPx;
+            if (++contentGeneration == 0) ++contentGeneration;
+            const bool skipLayeredDuringPull = glass.State() == WidgetMaterialState::Ready &&
+                pullDragging && GetCapture() == hwnd;
+            if (!skipLayeredDuringPull) {
+                inputMask.width = wPx;
+                inputMask.height = hPx;
+                inputMask.pixels.resize(pixelCount);
+                std::fill_n(inputMask.pixels.data(), pixelCount, 0x01000000u);
+                const unsigned band = std::min({wPx / 2, hPx / 2,
+                    static_cast<unsigned>(std::ceil(Radius() * static_cast<float>(CanvasDpi()) / 96.f + 2.f))});
+                auto syncCorner = [&](unsigned x0, unsigned x1, unsigned y0, unsigned y1) {
+                    for (unsigned y = y0; y < y1; ++y) {
+                        const auto* src = bitmap.pixels.data() + static_cast<std::size_t>(y) * bitmap.width;
+                        auto* mask = inputMask.pixels.data() + static_cast<std::size_t>(y) * wPx;
+                        for (unsigned x = x0; x < x1; ++x) mask[x] = (src[x] >> 24) ? 0x01000000u : 0u;
+                    }
+                };
+                syncCorner(0, band, 0, band);
+                syncCorner(wPx - band, wPx, 0, band);
+                syncCorner(0, band, hPx - band, hPx);
+                syncCorner(wPx - band, wPx, hPx - band, hPx);
+                if (!surface.Upload(inputMask, wPx, hPx) ||
+                    !surface.Compose(hwnd, at, {liveWidth, liveHeight}, {}, opacity)) return false;
+            }
+            SubmitGlass();
+            if (glass.State() == WidgetMaterialState::TransparentFallback) {
+                if (!surface.Upload(bitmap, wPx, hPx) ||
+                    !surface.Compose(hwnd, at, {liveWidth, liveHeight}, {}, opacity)) return false;
+            }
+            return true;
+        }
+        if (!surface.Upload(bitmap, wPx, hPx) ||
             !surface.Compose(hwnd, at, {liveWidth, liveHeight}, {}, opacity)) return false;
         SubmitGlass();
         return true;
@@ -787,7 +851,12 @@ struct IslandWindow::Impl {
             k.lensY = (y - static_cast<float>(window.top)) / dipScale;
             k.lensWidth = w * scale;
             k.lensHeight = h * scale;
+            k.contentX = 0;
+            k.contentY = 0;
+            k.contentWidth = k.lensWidth;
+            k.contentHeight = k.lensHeight;
             k.opacity = std::clamp(m.x[2], 0.f, 1.f);
+            k.contentOpacity = k.opacity;
             k.cornerRadius = RadiusFor(h) * scale;
             keyframes.push_back(k);
             shapeFrames.push_back(mix);
@@ -815,7 +884,26 @@ struct IslandWindow::Impl {
         // a stream of identical visual material updates while it is expanding.
         if (p.frosted) { p.contactX = -.62f; p.contactY = -.85f; }
         else MaterialContact(hwnd, width.x * scale, height.x * scale, dpi, p.contactX, p.contactY);
-        const bool timeline = animating && trajectory.size() > 1 && p.reducedMotion == 0 &&
+        const bool v7Content = UseGlassContent() && !glassContent.empty() &&
+            glassContentWidth > 0 && glassContentHeight > 0;
+        if (v7Content) {
+            const float dipScale = static_cast<float>(dpi) / 96.f;
+            p.contentEnabled = 1;
+            p.contentX = 0;
+            p.contentY = 0;
+            p.contentWidth = static_cast<float>(glassContentWidth) / dipScale;
+            p.contentHeight = static_cast<float>(glassContentHeight) / dipScale;
+            p.contentPixels = glassContent.data();
+            p.contentPixelWidth = glassContentWidth;
+            p.contentPixelHeight = glassContentHeight;
+            p.contentGeneration = contentGeneration;
+        }
+        // When V7 same-frame glass+foreground composition is active, reuse the
+        // exact single-clock integer geometry from Place() (identical to the
+        // None-material path) with IslandStageBounds reserving the swap-chain
+        // stage. This avoids dual-clock timeline wobble and avoids any offset
+        // race when hwnd moves.
+        const bool timeline = !v7Content && animating && !pullDragging && trajectory.size() > 1 && p.reducedMotion == 0 &&
             (!keyframes.empty() || BuildKeyframes());
         if (timeline) {
             // Radius, opacity and shape are sampled from the immutable timeline
@@ -834,11 +922,30 @@ struct IslandWindow::Impl {
             p.timelineStepMs = TrajectoryStepMs;
             p.timelineStart = trajectoryStart;
             p.islandShapeTimeline=shapeFrames.data();
+        } else if (pullDragging && v7Content) {
+            // Lock lens geometry to the exact contentPixels submitted this frame
+            // while IslandStageBounds reserves the full expanded swap-chain stage.
+            RECT window{};
+            const float dipScale = static_cast<float>(dpi) / 96.f;
+            p.lensOverride = 1;
+            if (GetWindowRect(hwnd, &window)) {
+                p.lensX = static_cast<float>(pullLensAt.x - window.left) / dipScale;
+                p.lensY = static_cast<float>(pullLensAt.y - window.top) / dipScale;
+            } else {
+                p.lensX = 0;
+                p.lensY = 0;
+            }
+            p.lensWidth = p.contentWidth;
+            p.lensHeight = p.contentHeight;
         }
         if (timeline && p.frosted && lastGlass.owner == p.owner &&
             lastGlass.timeline == p.timeline && lastGlass.timelineCount == p.timelineCount &&
             lastGlass.timelineStepMs == p.timelineStepMs && lastGlass.timelineStart == p.timelineStart &&
-            lastGlass.islandShapeTimeline == p.islandShapeTimeline) {
+            lastGlass.islandShapeTimeline == p.islandShapeTimeline &&
+            (!v7Content || (lastGlass.contentEnabled == p.contentEnabled &&
+                            lastGlass.contentGeneration == p.contentGeneration &&
+                            lastGlass.contentPixelWidth == p.contentPixelWidth &&
+                            lastGlass.contentPixelHeight == p.contentPixelHeight))) {
             return;
         }
         SubmitMaterial(glass, p, lastGlass);
@@ -846,6 +953,8 @@ struct IslandWindow::Impl {
     void DetachGlass() {
         glass.Detach();
         lastGlass = {};
+        glassContent.clear();
+        glassContentWidth = glassContentHeight = 0;
     }
 
     // --- Drawing -------------------------------------------------------------
@@ -2615,10 +2724,7 @@ struct IslandWindow::Impl {
         const float w = std::clamp(width.x, 1.f, CanvasWidth), h = std::clamp(height.x, 1.f, CanvasHeight);
         drawnWidth = w;
         drawnHeight = h;
-        if(!expanded&&width.Settled()&&height.Settled()){
-            canvasWidth=480;canvasHeight=260;
-        }
-        if(expanded&&!notificationDetail){
+        if ((expanded || pullDragging) && !notificationDetail) {
             const float contentWidth=ToolPage()?ToolPanelWidth():
                 page==IslandPage::History?ToolPanelWidth(HistoryWidth):
                 page==IslandPage::Reminder?PageWidth:Workspace()?WorkspaceSize().width:ExpandedWidth;
@@ -2668,7 +2774,8 @@ struct IslandWindow::Impl {
         const float openingReveal=std::clamp((e-.55f)/.45f,0.f,1.f);
         // The shell may overshoot and contract again. Content reveals once;
         // reusing that oscillation as opacity made dark print pulse on paper.
-        if(Workspace())workspaceReveal=expanded?std::max(workspaceReveal,openingReveal):std::min(workspaceReveal,openingReveal);
+        if (pullDragging) workspaceReveal = std::clamp((std::clamp(pullProgress, 0.f, 1.f) - .35f) / .65f, 0.f, 1.f);
+        else if(Workspace())workspaceReveal=expanded?std::max(workspaceReveal,openingReveal):std::min(workspaceReveal,openingReveal);
         else workspaceReveal=openingReveal;
         const float content = workspaceReveal * std::clamp(pageFade.x, 0.f, 1.f)*revealed;
         // The new page slides in sideways while it fades in.
@@ -2689,7 +2796,7 @@ struct IslandWindow::Impl {
         if(page==IslandPage::Music)EditHint(content);
         canvas->PopClip();
         canvas->PopClip();
-        if(expanded&&!notificationDetail)Navigation(w,workspaceReveal*revealed);
+        if((expanded || (pullDragging && workspaceReveal > .05f)) && !notificationDetail)Navigation(w,workspaceReveal*revealed);
         if (e > .9f) Dots(w, h, content);
         return FinishShape();
     }
@@ -2697,9 +2804,41 @@ struct IslandWindow::Impl {
     bool FinishShape() {
         if(!canvas->Finish(bitmap))return false;
         const auto scale=static_cast<float>(CanvasDpi())/96.f;
-        if(shape.x<=0)return true;
         const float w=drawnWidth*scale,h=drawnHeight*scale;
-        const float radius=Radius()*scale,mix=std::clamp(shape.x,0.f,1.f);
+        const float radius=Radius()*scale;
+        if(shape.x<=0){
+            const float e = Expansion();
+            if (e > .01f && e < .99f && radius > 1.f && bitmap.width > 0 && bitmap.height > 0) {
+                const unsigned liveW = std::min(bitmap.width, static_cast<unsigned>(std::ceil(w)));
+                const unsigned liveH = std::min(bitmap.height, static_cast<unsigned>(std::ceil(h)));
+                const unsigned band = std::min({liveW / 2, liveH / 2, static_cast<unsigned>(std::ceil(radius + 1.f))});
+                auto clipCorner = [&](unsigned x0, unsigned x1, unsigned y0, unsigned y1, float cx, float cy) {
+                    for (unsigned y = y0; y < y1; ++y) {
+                        const float dy = static_cast<float>(y) + .5f - cy;
+                        for (unsigned x = x0; x < x1; ++x) {
+                            const float dx = static_cast<float>(x) + .5f - cx;
+                            const float dist = std::hypot(dx, dy) - radius;
+                            if (dist <= -.5f) continue;
+                            auto& px = bitmap.pixels[static_cast<std::size_t>(y) * bitmap.width + x];
+                            if (!px) continue;
+                            if (dist >= .5f) { px = 0; continue; }
+                            const float cov = .5f - dist;
+                            const unsigned scale256 = static_cast<unsigned>(std::lround(cov * 256.f));
+                            std::uint32_t out = 0;
+                            for (const unsigned shift : {0u, 8u, 16u, 24u})
+                                out |= ((((px >> shift) & 255u) * scale256 + 128u) >> 8) << shift;
+                            px = out;
+                        }
+                    }
+                };
+                clipCorner(0, band, 0, band, radius, radius);
+                clipCorner(liveW - band, liveW, 0, band, w - radius, radius);
+                clipCorner(0, band, liveH - band, liveH, radius, h - radius);
+                clipCorner(liveW - band, liveW, liveH - band, liveH, w - radius, h - radius);
+            }
+            return true;
+        }
+        const float mix=std::clamp(shape.x,0.f,1.f);
         return shapeMask.Apply(bitmap,w,h,radius,mix,scale);
     }
 
@@ -2730,6 +2869,77 @@ struct IslandWindow::Impl {
             if(current->foregroundHook==hook&&current->hwnd)PostMessageW(current->hwnd,ForegroundMessage,0,0);
     }
 
+    void PreallocateCanvas() {
+        const float contentWidth = Workspace() ? WorkspaceSize().width : ExpandedWidth;
+        const float contentHeight = Workspace() ? WorkspaceSize().height : ExpandedHeight;
+        canvasWidth = std::max(canvasWidth, std::min(CanvasWidth, std::ceil(contentWidth * 1.18f)));
+        canvasHeight = std::max(canvasHeight, std::min(CanvasHeight, std::ceil(contentHeight * 1.18f)));
+    }
+    void SetStageRect(int left, int top, int widthPx, int heightPx) {
+        if (!hwnd) return;
+        const auto pack = [](int a, int b) {
+            return reinterpret_cast<HANDLE>(
+                (static_cast<std::uintptr_t>(static_cast<std::uint32_t>(a)) << 32) |
+                static_cast<std::uint32_t>(b));
+        };
+        SetPropW(hwnd, lume::window_ids::IslandStageOriginProp, pack(left, top));
+        SetPropW(hwnd, lume::window_ids::IslandStageExtentProp, pack(std::max(1, widthPx), std::max(1, heightPx)));
+    }
+    void ClearStageRect() {
+        if (!hwnd) return;
+        RemovePropW(hwnd, lume::window_ids::IslandStageOriginProp);
+        RemovePropW(hwnd, lume::window_ids::IslandStageExtentProp);
+    }
+    void SyncMotionStage() {
+        if (!hwnd) return;
+        if (pullDragging || pullCandidate) {
+            SetPullStage(true);
+            return;
+        }
+        if (!animating || trajectory.empty()) {
+            ClearStageRect();
+            return;
+        }
+        MONITORINFO info{sizeof(info)};
+        if (!ReadMonitor(info)) return;
+        const int center = info.rcWork.left + (info.rcWork.right - info.rcWork.left) / 2;
+        const float floating = static_cast<float>(info.rcWork.top + Px(TopMargin));
+        int minLeft = INT_MAX, minTop = INT_MAX, maxRight = INT_MIN, maxBottom = INT_MIN;
+        for (const auto& m : trajectory) {
+            const float mix = std::clamp(m.x[5], 0.f, 1.f);
+            const float shown = floating + (static_cast<float>(info.rcMonitor.top) - floating) * mix;
+            const int wPx = std::max(1, Px(std::clamp(m.x[0], 1.f, CanvasWidth)));
+            const int hPx = std::max(1, Px(std::clamp(m.x[1], 1.f, CanvasHeight)));
+            const float tucked = static_cast<float>(info.rcMonitor.top + Px(TuckedSliver) - hPx);
+            const int x = center - wPx / 2;
+            const int y = static_cast<int>(std::lround(shown + (tucked - shown) * std::clamp(m.x[3], 0.f, 1.2f)));
+            minLeft = std::min(minLeft, x);
+            minTop = std::min(minTop, y);
+            maxRight = std::max(maxRight, x + wPx);
+            maxBottom = std::max(maxBottom, y + hPx);
+        }
+        if (minLeft < maxRight && minTop < maxBottom)
+            SetStageRect(minLeft, minTop, maxRight - minLeft, maxBottom - minTop);
+    }
+    void SetPullStage(bool active) {
+        if (!hwnd) return;
+        if (!active) {
+            if (animating && !trajectory.empty()) SyncMotionStage();
+            else ClearStageRect();
+            return;
+        }
+        MONITORINFO info{sizeof(info)};
+        if (!ReadMonitor(info)) return;
+        const int center = info.rcWork.left + (info.rcWork.right - info.rcWork.left) / 2;
+        const float mix = std::clamp(shape.x, 0.f, 1.f);
+        const float floating = static_cast<float>(info.rcWork.top + Px(TopMargin));
+        const int top = static_cast<int>(std::lround(floating + (static_cast<float>(info.rcMonitor.top) - floating) * mix));
+        const int stageW = std::max(1, Px(std::max(pullBaseWidth, pullTargetWidth * 1.08f)));
+        const int stageH = std::max(1, Px(std::max(pullBaseHeight, pullTargetHeight * 1.08f)));
+        const int left = center - stageW / 2;
+        SetStageRect(left, top, stageW, stageH);
+    }
+
     // --- Lifecycle -----------------------------------------------------------
 
     bool Start(const widget::Preferences& next, const IslandDisplay& options) {
@@ -2737,6 +2947,7 @@ struct IslandWindow::Impl {
         if (hwnd && display.topmost!=options.topmost) Stop();
         const bool popupChanged = display.autoPopupEnabled != options.autoPopupEnabled;
         display = options;
+        PreallocateCanvas();
         todoCacheValid = false;
         calendarInfo.clear();
         if (hwnd) {
@@ -2815,7 +3026,10 @@ struct IslandWindow::Impl {
     }
     void Stop() {
         CancelToolDrag();toolMotion.Reset();toolMotionAt=0;
-        if(hwnd)RemovePropW(hwnd,lume::window_ids::FileDropProp);
+        if(hwnd){
+            RemovePropW(hwnd,lume::window_ids::FileDropProp);
+            SetPullStage(false);
+        }
         fileDrop.Detach();
         fileDropAttached=false;
         draggingFile=false;
@@ -2848,6 +3062,10 @@ struct IslandWindow::Impl {
         }
         surface.Release();
         shapeMask.Reset();
+        glassContent.clear();
+        glassContentWidth = glassContentHeight = 0;
+        inputMask = {};
+        pullCandidate = pullDragging = pullFromExpanded = false;
         canvas.reset();
         preview.reset();
         notificationIcons.Clear();
@@ -2903,6 +3121,108 @@ struct IslandWindow::Impl {
         KillTimer(hwnd, CollapseTimer);
         Animate();
         if (act) act(dynamic_island::Action::ExpansionChanged);
+    }
+
+    bool CanStartPull(int hit) const {
+        if (copyFeedback || notificationDetail || (notice && !expanded)) return false;
+        if (!expanded) return hit == 0 || hit == 600 || hit == 601;
+        return hit == 0;
+    }
+    void PreparePullMetrics() {
+        if (HasCompactWidgets()) {
+            pullBaseWidth = 260.f;
+            pullBaseHeight = 36.f;
+        } else if (HasMedia()) {
+            pullBaseWidth = CompactWidth;
+            pullBaseHeight = CompactHeight;
+        } else {
+            pullBaseWidth = IdleWidth;
+            pullBaseHeight = IdleHeight;
+        }
+        if (page == IslandPage::Reminder) {
+            pullTargetWidth = PageWidth;
+            pullTargetHeight = ReminderHeight;
+        } else if (page == IslandPage::History) {
+            pullTargetWidth = ToolPanelWidth(HistoryWidth);
+            pullTargetHeight = HistoryHeight;
+        } else if (ToolPage()) {
+            pullTargetWidth = ToolPanelWidth();
+            pullTargetHeight = ToolHeight;
+        } else if (Workspace()) {
+            const auto size = WorkspaceSize();
+            pullTargetWidth = size.width;
+            pullTargetHeight = size.height;
+        } else {
+            pullTargetWidth = ExpandedWidth;
+            pullTargetHeight = ExpandedHeight;
+        }
+    }
+    void BeginPullDrag(int startScreenY) {
+        pullDragging = true;
+        pullFromExpanded = expanded;
+        pullStartScreenY = pullLastScreenY = startScreenY;
+        pullLastAt = Seconds();
+        pullVelocityY = 0;
+        KillTimer(hwnd, HoverTimer);
+        KillTimer(hwnd, CollapseTimer);
+        StopClock();
+        tuck.Snap(0);
+        if (!pullFromExpanded) {
+            ResetCalendar();
+            const auto pages = Pages();
+            if (!pages.empty() && std::find(pages.begin(), pages.end(), page) == pages.end()) page = pages.front();
+            pageFade.Snap(1);
+            SyncPerformance();
+        }
+        PreparePullMetrics();
+        pullProgress = pullFromExpanded ? 1.f : 0.f;
+        SetPullStage(true);
+    }
+    void UpdatePullDrag(int screenY) {
+        if (!pullDragging || !hwnd) return;
+        const float dipPerPx = 96.f / static_cast<float>(CanvasDpi());
+        const double now = Seconds();
+        const double dt = now - pullLastAt;
+        if (dt > 0.001) {
+            const float inst = static_cast<float>(screenY - pullLastScreenY) * dipPerPx / static_cast<float>(dt);
+            pullVelocityY = pullVelocityY * .45f + inst * .55f;
+        }
+        pullLastScreenY = screenY;
+        pullLastAt = now;
+        const float dy = static_cast<float>(screenY - pullStartScreenY) * dipPerPx;
+        const float span = std::max(80.f, pullTargetHeight - pullBaseHeight);
+        const float raw = (pullFromExpanded ? 1.f : 0.f) + dy / span;
+        float p = 0.f;
+        if (raw <= 0.f) p = 0.f;
+        else if (raw <= 1.f) p = raw;
+        else p = 1.f + std::min(.08f, (raw - 1.f) * .12f);
+        pullProgress = p;
+        const float nextW = pullBaseWidth + (pullTargetWidth - pullBaseWidth) * p;
+        const float nextH = pullBaseHeight + (pullTargetHeight - pullBaseHeight) * p;
+        const bool pixelChanged = Px(nextW) != Px(drawnWidth) || Px(nextH) != Px(drawnHeight);
+        width.x = nextW;
+        height.x = nextH;
+        width.v = 0;
+        height.v = 0;
+        if (pixelChanged) Place();
+    }
+    void EndPullDrag(bool commit) {
+        if (!pullDragging) { pullCandidate = false; return; }
+        const bool fromExpanded = pullFromExpanded;
+        const float progress = pullProgress;
+        const float velocity = pullVelocityY;
+        pullDragging = false;
+        pullCandidate = false;
+        pullFromExpanded = false;
+        bool wantExpanded = fromExpanded;
+        if (commit) {
+            if (!fromExpanded) wantExpanded = progress >= .22f || velocity > 280.f;
+            else wantExpanded = !(progress <= .78f || velocity < -280.f);
+        }
+        height.v = std::clamp(velocity, -1200.f, 1200.f);
+        if (wantExpanded != expanded) Expand(wantExpanded, false);
+        else Animate();
+        SetPullStage(false);
     }
 
     // --- Input -----------------------------------------------------------------
@@ -3531,9 +3851,44 @@ struct IslandWindow::Impl {
         case WM_LBUTTONDOWN:
             self->pressed = self->Hit(l);
             self->pressPoint={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+            self->pullCandidate = self->CanStartPull(self->pressed);
+            if (self->pullCandidate) {
+                POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                ClientToScreen(hwnd, &pt);
+                self->pullStartScreenY = self->pullLastScreenY = pt.y;
+                self->pullLastAt = Seconds();
+                self->pullVelocityY = 0;
+                // Pre-arm the expanded glass stage on mouse-down so a fast
+                // swipe down wakes LumeGlass before the drag threshold fires.
+                self->PreparePullMetrics();
+                self->SetPullStage(true);
+                if (self->Glass()) {
+                    if (++self->contentGeneration == 0) ++self->contentGeneration;
+                    self->SubmitGlass();
+                }
+            }
             if (self->pressed >= 0) SetCapture(hwnd);
             return 0;
         case WM_MOUSEMOVE: {
+            if ((w & MK_LBUTTON) && GetCapture() == hwnd && self->pullCandidate &&
+                !self->pullDragging && !self->toolInteraction.Dragging()) {
+                POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                ClientToScreen(hwnd, &pt);
+                const int dy = pt.y - self->pullStartScreenY;
+                const int threshold = std::max(4, GetSystemMetrics(SM_CYDRAG));
+                if ((!self->expanded && dy >= threshold) || (self->expanded && dy <= -threshold)) {
+                    self->BeginPullDrag(self->pullStartScreenY);
+                    self->UpdatePullDrag(pt.y);
+                    return 0;
+                }
+            }
+            if (self->pullDragging) {
+                if (!(w & MK_LBUTTON)) { self->EndPullDrag(true); return 0; }
+                POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                ClientToScreen(hwnd, &pt);
+                self->UpdatePullDrag(pt.y);
+                return 0;
+            }
             if((w&MK_LBUTTON)&&GetCapture()==hwnd&&
                ((self->pressed>=ClipboardItemFirst&&self->pressed<ClipboardItemFirst+static_cast<int>(IslandClipboardMaxLimit))||
                 (self->pressed>=3100&&self->pressed<3132))&&
@@ -3575,6 +3930,13 @@ struct IslandWindow::Impl {
         }
         case WM_MOUSELEAVE: self->Hover(false); return 0;
         case WM_LBUTTONUP: {
+            if (self->pullDragging) {
+                self->pressed = -1;
+                self->EndPullDrag(true);
+                if (GetCapture() == hwnd) ReleaseCapture();
+                return 0;
+            }
+            self->pullCandidate = false;
             if(self->toolInteraction.Dragging()){
                 self->toolPointer=self->ToolPoint(l);self->PreviewToolDrag();
                 const auto point=self->ToolPoint(l);
@@ -3586,9 +3948,13 @@ struct IslandWindow::Impl {
             self->pressed = -1;
             if (GetCapture() == hwnd) ReleaseCapture();
             if (clicked) self->Click(hit);
+            self->SetPullStage(false);
             return 0;
         }
         case WM_CAPTURECHANGED: {
+            if (self->pullDragging) self->EndPullDrag(false);
+            else self->SetPullStage(false);
+            self->pullCandidate = false;
             const bool dragging=self->toolInteraction.Dragging();self->CancelToolDrag();self->pressed=-1;
             if(dragging&&self->visible&&!self->animating)self->Place();return 0;
         }

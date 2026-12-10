@@ -35,6 +35,9 @@ inline constexpr wchar_t GlassRestackPendingProp[] = L"LumeGlassRestackPending";
 // The icon HWND supplies the stable length of the Dock's frosted canvas.
 inline constexpr wchar_t DockHorizontalStageProp[] = L"LumeDockHorizontalStage";
 inline constexpr wchar_t DockVerticalStageProp[] = L"LumeDockVerticalStage";
+// Packed screen-pixel bounds reserving the Dynamic Island's glass stage during interactive pulls.
+inline constexpr wchar_t IslandStageOriginProp[] = L"LumeIslandStageOrigin";
+inline constexpr wchar_t IslandStageExtentProp[] = L"LumeIslandStageExtent";
 // Runtime-only display policy; never changes the persisted enabled preference.
 inline constexpr wchar_t LayerSuppressedProp[] = L"LumeLayerSuppressed";
 inline constexpr wchar_t LayerRoleProp[] = L"LumeLayerRole";
