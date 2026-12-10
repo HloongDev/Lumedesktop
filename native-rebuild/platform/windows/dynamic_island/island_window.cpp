@@ -602,6 +602,7 @@ struct IslandWindow::Impl {
         trajectory.clear();
         keyframes.clear();
         shapeFrames.clear();
+        SyncMotionStage();
     }
     // The motion is sampled ahead (every TrajectoryStepMs, from the current
     // state to rest) whenever it starts or its targets change. Each frame reads
@@ -685,6 +686,7 @@ struct IslandWindow::Impl {
             for (int i = 0; i < 6; ++i) { m.x[i] = work[i].x; m.v[i] = work[i].v; }
             trajectory.push_back(m);
         }
+        SyncMotionStage();
     }
     double TrajectoryIndex(LONGLONG at) const {
         return static_cast<double>(at - trajectoryStart) * 1000.0 / static_cast<double>(QpcFrequency()) / TrajectoryStepMs;
@@ -896,7 +898,12 @@ struct IslandWindow::Impl {
             p.contentPixelHeight = glassContentHeight;
             p.contentGeneration = contentGeneration;
         }
-        const bool timeline = animating && !pullDragging && trajectory.size() > 1 && p.reducedMotion == 0 &&
+        // When V7 same-frame glass+foreground composition is active, reuse the
+        // exact single-clock integer geometry from Place() (identical to the
+        // None-material path) with IslandStageBounds reserving the swap-chain
+        // stage. This avoids dual-clock timeline wobble and avoids any offset
+        // race when hwnd moves.
+        const bool timeline = !v7Content && animating && !pullDragging && trajectory.size() > 1 && p.reducedMotion == 0 &&
             (!keyframes.empty() || BuildKeyframes());
         if (timeline) {
             // Radius, opacity and shape are sampled from the immutable timeline
@@ -2868,11 +2875,57 @@ struct IslandWindow::Impl {
         canvasWidth = std::max(canvasWidth, std::min(CanvasWidth, std::ceil(contentWidth * 1.18f)));
         canvasHeight = std::max(canvasHeight, std::min(CanvasHeight, std::ceil(contentHeight * 1.18f)));
     }
+    void SetStageRect(int left, int top, int widthPx, int heightPx) {
+        if (!hwnd) return;
+        const auto pack = [](int a, int b) {
+            return reinterpret_cast<HANDLE>(
+                (static_cast<std::uintptr_t>(static_cast<std::uint32_t>(a)) << 32) |
+                static_cast<std::uint32_t>(b));
+        };
+        SetPropW(hwnd, lume::window_ids::IslandStageOriginProp, pack(left, top));
+        SetPropW(hwnd, lume::window_ids::IslandStageExtentProp, pack(std::max(1, widthPx), std::max(1, heightPx)));
+    }
+    void ClearStageRect() {
+        if (!hwnd) return;
+        RemovePropW(hwnd, lume::window_ids::IslandStageOriginProp);
+        RemovePropW(hwnd, lume::window_ids::IslandStageExtentProp);
+    }
+    void SyncMotionStage() {
+        if (!hwnd) return;
+        if (pullDragging || pullCandidate) {
+            SetPullStage(true);
+            return;
+        }
+        if (!animating || trajectory.empty()) {
+            ClearStageRect();
+            return;
+        }
+        MONITORINFO info{sizeof(info)};
+        if (!ReadMonitor(info)) return;
+        const int center = info.rcWork.left + (info.rcWork.right - info.rcWork.left) / 2;
+        const float floating = static_cast<float>(info.rcWork.top + Px(TopMargin));
+        int minLeft = INT_MAX, minTop = INT_MAX, maxRight = INT_MIN, maxBottom = INT_MIN;
+        for (const auto& m : trajectory) {
+            const float mix = std::clamp(m.x[5], 0.f, 1.f);
+            const float shown = floating + (static_cast<float>(info.rcMonitor.top) - floating) * mix;
+            const int wPx = std::max(1, Px(std::clamp(m.x[0], 1.f, CanvasWidth)));
+            const int hPx = std::max(1, Px(std::clamp(m.x[1], 1.f, CanvasHeight)));
+            const float tucked = static_cast<float>(info.rcMonitor.top + Px(TuckedSliver) - hPx);
+            const int x = center - wPx / 2;
+            const int y = static_cast<int>(std::lround(shown + (tucked - shown) * std::clamp(m.x[3], 0.f, 1.2f)));
+            minLeft = std::min(minLeft, x);
+            minTop = std::min(minTop, y);
+            maxRight = std::max(maxRight, x + wPx);
+            maxBottom = std::max(maxBottom, y + hPx);
+        }
+        if (minLeft < maxRight && minTop < maxBottom)
+            SetStageRect(minLeft, minTop, maxRight - minLeft, maxBottom - minTop);
+    }
     void SetPullStage(bool active) {
         if (!hwnd) return;
         if (!active) {
-            RemovePropW(hwnd, lume::window_ids::IslandStageOriginProp);
-            RemovePropW(hwnd, lume::window_ids::IslandStageExtentProp);
+            if (animating && !trajectory.empty()) SyncMotionStage();
+            else ClearStageRect();
             return;
         }
         MONITORINFO info{sizeof(info)};
@@ -2884,13 +2937,7 @@ struct IslandWindow::Impl {
         const int stageW = std::max(1, Px(std::max(pullBaseWidth, pullTargetWidth * 1.08f)));
         const int stageH = std::max(1, Px(std::max(pullBaseHeight, pullTargetHeight * 1.08f)));
         const int left = center - stageW / 2;
-        const auto pack = [](int a, int b) {
-            return reinterpret_cast<HANDLE>(
-                (static_cast<std::uintptr_t>(static_cast<std::uint32_t>(a)) << 32) |
-                static_cast<std::uint32_t>(b));
-        };
-        SetPropW(hwnd, lume::window_ids::IslandStageOriginProp, pack(left, top));
-        SetPropW(hwnd, lume::window_ids::IslandStageExtentProp, pack(stageW, stageH));
+        SetStageRect(left, top, stageW, stageH);
     }
 
     // --- Lifecycle -----------------------------------------------------------
