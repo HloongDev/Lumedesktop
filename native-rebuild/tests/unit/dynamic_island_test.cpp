@@ -2237,6 +2237,20 @@ void Scenario(){
         Check(window.Expanded()&&window.Page()==IslandPage::Music,"idle capsule click opens an empty playback view");
         SaveFrame(window.Frame(),L"idle-expanded.png");
         clickCentre();Check(!window.Expanded(),"clicking the idle view again collapses it");
+        {
+            RECT pullStartRect{};GetWindowRect(window.Handle(),&pullStartRect);
+            const int startX=(pullStartRect.right-pullStartRect.left)/2;
+            const int startY=(pullStartRect.bottom-pullStartRect.top)/2;
+            const int pullPx=IslandPx(120,static_cast<int>(GetDpiForWindow(window.Handle())));
+            SendMessageW(window.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(startX,startY));
+            SendMessageW(window.Handle(),WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(startX,startY+pullPx));
+            RECT pullMidRect{};GetWindowRect(window.Handle(),&pullMidRect);
+            Check((pullMidRect.bottom-pullMidRect.top)>(pullStartRect.bottom-pullStartRect.top),"pulling capsule down expands height immediately while dragging");
+            SendMessageW(window.Handle(),WM_LBUTTONUP,0,MAKELPARAM(startX,startY+pullPx));
+            window.Settle();
+            Check(window.Expanded(),"releasing after pull-down commits expansion");
+            window.Expand(false);window.Settle();
+        }
         SendMessageW(window.Handle(),WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-WHEEL_DELTA)),0);window.Settle();
         Check(window.Expanded()&&window.Page()==IslandPage::Music,"idle capsule wheel opens the same empty playback view");
         const auto beforeEmptyControls=mediaControls;
