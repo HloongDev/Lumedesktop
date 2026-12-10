@@ -129,9 +129,19 @@ TaskbarCoreDiagnostics ReadTaskbarCoreDiagnostics(const std::filesystem::path& p
     return result;
 }
 namespace {
+HWND FindExplorerTrayWnd() {
+    const DWORD self = GetCurrentProcessId();
+    for (HWND w = FindWindowExW(nullptr, nullptr, L"Shell_TrayWnd", nullptr); w;
+         w = FindWindowExW(nullptr, w, L"Shell_TrayWnd", nullptr)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid != self) return w;
+    }
+    return nullptr;
+}
 DWORD CurrentExplorerPid() {
     DWORD pid = 0;
-    if (const auto window = FindWindowW(L"Shell_TrayWnd", nullptr)) GetWindowThreadProcessId(window, &pid);
+    if (const auto window = FindExplorerTrayWnd()) GetWindowThreadProcessId(window, &pid);
     return pid;
 }
 HWND CoreWindow(DWORD pid) {
@@ -183,7 +193,7 @@ bool TaskbarXamlReady() {
     const auto ntdll = GetModuleHandleW(L"ntdll.dll");
     const auto get = ntdll ? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion")) : nullptr;
     if (!get || get(&version) != 0 || version.dwBuildNumber < 22000) return true;
-    const auto tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    const auto tray = FindExplorerTrayWnd();
     return tray && FindWindowExW(tray, nullptr, L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr);
 }
 }

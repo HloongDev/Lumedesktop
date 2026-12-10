@@ -1,4 +1,4 @@
-#include <winsock2.h>
+﻿#include <winsock2.h>
 #include <ws2ipdef.h>
 #include <iptypes.h>
 #include "platform/windows/control_center/system_controls.h"
@@ -22,6 +22,7 @@
 #include <winrt/Windows.Networking.NetworkOperators.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <map>
 #include <mutex>
 #include <set>
@@ -329,8 +330,18 @@ void ReadBrightness() {
 }
 
 // --- notification area -----------------------------------------------------
+HWND FindExplorerTrayWnd() {
+    const DWORD self = GetCurrentProcessId();
+    for (HWND w = FindWindowExW(nullptr, nullptr, L"Shell_TrayWnd", nullptr); w;
+         w = FindWindowExW(nullptr, w, L"Shell_TrayWnd", nullptr)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid != self) return w;
+    }
+    return nullptr;
+}
 HWND Win10Chevron() {
-    const HWND notify = FindWindowExW(FindWindowW(L"Shell_TrayWnd", nullptr), nullptr, L"TrayNotifyWnd", nullptr);
+    const HWND notify = FindWindowExW(FindExplorerTrayWnd(), nullptr, L"TrayNotifyWnd", nullptr);
     const HWND button = notify ? FindWindowExW(notify, nullptr, L"Button", nullptr) : nullptr;
     // IsWindowVisible also tests the parent, which Lume may have hidden.
     return button && (GetWindowLongPtrW(button,GWL_STYLE)&WS_VISIBLE) ? button : nullptr;
@@ -454,7 +465,7 @@ State Read(const std::wstring& display, bool readBrightness) {
     // Checked on every read and cheaply: the taskbar exists. Finding the
     // overflow button (UI Automation, slow, and not ready while Explorer
     // starts) waits for the click, so the row never appears late.
-    state.trayAvailable = FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr;
+    state.trayAvailable = FindExplorerTrayWnd() != nullptr;
     return state;
 }
 
@@ -526,7 +537,7 @@ bool SetBrightness(const std::wstring& display, int percent) {
 bool OpenTrayOverflow(POINT anchor) {
     const auto started=GetTickCount64();
     const auto finish=[started](bool ok,const char* stage){diag::Log("control-center-tray",std::string(stage)+(ok?" success":" failed")+" elapsed-ms="+std::to_string(GetTickCount64()-started));return ok;};
-    const HWND tray=FindWindowW(L"Shell_TrayWnd",nullptr);
+    const HWND tray=FindExplorerTrayWnd();
     if(!tray)return finish(false,"taskbar-missing");
     HWND overflow=VisibleOverflow();
     bool invoked=false;

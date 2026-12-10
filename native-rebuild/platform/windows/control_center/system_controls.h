@@ -1,10 +1,20 @@
 #pragma once
+#include "platform/windows/widget_ui/widget_canvas.h"
 #include <windows.h>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace lume::platform::windows::control_center {
+struct TrayOverflowItem {
+    std::wstring name;
+    HWND hwnd = nullptr;
+    UINT uID = 0;
+    UINT callbackMessage = 0;
+    UINT version = 0;
+    std::shared_ptr<const WidgetBitmap> icon;
+};
 // Every control reports whether this computer has it; the panel hides or
 // explains what is missing instead of failing. All functions block (DDC/CI,
 // WinRT radios, tethering) and belong on a worker thread with COM initialized.

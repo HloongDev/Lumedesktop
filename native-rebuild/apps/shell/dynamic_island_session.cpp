@@ -190,6 +190,8 @@ struct DynamicIslandSession::Impl {
         SyncHistory();
         window.SetToolsData(tools);
         window.SetTodoSource(options.todos);
+        window.SetReorderWidgets([this](std::vector<dynamic_island::ExpandedWidget> order){ReorderExpandedWidgets(std::move(order));});
+        window.SetWakeHotkeyEnabled(true,[this]{EachWindow([](auto& target){target.WakeFromTuck();});});
         const auto loaded=store.Load(options.preferencesPath);prefs=loaded.value;load=loaded.state;
         prefs.locked = true;
         screens=ReadScreens();
@@ -379,7 +381,9 @@ struct DynamicIslandSession::Impl {
             },options.notificationAllowed,options.editWidget);
             mirror->SetToolsData(tools);
             AttachHistory(*mirror);
-            mirror->SetTodoSource(options.todos);mirrors.push_back(std::move(mirror));
+            mirror->SetTodoSource(options.todos);
+            mirror->SetReorderWidgets([this](std::vector<dynamic_island::ExpandedWidget> order){ReorderExpandedWidgets(std::move(order));});
+            mirrors.push_back(std::move(mirror));
         }
         const auto released=ReleasedDisplay(value);
         for(std::size_t index=0;index<targets.size();++index){
@@ -1190,9 +1194,22 @@ struct DynamicIslandSession::Impl {
         }
         const bool saved=Commit(next);return State(true,saved);
     }
+    void ReorderExpandedWidgets(std::vector<dynamic_island::ExpandedWidget> order) {
+        if (stopped || order.empty()) return;
+        if (dynamic_island::EncodeExpandedLayout(order) > dynamic_island::ExpandedLayoutMaximum) return;
+        if (!std::all_of(order.begin(), order.end(), Released)) return;
+        auto value = display;
+        if (value.expandedWidgets == order) return;
+        value.expandedWidgets = std::move(order);
+        if (CommitDisplay(value)) {
+            load = widget::LoadState::Loaded;
+            Paint();
+            Notify();
+        }
+    }
     void Open() {if(stopped)return;auto next=prefs;next.enabled=true;if(Commit(next))EachWindow([](auto& target){target.Expand(true);});Notify();}
     void ReleasePreview(){previewRenderer.reset();window.ReleasePreview();previewActive=false;SyncWeatherConsumer(prefs.enabled);}
-    void Shutdown() {if(stopped)return;tools->onChanged={};SetToolsVisible(false);ClearNotifications();notificationReceiver.SetWakeTarget(nullptr,0,0);notificationReceiver.Shutdown();SyncNotificationWake(false);notificationsEnabled=false;ReleasePreview();EachWindow([](auto& target){target.SetTodoSource({});});StopWindows();SyncWeatherConsumer(false);stopped=true;model.CancelFocus();options.notify={};options.control={};options.openSettings={};options.editWidget={};options.weatherActive={};}
+    void Shutdown() {if(stopped)return;window.SetWakeHotkeyEnabled(false);tools->onChanged={};SetToolsVisible(false);ClearNotifications();notificationReceiver.SetWakeTarget(nullptr,0,0);notificationReceiver.Shutdown();SyncNotificationWake(false);notificationsEnabled=false;ReleasePreview();EachWindow([](auto& target){target.SetTodoSource({});target.SetReorderWidgets({});});StopWindows();SyncWeatherConsumer(false);stopped=true;model.CancelFocus();options.notify={};options.control={};options.openSettings={};options.editWidget={};options.weatherActive={};}
     ~Impl(){Shutdown();}
 };
 DynamicIslandSession::DynamicIslandSession(HINSTANCE instance,DynamicIslandSessionOptions options,settings::IFileStore* files)
