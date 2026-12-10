@@ -2330,6 +2330,104 @@ void Scenario(){
         }
         window.SetTodoSource({});
         window.Stop();Check(window.Frame().pixels.empty(),"stop frees rendered bitmap");
+        {
+            // Self-contained verification for:
+            // 1. No hover EditHint bubble interfering with expanded card interaction
+            // 2. In-island card drag-to-reorder + ESC exit
+            // 3. Coalesced high-frequency WM_MOUSEMOVE pull-down drag
+            // 4. Minimalist 4px sliver + 180ms hover anti-accidental-trigger + instant click wake
+            IslandWindow uxWindow(GetModuleHandleW(nullptr), [](dynamic_island::Action) {});
+            IslandDisplay uxDisplay{};
+            uxDisplay.autoHide = false;
+            uxDisplay.shape = IslandShape::Capsule;
+            uxDisplay.size = IslandSize::Standard;
+            uxDisplay.expandedWidgets = {
+                dynamic_island::ExpandedWidget::Music,
+                dynamic_island::ExpandedWidget::CalendarWeather,
+                dynamic_island::ExpandedWidget::Clock};
+            std::vector<dynamic_island::ExpandedWidget> reordered;
+            uxWindow.SetReorderWidgets([&](std::vector<dynamic_island::ExpandedWidget> next) {
+                reordered = std::move(next);
+            });
+            Check(uxWindow.Start(prefs, uxDisplay), "ux verification island starts cleanly");
+            uxWindow.Expand(true);
+            uxWindow.Settle();
+            RECT expandedRect{};
+            GetClientRect(uxWindow.Handle(), &expandedRect);
+            const int cardY = (expandedRect.bottom - expandedRect.top) * 55 / 100;
+            const int firstCardX = (expandedRect.right - expandedRect.left) * 18 / 100;
+            const int secondCardX = (expandedRect.right - expandedRect.left) * 55 / 100;
+            SendMessageW(uxWindow.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(secondCardX, cardY));
+            Pump(650, uxWindow.Handle());
+            Check(uxWindow.Expanded() && !uxWindow.ReorderMode(), "hovering expanded card stays clean without edit bubble");
+            uxWindow.SetReorderMode(true);
+            Check(uxWindow.ReorderMode(), "reorder mode enters cleanly");
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(firstCardX, cardY));
+            SendMessageW(uxWindow.Handle(), WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(secondCardX + 40, cardY));
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(secondCardX + 40, cardY));
+            Check(reordered.size() == 3 && reordered[0] == dynamic_island::ExpandedWidget::CalendarWeather &&
+                      reordered[1] == dynamic_island::ExpandedWidget::Music,
+                  "dragging first card past second card commits swapped widget order");
+            SendMessageW(uxWindow.Handle(), WM_KEYDOWN, VK_ESCAPE, 0);
+            Check(!uxWindow.ReorderMode(), "ESC exits card reorder mode");
+            uxWindow.SetReorderWidgets({});
+            // High-frequency WM_MOUSEMOVE burst pull-down drag test.
+            uxWindow.Expand(false);
+            uxWindow.Settle();
+            RECT burstStart{};
+            GetWindowRect(uxWindow.Handle(), &burstStart);
+            const int bx = (burstStart.right - burstStart.left) / 2;
+            const int by = (burstStart.bottom - burstStart.top) / 2;
+            const int burstPull = IslandPx(130, static_cast<int>(GetDpiForWindow(uxWindow.Handle())));
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(bx, by));
+            for (int step = 1; step <= 6; ++step) {
+                PostMessageW(uxWindow.Handle(), WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(bx, by + burstPull * step / 6));
+            }
+            Pump(40, uxWindow.Handle());
+            RECT burstMid{};
+            GetWindowRect(uxWindow.Handle(), &burstMid);
+            Check((burstMid.bottom - burstMid.top) > (burstStart.bottom - burstStart.top),
+                  "coalesced WM_MOUSEMOVE pull-down expands smoothly");
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(bx, by + burstPull));
+            uxWindow.Settle();
+            Check(uxWindow.Expanded(), "releasing coalesced pull-down commits expansion");
+            // 4px sliver + 180ms hover anti-accidental-trigger + instant click wake.
+            uxWindow.Expand(false);
+            uxWindow.Settle();
+            uxDisplay.autoHide = true;
+            uxWindow.SetDisplay(uxDisplay);
+            SendMessageW(uxWindow.Handle(), WM_MOUSELEAVE, 0, 0);
+            Pump(4300);
+            uxWindow.Settle();
+            Check(uxWindow.Tucked(), "auto-hide tucks into 4px edge sliver after idle");
+            RECT sliverRect{};
+            GetWindowRect(uxWindow.Handle(), &sliverRect);
+            MONITORINFO mon{sizeof(mon)};
+            GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mon);
+            const int dpiNow = static_cast<int>(GetDpiForWindow(uxWindow.Handle()));
+            Check(sliverRect.bottom > mon.rcMonitor.top && sliverRect.bottom <= mon.rcMonitor.top + IslandPx(6, dpiNow),
+                  "tucked auto-hide leaves minimalist 4px sliver");
+            // Brief hover (<180ms) must NOT accidentally wake the tucked island.
+            SendMessageW(uxWindow.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(20, sliverRect.bottom - sliverRect.top - 2));
+            Pump(70, uxWindow.Handle());
+            SendMessageW(uxWindow.Handle(), WM_MOUSELEAVE, 0, 0);
+            Pump(40);
+            Check(uxWindow.Tucked(), "brief <180ms hover does not accidentally wake tucked sliver");
+            // Sustained hover (>=180ms) wakes the tucked island cleanly.
+            SendMessageW(uxWindow.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(20, sliverRect.bottom - sliverRect.top - 2));
+            Pump(240, uxWindow.Handle());
+            Check(!uxWindow.Tucked(), "sustained >=180ms hover wakes tucked sliver");
+            // Instant click wake from tucked sliver.
+            SendMessageW(uxWindow.Handle(), WM_MOUSELEAVE, 0, 0);
+            Pump(4300);
+            uxWindow.Settle();
+            Check(uxWindow.Tucked(), "island re-tucks after leaving");
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(20, sliverRect.bottom - sliverRect.top - 2));
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(20, sliverRect.bottom - sliverRect.top - 2));
+            Check(!uxWindow.Tucked(), "clicking 4px sliver wakes island immediately");
+            uxWindow.Settle();
+            uxWindow.Stop();
+        }
     }
     CoUninitialize();std::cout<<"PASS island model, native input, persistence, rollback, lifecycle and rendering\n";
 }

@@ -827,6 +827,9 @@ bool InitializeAndRun(GlassInstance* glass) {
   RefreshLiveLens(glass);
   const RECT initialDockStage = DockFrostedStage(glass);
   const bool initialDockFixed = !IsRectEmpty(&initialDockStage);
+  const bool initialIslandFixed = glass->studioScope == lume::platform::windows::glass_scope::DynamicIsland &&
+      glass->stageWidth.load(std::memory_order_relaxed) > 0;
+  const bool initialFixedStage = initialDockFixed || initialIslandFixed;
   RECT surfaceCanvas = SurfaceCanvasBounds(glass, desktopBounds, initialDockStage);
   lume_glass::WindowEvents windowEvents(glass->wake);
   // Capture lower widget surfaces in Z-order, never the current lens itself.
@@ -871,14 +874,15 @@ bool InitializeAndRun(GlassInstance* glass) {
   const auto bufferSize = [&surfaceExtent](int lens, int canvas = 0) {
     return (((std::max)(lens + 2 * surfaceExtent, canvas) + 63) / 64) * 64;
   };
-  int bufferWidth = initialDockFixed ? bufferSize(0, surfaceCanvas.right - surfaceCanvas.left) : bufferSize(glass->lensWidth);
-  int bufferHeight = initialDockFixed ? bufferSize(0, surfaceCanvas.bottom - surfaceCanvas.top) : bufferSize(glass->lensHeight);
+  int bufferWidth = initialFixedStage ? bufferSize(0, surfaceCanvas.right - surfaceCanvas.left) : bufferSize(glass->lensWidth);
+  int bufferHeight = initialFixedStage ? bufferSize(0, surfaceCanvas.bottom - surfaceCanvas.top) : bufferSize(glass->lensHeight);
   ComPtr<IDCompositionDevice> compositionDevice;
   auto activeCanvas = std::make_unique<GlassCanvas>();
   std::unique_ptr<GlassCanvas> standbyCanvas;
   HRESULT compositionResult = DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(compositionDevice.GetAddressOf()));
   if (SUCCEEDED(compositionResult)) compositionResult = activeCanvas->Initialize(glass, surfaceCanvas,
       factory2.Get(), device.Get(), compositionDevice.Get(), bufferWidth, bufferHeight);
+  if (SUCCEEDED(compositionResult)) activeCanvas->fixedOrigin = initialFixedStage;
   if (SUCCEEDED(compositionResult)) compositionResult = compositionDevice->Commit();
   if (FAILED(compositionResult)) {
     LogNative("DCompInit", compositionResult);
@@ -953,7 +957,7 @@ bool InitializeAndRun(GlassInstance* glass) {
   RefreshLiveLens(glass);
   SignalInitialization(glass, true);
   RECT previousRegion{}, previousScreenRegion{}, publishedRegion{};
-  bool keepCanvasOrigin = initialDockFixed;
+  bool keepCanvasOrigin = initialFixedStage;
   bool keepMovedLensOrigin = false;
   bool regionExact = false;
   float previousInnerRadius=-1;
@@ -1160,8 +1164,9 @@ bool InitializeAndRun(GlassInstance* glass) {
     const RECT dockStage = DockFrostedStage(glass);
     const bool dockFixed = !IsRectEmpty(&dockStage);
     const bool isIsland = glass->studioScope == lume::platform::windows::glass_scope::DynamicIsland;
+    const bool islandFixedStage = isIsland && stageWidth > 0;
     keepMovedLensOrigin = !isIsland && stageWidth == 0 && innerRadius <= 0 && (keepMovedLensOrigin || translated);
-    keepCanvasOrigin = dockFixed || keepMovedLensOrigin;
+    keepCanvasOrigin = dockFixed || keepMovedLensOrigin || islandFixedStage;
     const bool reuseIslandCanvas = isIsland && !IsRectEmpty(&surfaceCanvas);
     const RECT nextCanvas = SurfaceCanvasBounds(glass, desktopBounds, dockStage,
         (keepCanvasOrigin || reuseIslandCanvas) ? &surfaceCanvas : nullptr);
@@ -1175,8 +1180,8 @@ bool InitializeAndRun(GlassInstance* glass) {
       if (!standbyCanvas) {
         standbyCanvas = std::make_unique<GlassCanvas>();
         const auto hr = standbyCanvas->Initialize(glass, nextCanvas, factory2.Get(), device.Get(), compositionDevice.Get(),
-            bufferSize(dockFixed ? 0 : glass->lensWidth.load(), canvasWidth),
-            bufferSize(dockFixed ? 0 : glass->lensHeight.load(), canvasHeight));
+            bufferSize((dockFixed || islandFixedStage) ? 0 : glass->lensWidth.load(), canvasWidth),
+            bufferSize((dockFixed || islandFixedStage) ? 0 : glass->lensHeight.load(), canvasHeight));
         if (FAILED(hr)) { glass->lastError = hr; break; }
       } else if (!standbyCanvas->Place(nextCanvas)) {
         glass->lastError = E_FAIL; break;
@@ -1281,10 +1286,10 @@ bool InitializeAndRun(GlassInstance* glass) {
     const bool reuseIslandBuffers = reuseIslandCanvas && !stageWidth && !dockFixed &&
         bufferWidth >= exactWidth && bufferHeight >= exactHeight &&
         bufferWidth <= exactWidth * 175 / 100 && bufferHeight <= exactHeight * 175 / 100;
-    const int nextWidth = dockFixed ? bufferSize(0, canvasWidth) : stageWidth
+    const int nextWidth = (dockFixed || islandFixedStage) ? bufferSize(0, canvasWidth) : stageWidth
         ? (std::max)(bufferWidth, bufferSize(stageWidth + stageWidth / 5))
         : reuseIslandBuffers ? bufferWidth : nextSize(glass->lensWidth, bufferWidth, surfaceWidth, canvasWidth);
-    const int nextHeight = dockFixed ? bufferSize(0, canvasHeight) : stageWidth
+    const int nextHeight = (dockFixed || islandFixedStage) ? bufferSize(0, canvasHeight) : stageWidth
         ? (std::max)(bufferHeight, bufferSize(stageHeight + stageHeight / 5))
         : reuseIslandBuffers ? bufferHeight : nextSize(glass->lensHeight, bufferHeight, surfaceHeight, canvasHeight);
     auto* swapChain = frameCanvas->swapChain.Get();
@@ -1350,13 +1355,14 @@ bool InitializeAndRun(GlassInstance* glass) {
     // while the island expanded. Use the fixed timeline envelope instead; the
     // shader still follows the exact per-frame lens keyframe inside it.
     bool anchoredStage = false;
+    if (RECT stage = IslandStageBounds(glass); !IsRectEmpty(&stage)) {
+      InflateRect(&stage, captureMargin, captureMargin);
+      UnionRect(&region, &region, &stage);
+      anchoredStage = true;
+    }
     if (std::lock_guard<std::mutex> lock(glass->contentMutex); glass->lensOverride) {
       if (glass->anchored && !IsRectEmpty(&glass->anchorStage)) {
         RECT stage = glass->anchorStage;
-        InflateRect(&stage, captureMargin, captureMargin);
-        UnionRect(&region, &region, &stage);
-        anchoredStage = true;
-      } else if (RECT stage = IslandStageBounds(glass); !IsRectEmpty(&stage)) {
         InflateRect(&stage, captureMargin, captureMargin);
         UnionRect(&region, &region, &stage);
         anchoredStage = true;
@@ -1404,7 +1410,7 @@ bool InitializeAndRun(GlassInstance* glass) {
     context->ClearState();
     contextLock.unlock();
     if(glass->stop)break;
-    if ((replacingCanvas || (resized && resizeWaitFrames < 3)) && !scene.Presentable()) {
+    if ((replacingCanvas || (resized && resizeWaitFrames < 3 && !scene.View())) && !scene.Presentable()) {
       if (resized && !replacingCanvas) ++resizeWaitFrames;
       WaitForSingleObject(glass->wake->Handle(), 16);
       continue;

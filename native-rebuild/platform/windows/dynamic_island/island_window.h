@@ -155,8 +155,15 @@ class IslandWindow final {
 public:
     using Act = std::function<void(dynamic_island::Action)>;
     using EditWidget = std::function<void(dynamic_island::ExpandedWidget,HWND)>;
+    using ReorderWidgets = std::function<void(std::vector<dynamic_island::ExpandedWidget>)>;
     IslandWindow(HINSTANCE, Act, std::function<bool()> notificationAllowed = {}, EditWidget = {});
     ~IslandWindow();
+    void SetReorderWidgets(ReorderWidgets);
+    void SetReorderMode(bool);
+    bool ReorderMode() const;
+    void WakeFromTuck();
+    bool Tucked() const;
+    void SetWakeHotkeyEnabled(bool, std::function<void()> onHotkey = {});
     void SetToolsData(std::shared_ptr<IslandToolsData>);
     // The session shares a single newest-first snapshot with all displays.
     void SetHistorySource(std::shared_ptr<const std::vector<IslandHistoryEntry>>,

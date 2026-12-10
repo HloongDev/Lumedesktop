@@ -17,6 +17,8 @@ lume_enable_native_warnings(lume-dock-session)
 # Control center opened from the Dock's right end (native panel + system controls).
 add_library(lume-control-center STATIC
   platform/windows/control_center/control_center_window.cpp
+  platform/windows/control_center/tray_overflow_window.cpp
+  platform/windows/control_center/tray_icon_proxy.cpp
   platform/windows/control_center/system_controls.cpp
   platform/windows/control_center/network_controls.cpp)
 target_include_directories(lume-control-center PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

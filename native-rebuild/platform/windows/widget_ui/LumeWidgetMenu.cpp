@@ -1112,7 +1112,8 @@ UINT LumeWidgetMenu::ShowDock(HWND owner, POINT position, bool frosted, bool non
     return DockPopup(owner, position, frosted, none, startPinned, false, false, false);
 }
 
-UINT LumeWidgetMenu::ShowIsland(HWND owner, POINT position, bool frosted, bool none, bool editCountdown)
+UINT LumeWidgetMenu::ShowIsland(HWND owner, POINT position, bool frosted, bool none, bool editCountdown,
+                                bool canReorder, bool reordering, bool canEditWidget)
 {
     std::vector<MenuItem> items {
         { L"材质设置", 0, MenuKind::Material, MenuIcon::Material },
@@ -1120,7 +1121,10 @@ UINT LumeWidgetMenu::ShowIsland(HWND owner, POINT position, bool frosted, bool n
         { L"打开设置", 11, MenuKind::Root, MenuIcon::Settings },
         { L"关闭组件", 1, MenuKind::Root, MenuIcon::Close }
     };
-    if (editCountdown) items.insert(items.begin(), { L"编辑倒数日", 12, MenuKind::Root, MenuIcon::Settings });
+    if (canEditWidget || editCountdown)
+        items.insert(items.begin(), { editCountdown ? L"编辑倒数日" : L"编辑此卡片", 12, MenuKind::Root, MenuIcon::Settings });
+    if (canReorder)
+        items.insert(items.begin(), { reordering ? L"完成卡片排序" : L"调整卡片顺序", 13, MenuKind::Root, MenuIcon::Position });
     return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, MaterialMenu::Widget(frosted,none));
 }
 
