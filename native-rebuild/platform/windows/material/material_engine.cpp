@@ -56,6 +56,32 @@ namespace {
 constexpr DWORD kIdleWakeFallbackMs = 64;
 constexpr DWORD kHiddenResumeWaitMs = 250;
 
+// The worker's global WinEvent hook receives every cursor LOCATIONCHANGE in the
+// system (a gaming mouse: ~1000/s). Those callbacks run inside PeekMessage and
+// return no message; the callback itself signals `handle` for relevant events.
+// Keep waiting through such wakes instead of re-running the whole frame loop
+// (scene enumeration, shared-context lock) once per mouse movement.
+// Returns once `handle` is signalled, a real message was dispatched, `stop` is
+// set or `timeoutMs` elapses.
+template <class Stop>
+void WaitIgnoringHookOnlyWakes(HANDLE handle, DWORD timeoutMs, Stop stop) {
+  const ULONGLONG until = GetTickCount64() + timeoutMs;
+  for (;;) {
+    const ULONGLONG now = GetTickCount64();
+    if (now >= until || stop()) return;
+    const DWORD count = handle ? 1 : 0;
+    const DWORD result = MsgWaitForMultipleObjectsEx(count, handle ? &handle : nullptr,
+        static_cast<DWORD>(until - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    if (result != WAIT_OBJECT_0 + count) return;
+    bool dispatched = false;
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+      dispatched = true; TranslateMessage(&message); DispatchMessageW(&message);
+    }
+    if (dispatched) return;
+  }
+}
+
 // Keep the native HWND fixed while moving a widget-sized composition visual.
 // A full-desktop swap chain per widget wastes two desktop-sized GPU textures.
 struct GlassOverlay { float x, y, width, height, radius; };
@@ -345,6 +371,20 @@ RECT OwnerMonitorBounds(HWND owner, const RECT& fallback) {
   if (monitor && GetMonitorInfoW(monitor, &info)) return info.rcMonitor;
   return fallback;
 }
+
+// The lens geometry a presented frame was drawn for (after RefreshLiveLens).
+struct LensGeometry {
+  int x = 0, y = 0, width = 0, height = 0, stageX = 0, stageY = 0, stageWidth = 0, stageHeight = 0;
+  static LensGeometry Of(const GlassInstance* glass) {
+    return {glass->lensX.load(), glass->lensY.load(), glass->lensWidth.load(), glass->lensHeight.load(),
+        glass->stageX.load(), glass->stageY.load(), glass->stageWidth.load(), glass->stageHeight.load()};
+  }
+  bool operator==(const LensGeometry& o) const {
+    return x == o.x && y == o.y && width == o.width && height == o.height && stageX == o.stageX &&
+        stageY == o.stageY && stageWidth == o.stageWidth && stageHeight == o.stageHeight;
+  }
+  bool operator!=(const LensGeometry& o) const { return !(*this == o); }
+};
 
 void RefreshLiveLens(GlassInstance* glass) {
   if (!glass->owner || !IsWindow(glass->owner)) return;
@@ -915,6 +955,7 @@ bool InitializeAndRun(GlassInstance* glass) {
   float presentedOpacity = -1;
   unsigned presentedFrames = 0;
   unsigned renderedRevision = 0;
+  LensGeometry presentedLens;
   bool wasVisible = false;
   const ULONGLONG hiddenWarmupUntil = GetTickCount64() + 2000;
   ULONGLONG motionUntil = 0;
@@ -961,9 +1002,27 @@ bool InitializeAndRun(GlassInstance* glass) {
     // the desktop flash and repeatedly allocated capture-service buffers.
     // Ignore capture-frame wakes while covered: no scene/dequeue/Present work
     // is useful until the foreground observer uncovers this desktop pane.
-    if(GetPropW(glass->owner,lume::window_ids::ContentOccludedProp)) {
-      MsgWaitForMultipleObjectsEx(0,nullptr,kHiddenResumeWaitMs,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+    const bool occluded = GetPropW(glass->owner,lume::window_ids::ContentOccludedProp) != nullptr;
+    const bool materialPaused = GetPropW(glass->owner,lume::window_ids::MaterialPausedProp) != nullptr;
+    windowEvents.SetOwnProcessOnly(occluded || materialPaused);
+    if(occluded) {
+      WaitIgnoringHookOnlyWakes(nullptr,kHiddenResumeWaitMs,
+          [&]{return glass->stop.load(std::memory_order_relaxed);});
       interactionTime=std::chrono::steady_clock::now();syncPending=false;continue;
+    }
+    // A balanced-mode game (on any display) pauses only backdrop-driven frames
+    // of a glass that stays visible: keep its retained frame while the desktop
+    // behind it changes, but still present a first frame, owner moves/resizes,
+    // parameter updates and running motion. Its owner's content keeps updating.
+    if (materialPaused && ownerVisible && presentedFrames >= 2 && glass->frameReady &&
+        GetTickCount64() >= motionUntil &&
+        !interactionDirty && glass->revision.load() == renderedRevision) {
+      RefreshLiveLens(glass);
+      if (LensGeometry::Of(glass) == presentedLens) {
+        WaitIgnoringHookOnlyWakes(glass->wake->Handle(), kHiddenResumeWaitMs,
+            [&]{return glass->stop.load(std::memory_order_relaxed);});
+        interactionTime=std::chrono::steady_clock::now();syncPending=false;continue;
+      }
     }
     // A launchpad is prepared with a hidden owner and opacity zero. Keep its
     // first two frames warm and await a captured scene, then retain the
@@ -976,8 +1035,8 @@ bool InitializeAndRun(GlassInstance* glass) {
         (glass->frameReady || GetTickCount64() >= hiddenWarmupUntil) &&
         glass->revision.load() == renderedRevision) {
       const HANDLE wakeEvent = glass->wake->Handle();
-      MsgWaitForMultipleObjectsEx(1, &wakeEvent, kHiddenResumeWaitMs,
-          QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+      WaitIgnoringHookOnlyWakes(wakeEvent, kHiddenResumeWaitMs,
+          [&]{return glass->stop.load(std::memory_order_relaxed);});
       interactionTime = std::chrono::steady_clock::now();
       syncPending = false;
       continue;
@@ -1335,8 +1394,8 @@ bool InitializeAndRun(GlassInstance* glass) {
       // Keep a bounded fallback for missed shell events and capture retries.
       // Do not consume the swap-chain semaphore until a frame is needed.
       const HANDLE wakeEvent = glass->wake->Handle();
-      MsgWaitForMultipleObjectsEx(1, &wakeEvent, windowEvents.Available() ? 250 : kIdleWakeFallbackMs,
-          QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+      WaitIgnoringHookOnlyWakes(wakeEvent, windowEvents.Available() ? 250 : kIdleWakeFallbackMs,
+          [&]{return glass->stop.load(std::memory_order_relaxed);});
       // A new press after an idle wait starts now, not 250ms in the past.
       interactionTime = std::chrono::steady_clock::now() - std::chrono::milliseconds(8);
       continue;
@@ -1531,6 +1590,7 @@ bool InitializeAndRun(GlassInstance* glass) {
     frameCanvas->fixedOrigin = keepCanvasOrigin;
     interactionDirty = false;
     renderedRevision = revision;
+    presentedLens = LensGeometry::Of(glass);
     glass->frameReady = scene.Presentable();
     context->ClearState();
     contextLock.unlock();
