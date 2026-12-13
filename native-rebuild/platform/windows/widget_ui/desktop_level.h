@@ -571,7 +571,26 @@ private:
         if (!current_ || object != OBJID_WINDOW || child != CHILDID_SELF || !window) return;
         if (GetAncestor(window, GA_PARENT) != GetDesktopWindow()) return;
         wchar_t name[16]{};
-        if (!GetClassNameW(window, name, 16) || (wcscmp(name, L"WorkerW") && wcscmp(name, L"Progman"))) return;
+        if (!GetClassNameW(window, name, 16) || (wcscmp(name, L"WorkerW") && wcscmp(name, L"Progman"))) {
+            // A folder window opened from a background Lume context (a picker
+            // dialog, an organizer item) can be created without the foreground
+            // right: it lands at the bottom of the z-order, under our desktop
+            // widgets, and no EVENT_SYSTEM_FOREGROUND ever fires for it. Any
+            // other visible Explorer top-level window showing is a reason to
+            // restack: Place() puts widgets back under every application,
+            // including that new window, without disturbing the desktop band.
+            DWORD pid = 0;
+            GetWindowThreadProcessId(window, &pid);
+            if (pid != current_->hookProcess_ || !IsWindowVisible(window) || IsIconic(window)) return;
+            if (window_layer::Registered(window) || window_layer::ShellDesktop(window) ||
+                NotificationSink(window) || HostsDesktopIcons(window)) return;
+            wchar_t longer[32]{};
+            if (GetClassNameW(window, longer, 32) && (!wcscmp(longer, L"CabinetWClass") || !wcscmp(longer, L"ExploreWClass"))) {
+                window_layer::Refresh();
+                RequestAll();
+            }
+            return;
+        }
         if (IsDesktopInteractionForeground(GetForegroundWindow(), Host())) {
             window_layer::Refresh();
             RequestAll(true);
