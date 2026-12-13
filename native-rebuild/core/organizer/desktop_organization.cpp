@@ -144,8 +144,11 @@ DesktopSync SyncDesktop(State& state,const DesktopSnapshot& source,const TextKey
             if(!item.desktop){item.desktop=true;result.changed=true;}
             const auto name=DisplayName(entry.item.path,entry.item.kind);
             if(item.kind!=entry.item.kind||item.name!=name){item.kind=entry.item.kind;item.name=name;result.changed=true;}
+            // The user moved this entry to this tab: their placement wins over
+            // the automatic 桌面/文件 classification.
+            const bool userPlaced=item.pinned;
             // The proper tab was deleted by the user: leave the entry where it is.
-            if(role!=expected&&(expected==DesktopRole::Applications?applications:files)){
+            if(!userPlaced&&role!=expected&&(expected==DesktopRole::Applications?applications:files)){
                 movingKeys.insert(identity);moving.push_back({std::move(item),entry.application});result.changed=true;}
             else{retained.insert(identity);keep.push_back(std::move(item));}
         }
