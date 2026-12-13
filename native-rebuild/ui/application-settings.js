@@ -13,6 +13,7 @@ const sections=['general','user',...(DIAGNOSTICS_ENABLED?['diagnostics']:[]),'su
 const text={
   'zh-CN':{
     settings:'设置',categories:'设置分类',back:'返回',general:'通用',user:'用户设置',autostart:'开机启动',updateReminders:'更新提醒',diagnostics:'诊断与维护',support:'问题反馈',about:'关于',agreement:'用户协议',
+    dataFolderPending:'已记录新目录，将在下次启动时搬移并生效。',
     supportDescription:'遇到组件不显示、材质失效、任务栏异常、壁纸卡顿或程序崩溃时，生成一份诊断报告发给我们，我们可以据此直接定位原因。',
     supportPrivacy:'报告包含系统与显卡信息、各组件状态、运行日志和崩溃记录，不包含账号密码、登录凭据和位置信息。报告只保存在你的桌面，由你决定发给谁。',
     supportCreate:'生成诊断报告',supportLogs:'打开日志文件夹',supportWorking:'正在生成诊断报告…',
@@ -63,6 +64,7 @@ const text={
     interfaceScale:'Interface scale',interfaceScaleRatio:'Scale',
     interfaceScaleDescription:'Scale the manager window, text and controls together. Default: 75%.',
     balancedDescription:'Play video wallpapers at 30 fps. Release the player while other apps are active and resume on the desktop.',autostartLabel:'Start Lume with Windows',
+    dataFolderPending:'The new folder is saved and will be moved into place at the next launch.',
     dataFolder:'User data folder',dataFolderDescription:'Account, to-dos, music library and settings are stored here. A change is moved and applied at the next launch.',
     wallpaperFolder:'Wallpaper folder',wallpaperFolderDescription:'Wallpaper files are stored here. A change applies from the next launch and only to wallpapers downloaded afterwards.',
     changeFolder:'Change…',
@@ -77,7 +79,7 @@ const text={
     readError:'Could not read the settings. Please try again.',balancedError:'Could not apply the wallpaper playback policy.',
     balancedRollback:'Could not restore the wallpaper playback policy.',startupRollback:'Could not restore the startup setting.',
     startupConflict:'A startup entry belongs to another installation or is unrecognized. It has not been changed.',
-    updateDisabled:'Downloading and installing updates is not supported in this version.',
+    updateDisabled:'Downloading and installing updates are not supported in this version.',
     updateInvalid:'Update verification failed. The update cannot be installed.',updateTimeout:'The update check timed out. Please try again.',
     updateCancelled:'Update check cancelled.',
     diagnosticDescription:'Lume records module health and error states automatically. Add a note only if you want, then copy or export the redacted summary.',
@@ -194,7 +196,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <div class="application-settings__panel application-settings__about" data-settings-panel="about" hidden>
     <div class="application-settings__brand"><div class="application-settings__logo">${LUME_LOGO}</div><div class="application-settings__brand-name">LumeDesktop</div>
     <div class="application-settings__version"><span data-settings-text="version"></span> 1.1.6</div>
-    <div class="application-settings__update-actions">${['checkUpdate','downloadUpdate','installUpdate'].map(action=>`<button type="button" data-settings-action="${action}">${action==='checkUpdate'?REFRESH_ICON:`<span class="application-settings__glyph" aria-hidden="true">${action==='downloadUpdate'?'&#xE896;':'&#xE74E;'}</span>`}<span data-settings-text="${action}"></span></button>`).join('')}</div>
+    <div class="application-settings__update-actions">${['checkUpdate','downloadUpdate','installUpdate'].map(action=>`<button type="button" data-settings-action="${action}">${action==='checkUpdate'?REFRESH_ICON:`<span class="application-settings__glyph" aria-hidden="true">${action==='downloadUpdate'?'&#xE896;':'&#xE74E;'}</span>`}<span data-settings-text="${action}"></span>`}`).join('')}</div>
     <div data-update-status role="status" aria-live="polite"></div><progress data-update-progress max="100" hidden></progress></div>
     <div class="application-settings__copyright">Copyright 2026 LumeDesktop · <button type="button" class="application-settings__legal" data-settings-legal data-settings-text="agreement"></button></div><div class="application-settings__legal-text" data-settings-legal-text hidden></div></div></div>
     <p class="application-settings__message" data-settings-message role="status" aria-live="polite"></p></section>`;
@@ -356,16 +358,36 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     if(disposed) return false;
     const snapshot=action==='snapshot';
     // 选择目录由用户直接取消或确认，不进入“保存中”，否则取消后界面会卡在保存态。
-    const picking=action==='chooseWallpaperDirectory';
+    // 数据目录同样直接写注册表（下次启动搬移），不产生快照，必须一并豁免，
+    // 否则 pending 永远不会清空，第二次点击“更改”会被静默拒绝。
+    const picking=action==='chooseWallpaperDirectory'||action==='chooseDataDirectory';
     if(!snapshot && (state.revision<0 || state.busy || pending)) return false;
+    if(action==='chooseDataDirectory') {
+      // The native side records the folder immediately (applied at next launch);
+      // it reports no new snapshot, so the page must not enter a pending state.
+      const sent=sendChoose(action);
+      if(sent) showPendingNotice('dataFolderPending');
+      return sent;
+    }
     if(action==='downloadUpdate' && state.update.status!=='available')return false;
     if(action==='installUpdate' && state.update.status!=='ready')return false;
     if(!snapshot && !picking) {pending={action,fields,revision:state.revision};localError='';sync();}
-    let sent=false;
-    try {sent=bridge?.applicationSettings?.(action,fields)===true;} catch { /* 不显示宿主异常内容。 */ }
+    const sent=sendChoose(action,fields);
     if(!sent) {if(!snapshot && !picking)pending=null;localError='unavailable';sync();}
     return sent;
   }
+  // Wrap the host call once: several pickers must never block on the pending lock
+  // and must not surface host exception details.
+  const sendChoose=(action,fields={})=>{
+    try {return bridge?.applicationSettings?.(action,fields)===true;} catch {return false;}
+  };
+  // A picked data folder is persisted now and moved at the next launch; the
+  // confirmed snapshot keeps showing the current folder, so say so instead of
+  // leaving the change looking like a no-op.
+  const showPendingNotice=key=>{
+    const t=text[effective('language')]||text['zh-CN'];
+    setLocalNotice(t[key]||'');
+  };
   function handleMessage(message) {
     if(disposed) return false;
     if(message?.type==='account-state')return account.handleMessage(message);
@@ -470,6 +492,10 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     localError='';localNotice=message;sync();
     setTimeout(()=>{if(localNotice===message){localNotice='';sync();}},3500);
   };
+  const setLocalNotice=message=>{
+    localError='';localNotice=message;sync();
+    setTimeout(()=>{if(localNotice===message){localNotice='';sync();}},5000);
+  };
   const reportFor=note=>{
     const context=typeof getDiagnosticsContext==='function'?getDiagnosticsContext():{};
     return diagnostics?.buildReport ? diagnostics.buildReport({
@@ -514,7 +540,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
   function requestSnapshot() {
     const settingsSent=request('snapshot'),accountSent=account.requestSnapshot();
     let diagnosticsSent=true;
-    if(DIAGNOSTICS_ENABLED)try { diagnosticsSent=bridge?.diagnostics?.('snapshot') !== false; } catch { diagnosticsSent=false; }
+    if (DIAGNOSTICS_ENABLED)try { diagnosticsSent=bridge?.diagnostics?.('snapshot') !== false; } catch { diagnosticsSent=false; }
     return settingsSent && accountSent && diagnosticsSent;
   }
   root.addEventListener('click',onClick);root.addEventListener('change',onChange);root.addEventListener('input',onInput);root.addEventListener('scroll',onScroll,true);
