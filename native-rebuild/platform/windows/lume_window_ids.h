@@ -40,6 +40,9 @@ inline constexpr wchar_t LayerSuppressedProp[] = L"LumeLayerSuppressed";
 inline constexpr wchar_t LayerRoleProp[] = L"LumeLayerRole";
 // Fully covered desktop content; independent of layer suppression/visibility.
 inline constexpr wchar_t ContentOccludedProp[] = L"LumeContentOccluded";
+// Balanced-mode game in front: pause only the glass backdrop (capture/render).
+// Widget content (performance numbers, clock) keeps updating.
+inline constexpr wchar_t MaterialPausedProp[] = L"LumeMaterialPaused";
 
 // Class names.
 // Every native desktop surface (Dock, clock, calendar, widgets) starts with this.

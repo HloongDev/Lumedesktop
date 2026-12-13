@@ -70,6 +70,13 @@ void FullscreenProtectionDisabled(){
     };
     Check(gameChecks==1&&balancedPolicyIdle&&!balancedIdle&&visible(),
           "balanced resource policy runs while fullscreen component hiding is disabled");
+    // A game on another display covers nothing here, yet residents (and their
+    // glass workers) must still pause while staying visible.
+    // Only the glass backdrop pauses: performance numbers etc. stay live.
+    Check(MaterialPaused(widget)&&GetPropW(widget,lume::window_ids::MaterialPausedProp)&&
+          ContentVisible(widget)&&!GetPropW(widget,lume::window_ids::ContentOccludedProp)&&
+          MaterialPaused(dock)&&!MaterialPaused(island),
+          "balanced game idle pauses resident glass on every display while content stays live");
     constexpr RECT screen{0,0,800,600};
     simulated.foreignForeground=true;
     simulated.fullscreen={screen};
@@ -83,6 +90,35 @@ void FullscreenProtectionDisabled(){
     Check(visible(),"dismissed overlay leaves residents visible");
     Stop();contextReader={};
     for(HWND window:{island,dock,widget})DestroyWindow(window);
+}
+void BalancedMaterialPause(){
+    using namespace window_layer;
+    HWND widget=Make(L"LumeMaterialPauseWidget",{30,30,230,200});
+    HWND popup=Make(L"LumeMaterialPausePopup",{40,40,140,120},WS_EX_TOOLWINDOW,widget);
+    HWND resident=Make(L"LumeMaterialPauseIsland",{290,10,510,55});
+    HWND bypass=Make(L"LumeMaterialPauseBypass",{300,300,400,400});
+    Check(Register(widget,Kind::Desktop)&&Register(popup,Kind::Popup,widget)&&Register(resident,Kind::Island)&&
+          Register(bypass,Kind::Desktop),"register material pause fixtures");
+    Context simulated;
+    contextReader=[&]{return simulated;};
+    bool game=false;
+    balancedPolicy=[&](const Context&){return game;};
+    Start(false);
+    Check(SetFullscreenBypass(bypass,true),"bypass fixture");
+    const auto paused=[](HWND w){return MaterialPaused(w)&&GetPropW(w,lume::window_ids::MaterialPausedProp)!=nullptr;};
+    const auto running=[](HWND w){return !MaterialPaused(w)&&!GetPropW(w,lume::window_ids::MaterialPausedProp);};
+    Check(running(widget)&&running(popup)&&running(resident)&&running(bypass),"no game leaves glass running");
+    game=true;Refresh();
+    Check(paused(widget)&&paused(popup)&&paused(resident)&&running(bypass)&&
+          ContentVisible(widget)&&ContentVisible(resident),
+          "a game pauses resident glass and owned popups only, without hiding or occluding content");
+    game=false;Refresh();
+    Check(running(widget)&&running(popup)&&running(resident),"leaving the game resumes the glass");
+    game=true;Refresh();
+    Stop();
+    Check(running(widget)&&running(popup)&&running(resident),"stopping the policy clears the pause");
+    contextReader={};
+    for(HWND window:{popup,widget,resident,bypass})DestroyWindow(window);
 }
 void PopupContentOcclusion(){
     using namespace window_layer;
@@ -615,7 +651,7 @@ int main(){
     wchar_t name[80]{};swprintf_s(name,L"LumeLayerPolicy-%lu",GetCurrentProcessId());
     HDESK desktop=CreateDesktopW(name,nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if(!desktop)return 2;
-    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
+    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();FullscreenProtectionDisabled();BalancedMaterialPause();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
     if(!failures)std::puts("PASS isolated display policy: fullscreen, multimonitor, families, late callbacks and application ceilings");
     return failures?1:0;
 }

@@ -133,7 +133,7 @@ inline Context ReadContext() { return contextReader ? contextReader() : Capture(
 struct Entry {
     Kind kind; HWND owner; bool wanted; bool suppressed; bool pending = false;
     bool aboveApplications = false, hideFullscreen = true;
-    bool contentOccluded = false;
+    bool contentOccluded = false, materialPaused = false;
     bool fullscreenBypass = false;
 };
 inline thread_local std::unordered_map<HWND, Entry> windows;
@@ -212,15 +212,25 @@ inline void HideCompanions(HWND owner) {
 inline UINT RestackMessage() { static const UINT value = RegisterWindowMessageW(L"Lume.DesktopLevel.v1"); return value; }
 inline UINT PolicyMessage() { static const UINT value = RegisterWindowMessageW(L"Lume.DisplayPolicy.v1"); return value; }
 inline UINT ContentVisibilityMessage() { static const UINT value = RegisterWindowMessageW(L"Lume.ContentVisibility.v1"); return value; }
-inline bool ContentOccluded(HWND window) {
-    if (!enabled || !context.foreignForeground || IsRectEmpty(&context.foregroundBounds)) return false;
+// The resident desktop root of `window` (following owners), or null.
+inline const Entry* ResidentRoot(HWND window) {
     const auto found = windows.find(window);
-    if (found == windows.end()) return false;
+    if (found == windows.end()) return nullptr;
     const Entry* entry=&found->second;
     for(unsigned depth=0;entry->owner&&depth<8;++depth) {
-        const auto owner=windows.find(entry->owner);if(owner==windows.end())return false;entry=&owner->second;
+        const auto owner=windows.find(entry->owner);if(owner==windows.end())return nullptr;entry=&owner->second;
     }
-    if(!ResidentDesktop(*entry)||entry->fullscreenBypass)return false;
+    return ResidentDesktop(*entry)&&!entry->fullscreenBypass ? entry : nullptr;
+}
+// Balanced mode keeps residents visible and their content live, but pauses
+// their glass backdrop on every display: a game on one screen must not compete
+// with glass capture/render on another.
+inline bool MaterialPaused(HWND window) {
+    return enabled && balancedPolicyIdle && ResidentRoot(window);
+}
+inline bool ContentOccluded(HWND window) {
+    if (!enabled || !context.foreignForeground || IsRectEmpty(&context.foregroundBounds)) return false;
+    if (!ResidentRoot(window)) return false;
     RECT bounds{};
     return GetWindowRect(window, &bounds) && !IsRectEmpty(&bounds) && Covers(context.foregroundBounds, bounds);
 }
@@ -230,12 +240,19 @@ inline bool ContentVisible(HWND window) {
 inline void Apply(HWND window) {
     const auto found = windows.find(window); if (found == windows.end() || !IsWindow(window)) return;
     const bool occluded = ContentOccluded(window);
-    if (found->second.contentOccluded != occluded) {
-        found->second.contentOccluded = occluded;
-        if(occluded)SetPropW(window,lume::window_ids::ContentOccludedProp,reinterpret_cast<HANDLE>(1));
-        else RemovePropW(window,lume::window_ids::ContentOccludedProp);
-        PostMessageW(window, ContentVisibilityMessage(), 0, 0);
-        // Only on coverage transitions. Wake worker-owned material HWNDs
+    const bool materialPaused = MaterialPaused(window);
+    const bool occlusionChanged = found->second.contentOccluded != occluded;
+    if (occlusionChanged || found->second.materialPaused != materialPaused) {
+        if (occlusionChanged) {
+            found->second.contentOccluded = occluded;
+            if(occluded)SetPropW(window,lume::window_ids::ContentOccludedProp,reinterpret_cast<HANDLE>(1));
+            else RemovePropW(window,lume::window_ids::ContentOccludedProp);
+            PostMessageW(window, ContentVisibilityMessage(), 0, 0);
+        }
+        found->second.materialPaused = materialPaused;
+        if(materialPaused)SetPropW(window,lume::window_ids::MaterialPausedProp,reinterpret_cast<HANDLE>(1));
+        else RemovePropW(window,lume::window_ids::MaterialPausedProp);
+        // Only on coverage/pause transitions. Wake worker-owned material HWNDs
         // without restacking, hiding or waiting for their message threads.
         EnumWindows([](HWND surface,LPARAM owner)->BOOL {
             if(GetPropW(surface,lume::window_ids::GlassSurfaceOwnerProp)==reinterpret_cast<HWND>(owner))
@@ -313,6 +330,7 @@ inline LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l,
     if (message == WM_NCDESTROY) {
         windows.erase(window); RemovePropW(window, lume::window_ids::LayerSuppressedProp);
         RemovePropW(window,lume::window_ids::ContentOccludedProp);
+        RemovePropW(window,lume::window_ids::MaterialPausedProp);
         desktop_peek::Forget(window);
         RemovePropW(window, lume::window_ids::LayerRoleProp); RemoveWindowSubclass(window, Procedure, id);
         return DefSubclassProc(window, message, w, l);

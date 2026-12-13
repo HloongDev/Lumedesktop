@@ -76,16 +76,30 @@ class WindowEvents {
     if (window && GetPropW(window, lume::window_ids::GlassSurfaceOwnerProp)) return;
     current_->signal_->Notify();
   }
+  bool ownProcess_ = false;
+  void Hook() {
+    hook_ = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
+        OnEvent, ownProcess_ ? GetCurrentProcessId() : 0, 0, WINEVENT_OUTOFCONTEXT);
+  }
 public:
   explicit WindowEvents(std::shared_ptr<WakeSignal> signal) : signal_(std::move(signal)) {
     current_ = this;
-    hook_ = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
-        OnEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
+    Hook();
   }
   ~WindowEvents() { if (hook_) UnhookWinEvent(hook_); current_ = nullptr; }
   WindowEvents(const WindowEvents&) = delete;
   WindowEvents& operator=(const WindowEvents&) = delete;
   bool Available() const { return hook_ != nullptr; }
+  // While the backdrop is paused for a game, other processes' events (every
+  // cursor move of the game) are not useful: listen only to Lume's own
+  // windows, so moving or resizing the owner still wakes the worker.
+  void SetOwnProcessOnly(bool value) {
+    if (ownProcess_ == value && hook_) return;  // otherwise (re)hook, retrying a failed one
+    ownProcess_ = value;
+    if (hook_) UnhookWinEvent(hook_);
+    hook_ = nullptr;
+    Hook();
+  }
 };
 
 }  // namespace lume_glass
