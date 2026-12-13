@@ -522,6 +522,10 @@ public:
                                           WINEVENT_OUTOFCONTEXT);
         locationHook_ = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, Location, 0, 0,
                                       WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        // Show Desktop minimizes the applications it covers. On some systems
+        // that is the only event it raises: see SyncForeground().
+        minimizeHook_ = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr, Minimize, 0, 0,
+                                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         Sweep();
         return true;
     }
@@ -534,12 +538,35 @@ public:
         if (hook_) { UnhookWinEvent(hook_); hook_ = nullptr; }
         if (foregroundHook_) { UnhookWinEvent(foregroundHook_); foregroundHook_ = nullptr; }
         if (locationHook_) { UnhookWinEvent(locationHook_); locationHook_ = nullptr; }
+        if (minimizeHook_) { UnhookWinEvent(minimizeHook_); minimizeHook_ = nullptr; }
+        polledForeground_ = nullptr;
         if (window_) { DestroyWindow(window_); window_ = nullptr; }
         if (current_ == this) current_ = nullptr;
     }
 private:
-    static constexpr UINT_PTR SweepTimer = 1, SettleTimer = 2, DesktopTimer = 3, PolicyTimer = 4;
+    static constexpr UINT_PTR SweepTimer = 1, SettleTimer = 2, DesktopTimer = 3, PolicyTimer = 4, ForegroundTimer = 5;
     static constexpr UINT PolicyMessage = WM_APP + 0x7d1;
+    // Explorer takes the foreground a few frames after it starts minimizing.
+    static constexpr UINT ForegroundMs = 40, ForegroundChecks = 8;
+    static void CALLBACK Minimize(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+        if (!current_) return;
+        current_->foregroundChecks_ = ForegroundChecks;
+        SetTimer(current_->window_, ForegroundTimer, ForegroundMs, nullptr);
+        current_->SyncForeground();
+    }
+    // Show Desktop (Win+D, the taskbar corner) can hand Explorer the foreground
+    // without EVENT_SYSTEM_FOREGROUND. Nothing then marked the desktop as shown,
+    // so widgets stayed under the raised desktop host until an application
+    // came back. Compare the actual foreground window instead of trusting the
+    // event alone; this runs on the policy timer and after minimize events.
+    void SyncForeground() {
+        const HWND foreground = GetForegroundWindow();
+        if (foreground == polledForeground_) return;
+        polledForeground_ = foreground;
+        // Leaving the desktop is already covered by DesktopTimer.
+        const HWND host = Host();
+        if (foregroundDesktop != host && IsDesktopForegroundWindow(foreground, host)) ForegroundChanged(foreground);
+    }
     static void CALLBACK Location(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG, DWORD, DWORD) {
         if (current_ && !current_->policyPending_ && object == OBJID_WINDOW && window == GetForegroundWindow())
             current_->policyPending_=PostMessageW(current_->window_, PolicyMessage, 0, 0)!=FALSE;
@@ -620,6 +647,7 @@ private:
         if (message == PolicyMessage || (message == WM_TIMER && w == PolicyTimer)) {
             self->policyPending_=false;
             window_layer::Refresh();
+            self->SyncForeground();
             if(self->slowPolicy_!=window_layer::balancedPolicyIdle) {
                 self->slowPolicy_=window_layer::balancedPolicyIdle;
                 SetTimer(window,PolicyTimer,self->slowPolicy_ ? 1500 : 250,nullptr);
@@ -628,6 +656,11 @@ private:
         }
         if (message == self->taskbarCreated_ && self->taskbarCreated_) {
             self->Hook(); self->Sweep(); return 0;
+        }
+        if (message == WM_TIMER && w == ForegroundTimer) {
+            if (!self->foregroundChecks_ || !--self->foregroundChecks_) KillTimer(window, ForegroundTimer);
+            self->SyncForeground();
+            return 0;
         }
         if (message == WM_TIMER && w == DesktopTimer) {
             // Stop if the foreground left the desktop without an event reaching us.
@@ -648,10 +681,11 @@ private:
     }
     static inline Watcher* current_ = nullptr;
     HWND window_ = nullptr;
-    HWINEVENTHOOK hook_ = nullptr, foregroundHook_ = nullptr, locationHook_ = nullptr;
+    HWINEVENTHOOK hook_ = nullptr, foregroundHook_ = nullptr, locationHook_ = nullptr, minimizeHook_ = nullptr;
+    HWND polledForeground_ = nullptr;
     DWORD hookProcess_ = 0;
     UINT taskbarCreated_ = 0;
-    unsigned sweeps_ = 0;
+    unsigned sweeps_ = 0, foregroundChecks_ = 0;
     bool policyPending_ = false, slowPolicy_ = false;
 };
 }  // namespace lume::platform::windows::desktop_level
