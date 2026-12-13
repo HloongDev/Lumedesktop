@@ -23,6 +23,11 @@ struct Item {
     std::string id,path,name;
     ItemKind kind=ItemKind::File;
     bool desktop=false; // An automatically maintained reference to an actual desktop entry.
+    // The user moved this desktop entry to a collection of their own choosing
+    // (for example an application shortcut onto the 文件 tab). Desktop sync
+    // then leaves it where they put it instead of moving it back to the tab
+    // its kind would suggest.
+    bool pinned=false;
 };
 struct Collection {
     std::string id,title;

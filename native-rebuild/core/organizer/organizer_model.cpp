@@ -333,9 +333,14 @@ Change MoveItems(State& state,std::string_view fromId,std::string_view toId,cons
     for(auto& item:from->items)(wanted.count(item.id)?moving:staying).push_back(item);
     if(moving.size()!=wanted.size())return Change::Invalid;
     std::set<std::string> ids;for(const auto& item:to->items)ids.insert(item.id);
+    // A desktop reference the user moves between collections records their
+    // choice: desktop sync keeps it where they put it instead of restoring
+    // the automatic 桌面/文件 split.
+    const bool crossDesktop=from->desktopRole!=DesktopRole::None&&to->desktopRole!=DesktopRole::None;
     for(auto& item:moving){
         if(!keys.insert(pathKey(item.path)).second)continue;
         if(ids.count(item.id))return Change::Invalid;
+        if(item.desktop&&crossDesktop)item.pinned=true;
         to->items.push_back(std::move(item));
     }
     from->items=std::move(staying);

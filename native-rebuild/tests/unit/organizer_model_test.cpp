@@ -415,6 +415,44 @@ int main(){
         Expect(RestoreDesktopCollections(reopened)&&filesTab(reopened)&&!reopened.filesRetired,"organizer reset restores it");
         auto invalid=Defaults();invalid.collections[0].dismissed={"D:\\x.txt"};
         Expect(!Valid(invalid,key),"only desktop collections may hold dismissals");
+        // The user's placement: a desktop reference moved between the two
+        // desktop tabs stays on the tab they chose, across scans and restarts.
+        auto placed=DesktopDefaults();placed.newEntries.enabled=false;
+        const auto placedFiles=placed.collections[1].id;
+        DesktopSnapshot classified;classified.complete=true;
+        classified.entries={{{id(1401),"C:\\Desktop\\app.lnk",{},ItemKind::Shortcut},true},
+            {{id(1402),"C:\\Desktop\\doc.txt",{},ItemKind::File},false}};
+        SyncDesktop(placed,classified,key);
+        Expect(Find(placed,"default")->items.size()==1&&Find(placed,placedFiles)->items.size()==1,
+            "fixture classifies an app shortcut and a document");
+        const auto appItemId=Find(placed,"default")->items[0].id;
+        Expect(MoveItems(placed,"default",placedFiles,{appItemId},key)==Change::Changed&&
+            Find(placed,"default")->items.empty()&&Find(placed,placedFiles)->items.size()==2,"user moves the app shortcut to the 文件 tab");
+        const auto* movedItem=&Find(placed,placedFiles)->items[1];
+        Expect(movedItem->pinned,"a desktop reference moved between desktop tabs records the user's placement");
+        for(int scan=0;scan<3;++scan)SyncDesktop(placed,classified,key);
+        Expect(Find(placed,placedFiles)->items.size()==2&&Find(placed,"default")->items.empty(),
+            "synchronization does not move the pinned reference back to the 桌面 tab");
+        State placedReloaded;std::string placedText;
+        Expect(Encode(placed,placedText)&&Decode(placedText,placedReloaded,key)&&
+            Find(placedReloaded,placedFiles)->items.size()==2&&
+            std::any_of(Find(placedReloaded,placedFiles)->items.begin(),Find(placedReloaded,placedFiles)->items.end(),
+                [](const Item& item){return item.pinned;}),"the user's placement survives a restart");
+        for(int scan=0;scan<2;++scan)SyncDesktop(placedReloaded,classified,key);
+        Expect(Find(placedReloaded,placedFiles)->items.size()==2,"a reloaded pinned placement is still respected");
+        // Taking the pinned entry out dismisses it as before; putting it back
+        // by hand clears the pin and the automatic split applies again.
+        const auto pinnedId=Find(placed,placedFiles)->items[1].id;
+        Expect(RemoveItem(*Find(placed,placedFiles),pinnedId)==Change::Changed&&
+            !SyncDesktop(placed,classified,key).changed,"a taken-out pinned entry stays out");
+        Expect(AddItems(*Find(placed,placedFiles),{{id(1403),"C:\\Desktop\\app.lnk",{},ItemKind::Shortcut}},key)==Change::Changed,
+            "the user puts the entry back into 文件");
+        SyncDesktop(placed,classified,key);
+        const auto* returned=&Find(placed,placedFiles)->items[1];
+        Expect(!returned->pinned,"re-adding by hand does not pin the entry");
+        for(int scan=0;scan<2;++scan)SyncDesktop(placed,classified,key);
+        Expect(Find(placed,"default")->items.size()==1&&Find(placed,placedFiles)->items.size()==1,
+            "without a pin the automatic split applies again");
     }
     {
         // New desktop entries get a collection of their own (State::newEntries).

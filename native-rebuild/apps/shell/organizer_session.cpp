@@ -354,6 +354,18 @@ struct OrganizerSession::Impl {
             wasFolded=folded;
         }
         void PreviewDrag(OrganizerPoint point){
+            // Over another tab of this window: the icon will move there on
+            // release. Highlight the tab and skip the in-tab ordering preview.
+            if(interaction.Dragging()&&!view.filtered){
+                const auto layout=Layout();
+                const auto inside=[&](const WidgetRect& r){return r.width>0&&r.height>0&&
+                    point.x>=r.x&&point.y>=r.y&&point.x<r.x+r.width&&point.y<r.y+r.height;};
+                std::optional<std::size_t> dragTab;
+                if(inside(layout.tabStrip))
+                    for(std::size_t i=0;i<layout.tabs.size();++i)
+                        if(inside(layout.tabs[i])&&i!=view.activeTab){dragTab=i;break;}
+                view.dropTab=dragTab;
+            }
             if(!interaction.Dragging()||!InViewport(point))return;
             auto natural=view;natural.order.clear();
             const auto b=window.Bounds();
@@ -392,6 +404,7 @@ struct OrganizerSession::Impl {
         void CancelDrag(){
             HideRemoveGhost();
             interaction.EndDrag();view.order.clear();dragPrimary.clear();dragOriginal.clear();marquee.reset();marqueeBase.clear();
+            view.dropTab.reset();
             pressed.reset();dragging=false;lastClick=0;
             if(GetCapture()==window.Handle())ReleaseCapture();
             window.Paint();
@@ -401,14 +414,26 @@ struct OrganizerSession::Impl {
             const auto preview=interaction.Preview();
             const auto* c=Collection();
             const auto focus=c&&view.selected&&*view.selected<c->items.size()?c->items[*view.selected].id:std::string{};
+            // Dragged onto another tab of this window: move the icons there.
+            // The user's placement is kept for desktop references (pinned).
+            const auto dragTab=view.dropTab;
+            const auto ids=interaction.Dragged();
             interaction.EndDrag();view.order.clear();dragPrimary.clear();dragOriginal.clear();pressed.reset();dragging=false;
             if(GetCapture()==window.Handle())ReleaseCapture();
             bool ok=true;
             const auto content=ContentId();
-            if(inside&&!preview.empty()&&preview!=ItemIds())
+            if(dragTab&&!ids.empty()){
+                const auto target=TabId(*dragTab);
+                view.dropTab.reset();
+                if(target!=content&&target!=id){
+                    ok=owner.Apply([&](auto& state){organizer::MoveItems(state,content,target,ids,PathKey);});
+                    if(ok){interaction.Clear();view.selected.reset();SyncTabs();Filter();}
+                }
+            }else if(inside&&!preview.empty()&&preview!=ItemIds())
                 ok=owner.Apply([&](auto& state){organizer::Reorder(*organizer::Find(state,content),preview);});
             c=Collection();
-            if(c&&!focus.empty())for(std::size_t i=0;i<c->items.size();++i)if(c->items[i].id==focus)view.selected=i;
+            if(c&&!focus.empty()&&!dragTab)for(std::size_t i=0;i<c->items.size();++i)if(c->items[i].id==focus)view.selected=i;
+            view.dropTab.reset();
             SyncSelection();window.Paint();owner.Publish(!ok);
         }
         void DropFeedback(const OrganizerDropFeedback& feedback){

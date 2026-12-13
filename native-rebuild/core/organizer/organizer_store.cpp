@@ -69,6 +69,7 @@ bool Encode(const State& state,std::string& output){
             for(const auto& item:collection.items){
                 Json row={{"id",item.id},{"path",item.path},{"name",item.name},{"kind",KindName(item.kind)}};
                 if(item.desktop)row["desktop"]=true;
+                if(item.pinned)row["pinned"]=true;
                 items.push_back(std::move(row));
             }
             Json row={{"id",collection.id},{"version",1},{"title",collection.title},
@@ -218,9 +219,10 @@ bool Decode(std::string_view text,State& output,const TextKey& pathKey){
             }
             std::set<std::string> ids,paths;
             for(const auto& row:input.at("items")){
-                if(!HasKeys(row,{"id","path","name","kind"},{"desktop"})||!row.at("id").is_string()||
+                if(!HasKeys(row,{"id","path","name","kind"},{"desktop","pinned"})||!row.at("id").is_string()||
                     !row.at("path").is_string()||!row.at("name").is_string())return false;
                 if(row.contains("desktop")&&!row.at("desktop").is_boolean())return false;
+                if(row.contains("pinned")&&!row.at("pinned").is_boolean())return false;
                 const auto kind=ParseKind(row.at("kind"));if(!kind)return false;
                 const auto& rowPath=row.at("path").get_ref<const std::string&>();
                 const auto& rowId=row.at("id").get_ref<const std::string&>();
@@ -229,7 +231,7 @@ bool Decode(std::string_view text,State& output,const TextKey& pathKey){
                 const auto pathKeyValue=pathKey(*normalized);
                 if(pathKeyValue.empty()||!paths.insert(pathKeyValue).second)return false;
                 if(row.at("name")!=DisplayName(*normalized,*kind))return false;
-                collection.items.push_back({rowId,*normalized,row.at("name").get<std::string>(),*kind,row.value("desktop",false)});
+                collection.items.push_back({rowId,*normalized,row.at("name").get<std::string>(),*kind,row.value("desktop",false),row.value("pinned",false)});
             }
             state.collections.push_back(std::move(collection));
         }
