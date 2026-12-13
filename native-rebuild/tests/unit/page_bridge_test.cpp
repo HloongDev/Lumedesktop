@@ -37,6 +37,10 @@ void TestExactVersionedCommands() {
            "Dock summon enable command");
     Expect(ParsePageCommand(L"v1|dock|summonEnabled|false") == PageCommand::DockSummonDisable,
            "Dock summon disable command");
+    Expect(ParsePageCommand(L"v1|dock|replaceTaskbar|true") == PageCommand::DockReplaceTaskbarOn &&
+           ParsePageCommand(L"v1|dock|replaceTaskbar|false") == PageCommand::DockReplaceTaskbarOff &&
+           ParsePageCommand(L"v1|dock|replaceTaskbar|1") == PageCommand::Invalid,
+           "Dock taskbar replacement accepts only booleans");
     Expect(ParsePageCommand(L"v1|dock|summonMode|shortcut") == PageCommand::DockSummonShortcutMode &&
            lume::ui::ParsePageJson(L"\"v1|dock|summonMode|edge\"") == PageCommand::DockSummonEdgeMode,
            "Dock summon accepts shortcut and edge modes through the page bridge");

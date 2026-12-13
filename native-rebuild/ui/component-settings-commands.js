@@ -38,6 +38,7 @@ const toggles={
   'dock-show-start-menu':['dock','showStartMenu','showStartMenu'],
   'dock-system-tray':['dock','systemTray','systemTray'],
   'dock-show-notification-area':['dock','showNotificationArea','showNotificationArea'],
+  'dock-replace-taskbar':['dock','replaceTaskbar','replaceTaskbar'],
   'dock-summon-enabled':['dock','summonEnabled','summonEnabled'],
   'icons-autoHide':['icons','autoHide','enableAutoHide'],'icons-restoreOnInput':['icons','restoreOnInput','showIconsOnAnyInput'],
   'taskbar-transparent':['taskbar','transparent','transparentTaskbar'],'taskbar-autoHide':['taskbar','autoHide','autoHideTaskbar'],

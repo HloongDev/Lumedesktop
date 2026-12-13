@@ -241,6 +241,18 @@ int main() {
         old.showNotificationArea = false;
         Check(Encode(old, encoded) && Decode(encoded, reopened, key) && !reopened.showNotificationArea && reopened.controlCenter &&
               DockItemsFor(reopened, {}, {}, key).size() == 5, "the tray can be hidden across restarts without hiding Control Center");
+        Check(!reopened.replaceTaskbar && encoded.find("replaceTaskbar") == std::string::npos,
+              "the Dock leaves the taskbar alone by default and older clients still read the file");
+        old.replaceTaskbar = true;
+        Check(Encode(old, encoded) && Decode(encoded, reopened, key) && reopened.replaceTaskbar,
+              "replacing the taskbar is kept across restarts");
+        auto typed = encoded;
+        const std::string flag = "\"replaceTaskbar\":true";
+        const auto at = typed.find(flag);
+        Check(at != std::string::npos, "replaceTaskbar is written when set");
+        if (at != std::string::npos) typed.replace(at, flag.size(), "\"replaceTaskbar\":\"true\"");
+        Check(!Decode(typed, reopened, key), "replaceTaskbar must be a boolean");
+        old.replaceTaskbar = false;
         // Minimized-window thumbnails are appended later; the control center moves back to the end.
         auto withWindows = DockItemsFor(old, {}, {}, key);
         withWindows.push_back({Kind::Window, "C:/Apps/a.exe", "A", false});

@@ -6,6 +6,7 @@
 #include "platform/windows/diagnostics/runtime_log.h"
 #include "platform/windows/dock/dock_sources.h"
 #include "platform/windows/dock/dock_summon_edge.h"
+#include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/shell_location.h"
 #include "platform/windows/dock/dock_window.h"
 #include "platform/windows/dock/launchpad_window.h"
@@ -52,6 +53,11 @@ constexpr UINT_PTR SettleTimer = 0x7b2, PollTimer = 0x7b3, PrepareTimer = 0x7b4;
 constexpr UINT_PTR EdgeSummonTimer = 0x7b8;
 constexpr UINT_PTR MotionTimer = 0x7b9;
 constexpr UINT EdgeSummonDwellMs = 150;
+// A Dock raised from the screen edge returns to the desktop layer once the
+// pointer has stayed away from it for this long.
+constexpr UINT_PTR SummonLeaveTimer = 0x7c8;
+constexpr UINT SummonLeaveMs = 450;
+constexpr LONG SummonLeaveMargin = 56;
 constexpr int SummonHotkeyId = 0x7b6;
 // LumeWidgetMenu command codes for the Dock menus.
 enum Command : UINT {
@@ -213,6 +219,7 @@ struct DockSession::Impl {
     HWINEVENTHOOK hook = nullptr, minimizeHook = nullptr;
     HHOOK summonMouseHook = nullptr;
     bool summonCapturing = false, summoned = false, summonHotkeyRegistered = false;
+    bool edgeSummoned = false, summonLeaving = false;
     DockSummonEdge summonEdge;
     std::optional<std::size_t> pendingEdgeSummon;
     ULONGLONG edgeSummonAt = 0;
@@ -492,10 +499,6 @@ struct DockSession::Impl {
             if (!files.Exists(path)) continue;
             if (files.ReadBounded(path, dock::MaxPreferencesBytes, text) && dock::Decode(text, prefs, pathKey)) {
                 load = path == options.preferencesPath ? "loaded" : "recovered";
-                if (prefs.summonMode == dock::SummonMode::Edge) {
-                    prefs.summonMode = dock::SummonMode::Shortcut;
-                    Save(prefs);
-                }
                 return;
             }
             load = "failed";
@@ -592,7 +595,7 @@ struct DockSession::Impl {
             {"animateClose",prefs.animateClose},{"animationDuration",prefs.animationDuration}, {"iconScale", prefs.iconScale},
             {"reflectionRatio", prefs.reflectionRatio}, {"reflectionTransparency", prefs.reflectionTransparency},
             {"systemTray", dock::SystemTrayAvailable && prefs.controlCenter},
-            {"showNotificationArea", prefs.showNotificationArea},
+            {"showNotificationArea", prefs.showNotificationArea}, {"replaceTaskbar", prefs.replaceTaskbar},
             {"summonEnabled",prefs.summonEnabled}, {"summonShortcutCode",prefs.summonShortcutCode},
             {"summonMode",dock::SummonModeName(prefs.summonMode)},
             {"summonHotkeyRegistered",summonHotkeyRegistered},
@@ -810,8 +813,53 @@ struct DockSession::Impl {
         if (encoded & 8) modifiers |= MOD_WIN;
         summonHotkeyRegistered = RegisterHotKey(helper, SummonHotkeyId, modifiers, code % 256) != FALSE;
     }
+    // The Dock with a margin, extended to its screen edge so that travelling
+    // from the edge to the icons never counts as leaving.
+    bool NearSummonedDock(POINT point) const {
+        if (summonedSlot >= docks.size() || summonedSlot >= projected.size()) return true;
+        RECT area = docks[summonedSlot]->ScreenBounds();
+        InflateRect(&area, SummonLeaveMargin, SummonLeaveMargin);
+        const auto& screen = projected[summonedSlot].bounds;
+        switch (prefs.edge) {
+        case dock::Edge::Bottom: area.bottom = screen.bottom; break;
+        case dock::Edge::Top: area.top = screen.top; break;
+        case dock::Edge::Left: area.left = screen.left; break;
+        case dock::Edge::Right: area.right = screen.right; break;
+        }
+        return PtInRect(&area, point) != FALSE;
+    }
+    // A fullscreen foreground window (a game, a video) owns the whole screen:
+    // its bottom edge must stay its own. Ordinary maximized windows do not
+    // count, so the Dock is still reachable under a maximized browser.
+    bool FullscreenForeground(std::size_t slot) const {
+        const auto state = window_layer::ReadContext();
+        if (state.exclusive || state.allDisplays) return true;
+        const auto& screen = projected[slot].bounds;
+        return std::any_of(state.fullscreen.begin(), state.fullscreen.end(),
+            [&](const RECT& display) { return window_layer::Intersects(display, screen); });
+    }
+    void SummonLeaveTick() {
+        KillTimer(helper, SummonLeaveTimer);
+        summonLeaving = false;
+        if (!summoned || !edgeSummoned) return;
+        POINT cursor{};
+        if (!GetCursorPos(&cursor) || NearSummonedDock(cursor)) return;
+        // Stay while the user is still working with the Dock: a drag, one of
+        // its menus or previews under the pointer, or an open launchpad.
+        bool busy = false;
+        for (const auto button : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON}) busy = busy || GetAsyncKeyState(button) < 0;
+        DWORD pid = 0;
+        if (const HWND hit = WindowFromPoint(cursor)) GetWindowThreadProcessId(hit, &pid);
+        busy = busy || pid == GetCurrentProcessId();
+        for (const HWND popup : {launchpad.Handle(), collectionPopup.Handle(), controlCenter.Handle()})
+            busy = busy || (popup && IsWindowVisible(popup));
+        if (busy) { summonLeaving = SetTimer(helper, SummonLeaveTimer, SummonLeaveMs, nullptr) != 0; return; }
+        EndSummon();
+    }
     void EndSummon() {
         CancelEdgeSummon();
+        if (summonLeaving && helper) KillTimer(helper, SummonLeaveTimer);
+        summonLeaving = edgeSummoned = false;
         const bool wasSummoned = summoned;
         summoned = false;
         if (!WantsEdgeSummon()) ReleaseSummonMouseHook();
@@ -844,7 +892,7 @@ struct DockSession::Impl {
         POINT cursor{};
         if (!WantsEdgeSummon() || slot >= projected.size() ||
             !GetCursorPos(&cursor) || !DockSummonEdge::AtEdge(cursor, projected[slot], prefs.edge) ||
-            !CurrentDesktopAcceptsInput() || ExplorerTaskbarAt(cursor) ||
+            !CurrentDesktopAcceptsInput() || ExplorerTaskbarAt(cursor) || FullscreenForeground(slot) ||
             (summoned && docks[summonedSlot]->IsTemporarilySummoned())) {
             CancelEdgeSummon();
             return;
@@ -859,7 +907,12 @@ struct DockSession::Impl {
         }
         CancelEdgeSummon();
         summoned = false;
-        RaiseDock(slot, false);
+        // Raise it the way the shortcut does. Without the bypass the layer
+        // policy turns the topmost request into a no-op and the Dock stays
+        // under the window that covers it. Fullscreen windows and games were
+        // already ruled out above (FullscreenForeground, WantsEdgeSummon).
+        RaiseDock(slot, true);
+        edgeSummoned = summoned;
     }
     bool HitSummonedDock(POINT point) const {
         // The icon window includes transparent room for enlarged icons. Use
@@ -884,6 +937,8 @@ struct DockSession::Impl {
                 if (slot && !self->pendingEdgeSummon &&
                     (!self->summoned || !self->docks[self->summonedSlot]->IsTemporarilySummoned()) &&
                     PostMessageW(self->helper, EdgeSummonRequested, 0, 0)) self->pendingEdgeSummon = slot;
+                if (self->summoned && self->edgeSummoned && !self->summonLeaving && !self->NearSummonedDock(mouse.pt))
+                    self->summonLeaving = SetTimer(self->helper, SummonLeaveTimer, SummonLeaveMs, nullptr) != 0;
             } else if (click && self->summoned && !self->HitSummonedDock(mouse.pt)) {
                 PostMessageW(self->helper, SummonedDockDismissed, 0, 0);
             } else if (click && self->pendingEdgeSummon) {
@@ -969,6 +1024,7 @@ struct DockSession::Impl {
         if (self && message == WM_HOTKEY && w == SummonHotkeyId) { self->BeginShortcutSummon(); return 0; }
         if (self && message == EdgeSummonRequested) { self->BeginEdgeSummon(false); return 0; }
         if (self && message == WM_TIMER && w == EdgeSummonTimer) { self->BeginEdgeSummon(true); return 0; }
+        if (self && message == WM_TIMER && w == SummonLeaveTimer) { self->SummonLeaveTick(); return 0; }
         if (self && message == SummonedDockDismissed) { self->EndSummon(); return 0; }
         if (self && message == DockShellMenuResultMessage) {
             if (l >= 0 && l <= static_cast<LPARAM>(DockShellMenuAction::Reveal))
@@ -1963,6 +2019,8 @@ struct DockSession::Impl {
             case PageCommand::DockSystemTrayOff: next.controlCenter = false; break;
             case PageCommand::DockNotificationAreaOn: next.showNotificationArea = true; break;
             case PageCommand::DockNotificationAreaOff: next.showNotificationArea = false; break;
+            case PageCommand::DockReplaceTaskbarOn: next.replaceTaskbar = true; break;
+            case PageCommand::DockReplaceTaskbarOff: next.replaceTaskbar = false; break;
             case PageCommand::DockSummonEnable: next.summonEnabled = true; break;
             case PageCommand::DockSummonDisable: next.summonEnabled = false; break;
             case PageCommand::DockSummonShortcutMode: next.summonMode = dock::SummonMode::Shortcut; break;

@@ -14,6 +14,11 @@ Preferences Controller::Effective() const {
     if (autoHideDemand_ || trayReveal_) {
         // Temporary visibility never changes preferences or starts transparency.
         if (!value.enabled) { value.enabled = true; value.transparentTaskbar = false; }
+        // The Dock stands in for the taskbar. Plain auto-hide would still slide
+        // the taskbar over the Dock at the screen edge, so a demand hides it
+        // completely unless the user already chose their own hiding behaviour.
+        if (autoHideDemand_ && !(record_.preferences.enabled && record_.preferences.autoHideTaskbar))
+            value.hideBehavior = HideBehavior::FullyHidden;
         value.autoHideTaskbar = !trayReveal_;
     }
     return value;

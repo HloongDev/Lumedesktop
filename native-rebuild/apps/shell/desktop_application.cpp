@@ -1254,7 +1254,21 @@ struct DesktopApplication::State {
         }
         return idle;
     }
+    // "Replace the taskbar" in the Dock settings: once the Dock is on screen
+    // the taskbar is hidden completely, which also returns its strip of the
+    // work area to maximized windows. The demand starts only after the Dock
+    // really runs, so a Dock that fails to start never leaves the user without
+    // either bar, and it ends only when the option or the Dock is turned off:
+    // fullscreen suppression or a covering window must not flip the work area
+    // back and forth.
+    void SyncDockTaskbar(){
+        if(!ran||exiting||options.verification)return;
+        const bool enabled=dock.Snapshot().enabled&&dock.Snapshot().replaceTaskbar;
+        const bool demand=enabled&&(dockTaskbarDemand||dock.Running());
+        if(demand!=dockTaskbarDemand&&taskbar.RequireAutoHide(demand))dockTaskbarDemand=demand;
+    }
     void DrainPendingWork(){
+        SyncDockTaskbar();
         if (!exiting && appliedGameIdle!=desiredGameIdle) {
             appliedGameIdle=desiredGameIdle;
             dock.SetGameIdle(appliedGameIdle);
@@ -1419,6 +1433,7 @@ struct DesktopApplication::State {
                 " visible="+std::to_string(IsWindowVisible(window)!=FALSE));
         };
         lifecycle.Restore();
+        SyncDockTaskbar();
         // Capture initial state only when the diagnostics feature is enabled.
         if constexpr(diagnostics::FeatureEnabled)for(const auto& snapshot:{clock.State(),calendar.State(),performance.State(),spectrum.State(),
             almanac.State(),todayTodo.State(),weather.State(),organizer.State(),dock.State(),desktopIcons.State(),
@@ -1557,6 +1572,7 @@ struct DesktopApplication::State {
     ULONGLONG lastDiagnosticNotice=0;
     bool openDiagnosticsOnNext=false;
     ULONGLONG dockNotRunningSince=0;
+    bool dockTaskbarDemand=false;
     bool radialShortcutSettings=false;
     std::string islandSettingsSection;
     DWORD thread=0;

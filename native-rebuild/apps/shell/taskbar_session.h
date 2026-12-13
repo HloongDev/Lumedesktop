@@ -15,6 +15,9 @@ public:
     bool Restore();
     bool Apply(taskbar::Preferences);
     bool RevealForTray();
+    // Hides the taskbar completely while the Dock stands in for it, without
+    // changing the saved taskbar preferences; false hands control back.
+    bool RequireAutoHide(bool);
     taskbar::Preferences Preferences() const;
     std::wstring State() const;
     bool Running() const;
