@@ -24,8 +24,16 @@ foreach ($bits in $bitsList) {
     $machine = if ($bits -eq '32') { 'x86' } else { 'x64' }
     $testing = if ($IncludeVerification) { 'ON' } else { 'OFF' }
     $targets = if ($IncludeVerification) { 'LumeMinimizeHost lume-minimize-animation-runtime-test' } else { 'LumeMinimizeHost' }
-    $command = '""{0}" {1} >nul && set "VSLANG=1033" && cmake -S "{2}" -B "{3}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING={4} && cmake --build "{3}" --target {5} --parallel 2"' -f $vcvars,$machine,$source,$build,$testing,$targets
-    & $env:COMSPEC /d /s /c $command *> $buildLog
+    # Run through a script file: Windows PowerShell 5.1 re-quotes a native
+    # argument containing embedded quotes, which split "C:\Program Files...".
+    # cmd redirects the log itself; under 5.1 any native stderr line (vcvars
+    # warnings) redirected by PowerShell is a terminating error with Stop.
+    $command = 'call "{0}" {1} >nul && set "VSLANG=1033" && cmake -S "{2}" -B "{3}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING={4} && cmake --build "{3}" --target {5} --parallel 2' -f $vcvars,$machine,$source,$build,$testing,$targets
+    $script = Join-Path $output "minimize-host-build-$bits.cmd"
+    # UTF-8 without BOM plus code page 65001 keeps non-ASCII build paths intact.
+    [IO.File]::WriteAllText($script, "@echo off`r`nchcp 65001 >nul`r`n$command`r`nexit /b %ERRORLEVEL%`r`n",
+        (New-Object Text.UTF8Encoding $false))
+    & $env:COMSPEC /d /s /c "`"`"$script`" > `"$buildLog`" 2>&1`""
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $buildLog -Tail 50
         throw "Minimize animation $bits-bit build failed. Full log: $buildLog"
