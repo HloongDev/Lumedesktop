@@ -444,6 +444,43 @@ void Scenario(){
     Check(!desktop_level::Above(widget,app),"application below a raised desktop remains a ceiling");
     for(HWND h:{widget,app,view,host})DestroyWindow(h);
 }
+void BackgroundExplorerShowScenario(){
+    // A folder window opened from a background Lume context (a picker dialog,
+    // an organizer item) can be created without the foreground right: Windows
+    // puts it at the bottom of the z-order, under the desktop widgets, and no
+    // EVENT_SYSTEM_FOREGROUND fires for it. The Watcher's Explorer event hook
+    // must restack the desktop layer when such a window appears.
+    using namespace window_layer;
+    constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+    Context next;
+    contextReader=[&]{return next;};
+    desktop_level::desktopPlacementAnchor.Reset();
+    HWND host=Make(L"LumePolicyBackgroundDesktop",{0,0,800,600});
+    HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    HWND widget=Make(L"LumeNativeDesktopBackgroundWidget",{30,30,230,200});
+    Check(Register(widget,Kind::Desktop),"register background explorer fixture widget");
+    Start();SetWindowPos(host,HWND_BOTTOM,0,0,0,0,flags);
+    next.foreignForeground=false;
+    desktop_level::Place(widget,true);Pump();
+    Check(IsWindowVisible(widget),"widget rests above the desktop host before the folder opens");
+    // The folder window, spawned without foreground rights, lands at the very
+    // bottom of the z-order — below the widget.
+    HWND folder=Make(L"CabinetWClass",{40,40,400,300},0,nullptr,WS_POPUP|WS_VISIBLE);
+    SetWindowPos(folder,HWND_BOTTOM,0,0,0,0,flags);
+    Check(desktop_level::Above(widget,folder),"fixture reproduces the folder below the widget");
+    // Simulate the Watcher receiving EVENT_OBJECT_SHOW for the folder window:
+    // the same path desktop_level::Watcher::Event takes for a visible
+    // Explorer top-level window — Refresh() (policy recapture) then a restack
+    // of the widget (fixture windows use DefWindowProc, so the posted
+    // Message() is handled explicitly as the widget window would).
+    Refresh();Pump();
+    desktop_level::Place(widget,false);Pump();
+    Check(!desktop_level::Above(widget,folder)&&desktop_level::Above(folder,widget),
+        "a folder window shown below the widgets is recognized and the widget sinks under it");
+    Check(IsWindowVisible(widget),"the widget remains visible under the folder window");
+    for(HWND h:{folder,widget,view,host})DestroyWindow(h);
+    Stop();contextReader={};
+}
 void DesktopRestoreScenario(){
     using namespace window_layer;
     constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
@@ -615,7 +652,7 @@ int main(){
     wchar_t name[80]{};swprintf_s(name,L"LumeLayerPolicy-%lu",GetCurrentProcessId());
     HDESK desktop=CreateDesktopW(name,nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if(!desktop)return 2;
-    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
+    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();BackgroundExplorerShowScenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
     if(!failures)std::puts("PASS isolated display policy: fullscreen, multimonitor, families, late callbacks and application ceilings");
     return failures?1:0;
 }
