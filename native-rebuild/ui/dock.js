@@ -41,12 +41,13 @@ export function validDockState(message) {
   const keys=['version','type','enabled','running','material','reflection','systemTray',
     'iconScale','position','bottomOffset','iconSpacing','pinned','added',
     'materialStatus','loadStatus','error','result','saved'];
-  const optional=['screen','screenCount','screenNames','reflectionRatio','reflectionTransparency','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','animationDuration','showStartMenu','launchpadEnabled','edge','showNotificationArea','summonEnabled','summonMode','summonShortcutCode','summonHotkeyRegistered','visibleItems','layersVisible','missingIcons','iconCachePaths','launchpadScale','launchpadIconScale','launchpadMaximized','launchpadRemoved','positionMode','positionOffset'];
+  const optional=['screen','screenCount','screenNames','reflectionRatio','reflectionTransparency','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','animationDuration','showStartMenu','launchpadEnabled','edge','showNotificationArea','replaceTaskbar','summonEnabled','summonMode','summonShortcutCode','summonHotkeyRegistered','visibleItems','layersVisible','missingIcons','iconCachePaths','launchpadScale','launchpadIconScale','launchpadMaximized','launchpadRemoved','positionMode','positionOffset'];
   return !!message&&typeof message==='object'&&!Array.isArray(message)&&
     keys.every(key=>Object.hasOwn(message,key))&&Object.keys(message).every(key=>keys.includes(key)||optional.includes(key))&&
     message.version===1&&message.type==='dock-state'&&
     ['enabled','running','saved','reflection','systemTray'].every(key=>typeof message[key]==='boolean')&&
     (!Object.hasOwn(message,'showNotificationArea')||typeof message.showNotificationArea==='boolean')&&
+    (!Object.hasOwn(message,'replaceTaskbar')||typeof message.replaceTaskbar==='boolean')&&
     (message.screen===undefined||inRange(message.screen,0,64))&&
     (message.screenCount===undefined||inRange(message.screenCount,0,64))&&
     (!Object.hasOwn(message,'screenNames')||validScreenNames(message.screenNames,message.screenCount))&&
@@ -96,7 +97,15 @@ export function dockSummonShortcutFromEvent(event) {
 }
 
 const summonLabel=code=>shortcutLabel(code)||t('点击设置快捷键','Click to set shortcut');
-const usesSummonShortcut=dock=>dock.summonEnabled;
+const usesSummonShortcut=dock=>dock.summonEnabled&&(dock.summonMode??dockSummonModeDefault)!=='edge';
+const summonModes=()=>[['shortcut',t('快捷键','Shortcut')],['edge',t('屏幕边缘','Screen edge')]];
+function summonModeRow(state){
+  const {summonEnabled}=state.dock, mode=state.dock.summonMode??dockSummonModeDefault, disabled=busy(state)||!summonEnabled;
+  return `<div class="setting-row dock-display-row" data-dock-summon-mode-row${summonEnabled?'':' hidden'}><span id="dock-summon-mode-label">${t('唤出方式','Summon with')}</span>`+
+    `<div class="island-appearance__segments" role="group" aria-labelledby="dock-summon-mode-label">${summonModes().map(([value,label])=>
+      `<button type="button" data-dock-summon-mode="${value}" aria-pressed="${mode===value}" ${disabled?'disabled':''}>${label}</button>`).join('')}</div></div>`+
+    `<p data-dock-summon-edge-hint${summonEnabled&&mode==='edge'?'':' hidden'}>${t('窗口盖住 Dock 时，把鼠标移到 Dock 所在的屏幕边缘即可唤出；移开后自动收起。全屏游戏和全屏视频中不会唤出。','When a window covers the Dock, move the pointer to the Dock’s screen edge to bring it up; it goes back when the pointer leaves. It stays away in fullscreen games and videos.')}</p>`;
+}
 const summonConflict=state=>state.dock.enabled&&usesSummonShortcut(state.dock)&&state.dock.summonShortcutCode&&
   !busy(state)&&state.dock.summonHotkeyRegistered===false?t('快捷键不可用，请换一组','Shortcut unavailable. Choose another.') : '';
 function summonShortcutRow(state){
@@ -252,9 +261,11 @@ export function dockPage(state,tab='dock') {
     `<div class="setting-row dock-display-row" data-dock-running-style${state.dock.showRunning===false?' hidden':''}><span id="dock-running-style-label">${t('显示方式','Display style')}</span><div class="island-appearance__segments" role="group" aria-labelledby="dock-running-style-label">${[[false,t('图标','Icon')],[true,t('预览','Preview')]].map(([preview,label])=>
       `<button type="button" data-dock-running-preview="${preview}" aria-pressed="${preview===(state.dock.runningPreview??false)}" ${disabled?'disabled':''}>${label}</button>`).join('')}</div></div>`+
     (systemTrayAvailable?`<div class="setting-row"><label>${t('控制中心','Control center')}</label>${toggle(state.dock.systemTray,t('控制中心','Control center'),'dock-system-tray',disabled)}</div>`:'')+
-    `<div class="setting-row"><label>${t('系统托盘','System tray')}</label>${toggle(state.dock.showNotificationArea??true,t('系统托盘','System tray'),'dock-show-notification-area',disabled)}</div>`,t('显示','Display'))+
+    `<div class="setting-row"><label>${t('系统托盘','System tray')}</label>${toggle(state.dock.showNotificationArea??true,t('系统托盘','System tray'),'dock-show-notification-area',disabled)}</div>`+
+    `<div class="setting-row"><label>${t('接管系统任务栏','Replace the Windows taskbar')}</label>${toggle(state.dock.replaceTaskbar??false,t('接管系统任务栏','Replace the Windows taskbar'),'dock-replace-taskbar',disabled)}</div>`+
+    `<p data-dock-replace-taskbar-hint>${t('开启后完全隐藏 Windows 任务栏，最大化窗口可以铺满整个屏幕；关闭 Dock 或退出 Lume 时恢复。','Hides the Windows taskbar completely so maximized windows fill the screen. It returns when the Dock is turned off or Lume exits.')}</p>`,t('显示','Display'))+
     settingsGroup(`<div class="setting-row"><label>${t('启用唤出','Enable summon')}</label>${toggle(state.dock.summonEnabled,t('Dock 栏唤出','Summon Dock'),'dock-summon-enabled',disabled)}</div>`+
-    summonShortcutRow(state),t('Dock 栏唤出','Summon Dock'))+
+    summonModeRow(state)+summonShortcutRow(state),t('Dock 栏唤出','Summon Dock'))+
     settingsReset('dock-reset',disabled,{currentStyle:true}):
     `<div class="settings-details"><h3>${t('功能说明','About the Dock')}</h3>`+
     `<p>${t('启动台显示桌面上的图标（桌面本身不变），可以搜索，也可以用“添加”加入文件和文件夹。将运行区图标拖过分隔线，松开即可固定到应用区的对应位置。也可以右键固定或移除图标。','The launchpad shows your desktop icons (the desktop itself is unchanged); search them or use Add for files and folders. Drag a running app across the divider and drop it where you want to pin it. You can also right-click to pin or unpin.')}</p></div>`;
@@ -359,6 +370,20 @@ export function syncDockControls(root,state) {
     button.classList.toggle('checked',state.dock.summonEnabled);
     button.setAttribute('aria-checked',String(state.dock.summonEnabled));syncSettingsControlBusy(button,disabled);
   });
+  root.querySelectorAll('[data-action="dock-replace-taskbar"]').forEach(button=>{
+    const replaced=state.dock.replaceTaskbar??false;
+    button.classList.toggle('checked',replaced);
+    button.setAttribute('aria-checked',String(replaced));syncSettingsControlBusy(button,disabled);
+  });
+  const summonMode=state.dock.summonMode??dockSummonModeDefault;
+  const modeRow=root.querySelector('[data-dock-summon-mode-row]');
+  if(modeRow)modeRow.hidden=!state.dock.summonEnabled;
+  root.querySelectorAll('[data-dock-summon-mode]').forEach(button=>{
+    button.setAttribute('aria-pressed',String(button.dataset.dockSummonMode===summonMode));
+    syncSettingsControlBusy(button,disabled||!state.dock.summonEnabled);
+  });
+  const edgeHint=root.querySelector('[data-dock-summon-edge-hint]');
+  if(edgeHint)edgeHint.hidden=!(state.dock.summonEnabled&&summonMode==='edge');
   const shortcutRow=root.querySelector('.dock-summon-shortcut-row');
   if(shortcutRow)shortcutRow.hidden=!usesSummonShortcut(state.dock);
   const status=root.querySelector('[data-settings-scope="dock"] .status');

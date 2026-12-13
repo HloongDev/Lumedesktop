@@ -233,14 +233,26 @@ int main() {
         // A Lume surface may demand auto-hide independently of taskbar preferences.
         Files demandFiles; RecordStore demandStore(demandFiles);
         Port win11; win11.files = &demandFiles; win11.mode = Mode::Windows11X64;
+        Visibility demandWindow; demandWindow.window = 301; demandWindow.process = 20; demandWindow.processCreated = 30;
+        win11.visibility = {demandWindow};
         Controller c(demandStore, "taskbar.json", win11);
         c.SetAutoHideDemand(true);
         Check(c.Tick() && win11.autoHide && win11.starts == 0 && c.Snapshot().active &&
               !c.Snapshot().preferences.enabled,
               "demand alone hides the taskbar without starting transparency or enabling the module");
+        Check(win11.fullyHidden && c.Snapshot().fullyHidden &&
+              c.Snapshot().preferences.hideBehavior == HideBehavior::AutoHide,
+              "a demand hides the taskbar completely without changing the saved behaviour");
         c.SetAutoHideDemand(false);
-        Check(c.Tick() && !win11.autoHide && !c.Snapshot().active && !c.Snapshot().pendingRecovery,
+        Check(c.Tick() && !win11.autoHide && !win11.fullyHidden && !c.Snapshot().active && !c.Snapshot().pendingRecovery,
               "withdrawn demand restores the original visible taskbar");
+        Preferences own; own.enabled = true; own.autoHideTaskbar = true; own.transparentTaskbar = false;
+        c.SetAutoHideDemand(true);
+        Check(c.Apply(own) && win11.autoHide && !win11.fullyHidden && !c.Snapshot().fullyHidden,
+              "a demand keeps the hiding behaviour the user chose themselves");
+        own.enabled = false; own.autoHideTaskbar = false;
+        c.SetAutoHideDemand(false);
+        Check(c.Apply(own) && !win11.autoHide, "disabling the module without a demand shows the taskbar again");
         Preferences visible; visible.enabled = true; visible.autoHideTaskbar = false;
         c.SetAutoHideDemand(true);
         Check(c.Apply(visible) && win11.autoHide && win11.starts == 1,
@@ -249,6 +261,7 @@ int main() {
         Check(c.Tick() && !win11.autoHide && win11.core, "user preference applies again once demand ends");
         Files hiddenFiles; RecordStore hiddenStore(hiddenFiles);
         Port classic; classic.files = &hiddenFiles; classic.autoHide = true;
+        classic.visibility = {demandWindow};
         Controller restored(hiddenStore, "taskbar.json", classic);
         restored.SetAutoHideDemand(true);
         Check(restored.Tick() && restored.Shutdown() && classic.autoHide,

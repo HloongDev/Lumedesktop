@@ -209,8 +209,8 @@ struct TaskbarRuntime::Impl {
                 if (state.running && state.mode == taskbar::Mode::Classic && state.preferences.enabled &&
                     state.preferences.transparentTaskbar)
                     due = GetTickCount64() + ClassicMaintainMs;
-                if (state.running && state.preferences.enabled && state.preferences.autoHideTaskbar &&
-                    state.preferences.hideBehavior == taskbar::HideBehavior::FullyHidden)
+                if (state.fullyHidden || (state.running && state.preferences.enabled && state.preferences.autoHideTaskbar &&
+                    state.preferences.hideBehavior == taskbar::HideBehavior::FullyHidden))
                     due = GetTickCount64() + ClassicMaintainMs;
                 // Periodic readback also covers an external change without a
                 // shell event, without retrying terminal transparency failures.

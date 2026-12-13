@@ -48,7 +48,7 @@ struct Probe {
         visibleItems=state.value("visibleItems",std::size_t{0});pinnedCount=state.value("pinned",std::size_t{0});
         ++snapshots;
         if(acrylicOnly&&state.value("saved",false)&&state.value("material","")=="acrylic")acrylicSaved=true;
-        if(summonOnly&&state.value("saved",false)&&state.value("summonMode",std::string{})=="shortcut"&&
+        if(summonOnly&&state.value("saved",false)&&state.value("summonMode",std::string{})=="edge"&&
            !state.value("summonEnabled",true))summonFinished=true;
         if(phase==0&&!state.value("saved",false)&&showRunning)initialDefault=true;
         if(phase==2&&!state.value("saved",false)&&!showRunning)reopenedDisabled=true;
@@ -88,9 +88,9 @@ struct Probe {
             if(app->ManagerReady()&&summonFinished){
                 const auto stored=Read(preferences);
                 Check(stored.is_object()&&!stored.value("summonEnabled",true)&&
-                    stored.value("summonMode",std::string{"shortcut"})=="shortcut"&&
+                    stored.value("summonMode",std::string{"shortcut"})=="edge"&&
                     stored.value("summonShortcutCode",1)==0,
-                    "legacy edge mode is persisted as shortcut while preserving its shortcut value");
+                    "a saved edge mode survives loading and turning summon off, with its shortcut value");
                 phase=3;app->Exit();
             }
             return;
@@ -186,8 +186,11 @@ int main(int argc,char** argv){
         const modes=section.querySelector('[data-dock-summon-mode-row]');
         const hint=section.querySelector('[data-dock-summon-edge-hint]');
         const shortcut=section.querySelector('.dock-summon-shortcut-row');
-        if(modes||hint||!shortcut||!summon||summon.disabled||summon.getAttribute('aria-disabled')==='true')return;
-        if(!clicked&&summon.getAttribute('aria-checked')==='true'&&!shortcut.hidden){
+        const edge=modes?.querySelector('[data-dock-summon-mode="edge"]');
+        if(!edge||!hint||!shortcut||!summon||summon.disabled||summon.getAttribute('aria-disabled')==='true')return;
+        // The saved edge mode is shown as selected, with its hint and no shortcut field.
+        if(!clicked&&summon.getAttribute('aria-checked')==='true'&&edge.getAttribute('aria-pressed')==='true'&&
+           !modes.hidden&&!hint.hidden&&shortcut.hidden){
           clicked=true;summon.click();
         }
       };
@@ -221,7 +224,7 @@ int main(int argc,char** argv){
         return passed?0:1;
     }
     if(probe.summonOnly){
-        Check(result==0&&probe.phase==3&&probe.summonFinished,"legacy edge mode returns to the shortcut-only summon settings");
+        Check(result==0&&probe.phase==3&&probe.summonFinished,"saved edge mode is offered by the summon settings and kept");
         Check(!DockWindow()&&!app.ManagerHandle(),"application exit releases Dock and manager windows");
         return passed?0:1;
     }
