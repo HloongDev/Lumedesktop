@@ -42,28 +42,96 @@ std::wstring ImagePath(DWORD pid) {
     path.resize(size);
     return path;
 }
-std::wstring HostedSettings(HWND frame, DWORD hostPid) {
-    if (WindowsSettingsImage().empty()) return {};
-    // A minimized Settings frame retains its AppUserModelID even when Windows
-    // detaches the CoreWindow and suspends the app.
+std::wstring WindowTitle(HWND window) {
+    const int length = GetWindowTextLengthW(window);
+    if (length <= 0) return {};
+    std::wstring text(static_cast<std::size_t>(length) + 1, L'\0');
+    const int copied = GetWindowTextW(window, text.data(), static_cast<int>(text.size()));
+    text.resize(copied > 0 ? static_cast<std::size_t>(copied) : 0);
+    return text;
+}
+std::wstring AppUserModelId(HWND window) {
     Microsoft::WRL::ComPtr<IPropertyStore> properties;
-    if (SUCCEEDED(SHGetPropertyStoreForWindow(frame, IID_PPV_ARGS(&properties)))) {
-        PROPVARIANT id{};
-        const bool settings = SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &id)) &&
-            id.vt == VT_LPWSTR && id.pwszVal && _wcsicmp(id.pwszVal, WindowsSettingsAppId) == 0;
-        PropVariantClear(&id);
-        if (settings) return WindowsSettingsImage();
+    std::wstring id;
+    if (SUCCEEDED(SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(&properties)))) {
+        PROPVARIANT value{};
+        if (SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &value))) {
+            if (value.vt == VT_LPWSTR && value.pwszVal) id = value.pwszVal;
+            PropVariantClear(&value);
+        }
     }
-    struct Search { DWORD host; bool found = false; } search{hostPid};
+    return id;
+}
+std::wstring HostedImage(HWND frame, DWORD hostPid) {
+    const auto appId = AppUserModelId(frame);
+    if (!WindowsSettingsImage().empty() && !appId.empty() &&
+        _wcsicmp(appId.c_str(), WindowsSettingsAppId) == 0)
+        return WindowsSettingsImage();
+    // Most UWP frames expose the app's own CoreWindow as a child. Minimized
+    // frames detach it, so remember what the frame was and also look for the
+    // detached top-level CoreWindow with the same title.
+    static std::map<std::wstring, std::wstring> remembered;
+    struct Search { DWORD host; std::wstring image; } search{hostPid, {}};
     EnumChildWindows(frame, [](HWND child, LPARAM data) -> BOOL {
         auto& result = *reinterpret_cast<Search*>(data);
+        wchar_t class_name[64]{};
+        GetClassNameW(child, class_name, ARRAYSIZE(class_name));
+        if (_wcsicmp(class_name, L"Windows.UI.Core.CoreWindow") != 0) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(child, &pid);
+        if (!pid || pid == result.host) return TRUE;
+        auto image = ImagePath(pid);
+        if (image.empty()) return TRUE;
+        result.image = std::move(image);
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&search));
+    if (!search.image.empty()) {
+        if (!appId.empty()) {
+            if (remembered.size() > 512) remembered.clear();
+            remembered[appId] = search.image;
+        }
+        return search.image;
+    }
+    if (!appId.empty()) {
+        const auto found = remembered.find(appId);
+        if (found != remembered.end()) return found->second;
+    }
+    const auto title = WindowTitle(frame);
+    if (!title.empty()) {
+        struct Top { std::wstring title, image; } top{title, {}};
+        EnumWindows([](HWND window, LPARAM data) -> BOOL {
+            auto& result = *reinterpret_cast<Top*>(data);
+            wchar_t class_name[64]{};
+            GetClassNameW(window, class_name, ARRAYSIZE(class_name));
+            if (_wcsicmp(class_name, L"Windows.UI.Core.CoreWindow") != 0) return TRUE;
+            const auto text = WindowTitle(window);
+            if (text.empty() || _wcsicmp(text.c_str(), result.title.c_str()) != 0) return TRUE;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(window, &pid);
+            if (!pid) return TRUE;
+            result.image = ImagePath(pid);
+            return result.image.empty() ? TRUE : FALSE;
+        }, reinterpret_cast<LPARAM>(&top));
+        if (!top.image.empty()) {
+            if (!appId.empty()) {
+                if (remembered.size() > 512) remembered.clear();
+                remembered[appId] = top.image;
+            }
+            return top.image;
+        }
+    }
+    // A minimized Settings frame retains its AppUserModelID even when Windows
+    // detaches the CoreWindow and suspends the app.
+    struct Settings { DWORD host; bool found = false; } settings{hostPid};
+    EnumChildWindows(frame, [](HWND child, LPARAM data) -> BOOL {
+        auto& result = *reinterpret_cast<Settings*>(data);
         DWORD pid = 0;
         GetWindowThreadProcessId(child, &pid);
         if (!pid || pid == result.host || _wcsicmp(ImagePath(pid).c_str(), WindowsSettingsImage().c_str()) != 0) return TRUE;
         result.found = true;
         return FALSE;
-    }, reinterpret_cast<LPARAM>(&search));
-    return search.found ? WindowsSettingsImage() : std::wstring{};
+    }, reinterpret_cast<LPARAM>(&settings));
+    return settings.found ? WindowsSettingsImage() : std::wstring{};
 }
 std::wstring Description(const std::wstring& path) {
     DWORD ignored = 0;
@@ -183,14 +251,15 @@ std::vector<Window> Windows() {
         if (found == state.second->end()) found = state.second->emplace(pid, ImagePath(pid)).first;
         const auto& process = found->second;
         const bool hosted = _wcsicmp(std::filesystem::path(process).filename().c_str(), L"ApplicationFrameHost.exe") == 0;
-        const auto image = hosted ? HostedSettings(window, pid) : process;
+        const auto image = hosted ? HostedImage(window, pid) : process;
         if (image.empty()) return TRUE;
         const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(image));
         if (!normalized) return TRUE;
         const bool explorer = _wcsicmp(std::filesystem::path(image).filename().c_str(), L"explorer.exe") == 0;
         wchar_t name[64]{};
         if (explorer) GetClassNameW(window, name, ARRAYSIZE(name));
-        state.first->push_back({window, PathKey(*normalized), *normalized, {},
+        const auto title = hosted ? OrganizerUtf8(WindowTitle(window)) : std::string{};
+        state.first->push_back({window, PathKey(*normalized), *normalized, title,
                                 explorer && (wcscmp(name, L"CabinetWClass") == 0 || wcscmp(name, L"ExploreWClass") == 0)});
         return TRUE;
     }, reinterpret_cast<LPARAM>(&context));
