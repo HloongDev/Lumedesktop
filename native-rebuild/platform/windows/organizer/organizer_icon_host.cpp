@@ -10,7 +10,9 @@
 #include <wincodec.h>
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <cwchar>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -117,12 +119,125 @@ bool InternetShortcutIcon(IWICImagingFactory* factory,Message& message) {
     // Prefer that resource over the Shell image list's framed small icon.
     return ResourceIcon(factory,icon,static_cast<int>(index),message,true);
 }
+std::wstring Attribute(std::wstring_view tag,std::wstring_view name) {
+    std::wstring key(name);key+=L"=\"";
+    const auto begin=tag.find(key);
+    if(begin==std::wstring_view::npos)return {};
+    const auto start=begin+key.size(),end=tag.find(L'"',start);
+    if(end==std::wstring_view::npos)return {};
+    return std::wstring(tag.substr(start,end-start));
+}
+bool PackagedIcon(IWICImagingFactory* factory,const wchar_t* path,Message& message) {
+    const std::wstring_view input(path),marker=L"\\WindowsApps\\";
+    std::size_t position=std::string::npos;
+    for(std::size_t i=0;i+marker.size()<=input.size();++i)
+        if(_wcsnicmp(input.data()+i,marker.data(),marker.size())==0){position=i;break;}
+    if(position==std::string::npos)return false;
+    const auto tailStart=position+marker.size();
+    const auto slash=input.find(L'\\',tailStart);
+    if(slash==std::wstring::npos)return false;
+    const auto package=input.substr(tailStart,slash-tailStart),exe=input.substr(slash+1);
+    if(package.empty()||exe.empty())return false;
+    const auto first=package.find(L'_'),last=package.rfind(L'_');
+    if(first==std::wstring::npos||last==std::wstring::npos||last<=first)return false;
+    const std::wstring family=std::wstring(package.substr(0,first))+L"_"+std::wstring(package.substr(last+1));
+    const auto manifestPath=std::wstring(input.substr(0,slash))+L"\\AppxManifest.xml";
+    HANDLE file=CreateFileW(manifestPath.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+        nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE)return false;
+    LARGE_INTEGER size{};
+    std::string bytes;
+    const bool sized=GetFileSizeEx(file,&size)&&size.QuadPart>0&&size.QuadPart<=4*1024*1024;
+    if(sized){bytes.resize(static_cast<std::size_t>(size.QuadPart));DWORD read=0;
+        if(!ReadFile(file,bytes.data(),static_cast<DWORD>(bytes.size()),&read,nullptr)||read!=bytes.size())bytes.clear();}
+    CloseHandle(file);
+    if(bytes.empty())return false;
+    std::wstring text(bytes.size()+1,L'\0');
+    const int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),static_cast<int>(bytes.size()),
+        text.data(),static_cast<int>(text.size()-1));
+    if(!length)return false;
+    text.resize(static_cast<std::size_t>(length));
+    std::wstring executable(exe);
+    for(auto& c:executable)if(c==L'/')c=L'\\';
+    std::size_t cursor=0;
+    while((cursor=text.find(L"<Application",cursor))!=std::wstring::npos){
+        const auto after=cursor+12;
+        if(after>=text.size()||(text[after]!=L' '&&text[after]!=L'\t'&&text[after]!=L'\n'&&text[after]!=L'\r')){cursor=after;continue;}
+        const auto end=text.find(L'>',cursor);
+        if(end==std::wstring::npos)break;
+        const std::wstring_view tag(text.data()+cursor,end-cursor);
+        auto tagExe=Attribute(tag,L"Executable");
+        for(auto& c:tagExe)if(c==L'/')c=L'\\';
+        const auto id=Attribute(tag,L"Id");
+        if(!id.empty()&&_wcsicmp(tagExe.c_str(),executable.c_str())==0){
+            const auto app=std::wstring(L"shell:AppsFolder\\")+family+L"!"+id;
+            const auto appClose=text.find(L"</Application>",end);
+            if(appClose==std::wstring::npos)break;
+            const std::wstring_view appBody(text.data()+end,appClose-end);
+            const auto logo=Attribute(appBody,L"Square44x44Logo");
+            if(!logo.empty()){
+                const std::wstring packageDir=std::wstring(input.substr(0,slash));
+                std::wstring logoRel=logo;for(auto& c:logoRel)if(c==L'/')c=L'\\';
+                std::wstring absPath=packageDir+L"\\"+logoRel;
+                const auto slashPos=absPath.find_last_of(L'\\');
+                std::wstring dir=slashPos==std::wstring::npos?packageDir:absPath.substr(0,slashPos);
+                std::wstring base=slashPos==std::wstring::npos?absPath:absPath.substr(slashPos+1);
+                const auto dot=base.rfind(L'.');
+                const std::wstring stem=dot==std::wstring::npos?base:base.substr(0,dot);
+                std::wstring chosen;
+                const auto tryFile=[&](const std::wstring& file){
+                    const auto attrs=GetFileAttributesW(file.c_str());
+                    return attrs!=INVALID_FILE_ATTRIBUTES&&!(attrs&FILE_ATTRIBUTE_DIRECTORY);
+                };
+                if(tryFile(absPath))chosen=absPath;
+                else{
+                    WIN32_FIND_DATAW entry{};
+                    HANDLE search=FindFirstFileW((dir+L"\\"+stem+L".*").c_str(),&entry);
+                    if(search!=INVALID_HANDLE_VALUE){
+                        int best=0,fallback=0;std::wstring bestPath,fallbackPath;
+                        do{
+                            std::wstring name=entry.cFileName;
+                            if(name.find(L"contrast-")!=std::wstring::npos)continue;
+                            const bool alt=name.find(L"altform")!=std::wstring::npos;
+                            int assetSize=0;
+                            const auto target=name.find(L"targetsize-");
+                            if(target!=std::wstring::npos)assetSize=_wtoi(name.c_str()+target+11);
+                            else{
+                                const auto scale=name.find(L"scale-");
+                                if(scale!=std::wstring::npos)assetSize=_wtoi(name.c_str()+scale+6)*44/100;
+                            }
+                            const int want=static_cast<int>(message.requestedSide?message.requestedSide:64);
+                            const bool fits=assetSize>=want;
+                            int score=assetSize==0?50:(fits?1000-(assetSize-want):assetSize);
+                            if(alt)score-=200;
+                            if(score>best){best=score;bestPath=dir+L"\\"+name;}
+                            if(score>fallback){fallback=score;fallbackPath=dir+L"\\"+name;}
+                        }while(FindNextFileW(search,&entry));
+                        FindClose(search);
+                        chosen=bestPath.empty()?fallbackPath:bestPath;
+                    }
+                }
+                if(!chosen.empty()){
+                    Com<IWICBitmapDecoder> decoder;Com<IWICBitmapFrameDecode> frame;
+                    if(SUCCEEDED(factory->CreateDecoderFromFilename(chosen.c_str(),nullptr,GENERIC_READ,
+                        WICDecodeMetadataCacheOnLoad,decoder.Put()))&&
+                       SUCCEEDED(decoder->GetFrame(0,frame.Put()))&&
+                       CopyPixels(factory,frame.value,message))return true;
+                }
+            }
+            if(ShellImage(factory,app.c_str(),message))return true;
+        }
+        cursor=end+1;
+    }
+    return false;
+}
 bool ExtractImage(IWICImagingFactory* factory,Message& message) {
     using namespace lume::platform::windows;
     if (_wcsicmp(message.path, WindowsSettingsImage().c_str()) == 0) {
         const auto app = std::wstring(L"shell:AppsFolder\\") + WindowsSettingsAppId;
         if (ShellImage(factory, app.c_str(), message)) return true;
     }
+    if (PackagedIcon(factory, message.path, message)) return true;
     if(HasExtension(message.path,L".lnk")) {
         Com<IShellLinkW> shortcut;Com<IPersistFile> file;
         if(SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,

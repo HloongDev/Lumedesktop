@@ -42,6 +42,13 @@ int wmain(int argc, wchar_t** argv) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
     const auto running = dock_sources::RunningApps();
+    if (argc > 1 && std::wstring_view(argv[1]) == L"--list") {
+        for (const auto& app : running) {
+            std::printf("running: %s | %s | windows=%zu\n", app.executable.c_str(), app.name.c_str(),
+                        dock_sources::ProgramWindowsFor(app.executable).size());
+        }
+        return 0;
+    }
     std::vector<std::wstring> locations;
     OrganizerIconCache icons;
     const auto generic = std::count_if(running.begin(), running.end(), [](const auto& app) {
