@@ -40,4 +40,6 @@ inline double AnimationSeconds() {
 }
 // Icon magnification: bouncy, like Nexus. Positions: firmer, like the organizer.
 inline constexpr float MagnifyOmega = 24, MagnifyZeta = .68f, SlideOmega = 26, SlideZeta = .78f;
+// Press feedback: firmer than hover magnification so a click reads at once.
+inline constexpr float PressOmega = 34, PressZeta = .88f;
 }  // namespace lume::platform::windows

@@ -39,6 +39,7 @@ constexpr UINT FrameMessage = WM_APP + 0x7c1;
 constexpr UINT PaintMessage = WM_APP + 0x7c3;
 constexpr double MinFrameInterval = 1.0 / 90.0;
 constexpr float DragThreshold = 5, DragLift = 12, DragScale = 1.12f;
+constexpr float PressShade = .20f;
 constexpr double RecycleAbsorbSeconds = .210, RecycleSettleSeconds = .200, RecycleStillSeconds = .150;
 constexpr std::uint32_t RecycleAccent = 0x9ee5ff;
 // A dragged icon this far (DIPs) beyond the glass is removed when released.
@@ -131,7 +132,7 @@ std::size_t DockWindow::DropSlot(const std::vector<dock::Item>& items, float x, 
 }
 
 struct DockWindow::Impl {
-    struct Motion { DockSpring scale{1, 0}, offset, lift; };
+    struct Motion { DockSpring scale{1, 0}, offset, lift, press{0, 0}; };
     HINSTANCE instance;
     DockWindowPorts ports;
     HWND icons = nullptr, bar = nullptr;
@@ -609,6 +610,7 @@ struct DockWindow::Impl {
             }
         }
         motion = std::move(kept);
+        for (auto& entry : motion) entry.second.press = {0, 0};
         if (!Position()) {
             // Let the session retry if a monitor/D2D transition temporarily
             // prevents the new surface from being prepared.
@@ -684,6 +686,8 @@ struct DockWindow::Impl {
             moving |= m.scale.Step(target, dt, MagnifyOmega, MagnifyZeta, .0005f, reducedMotion);
             moving |= m.offset.Step(0, dt, SlideOmega, SlideZeta, .05f, reducedMotion);
             moving |= m.lift.Step(i == dragged ? DragLift : 0.f, dt, SlideOmega, SlideZeta, .05f, reducedMotion);
+            const float pressTarget = i == pressed && dragged == None ? 1.f : 0.f;
+            moving |= m.press.Step(pressTarget, dt, PressOmega, PressZeta, .002f, reducedMotion);
         }
         moving |= gap.Step(gapSlot == None ? 0.f : 1.f, dt, SlideOmega, SlideZeta, .002f, reducedMotion);
         if (recycling.started) {
@@ -834,6 +838,10 @@ struct DockWindow::Impl {
         WidgetRect r = Physical({left, bottom - size - m.lift.value, size, size});
         const bool binHover = i == discardTarget || (!recycleHover.empty() && item.path == recycleHover);
         const bool binPulse = recycling.started && item.kind == dock::Kind::Pinned && item.path == recycling.target;
+        const float press = std::clamp(m.press.value, 0.f, 1.f);
+        const auto shade = [&](WidgetRect area, float radius) {
+            if (press > .002f) iconCanvas->Rounded(area, radius, 0x000000, PressShade * press);
+        };
         if (binHover || binPulse) {
             const float settle = binPulse ? RecycleSettling() : 0.f;
             const float alpha = binHover ? 1.f : reducedMotion ? .9f : (1 - settle);
@@ -854,6 +862,7 @@ struct DockWindow::Impl {
             if (cover) iconCanvas->ImageBitmap(cover, box);
             else if (snapshot) iconCanvas->ImageBitmap(snapshot, box);
             if (cover || snapshot || (found != thumbnails.end() && found->second.visible)) {
+                shade(box, size * .18f);
                 const float badge = size * BadgeSize;
                 if (const auto icon = Icon(item))
                     iconCanvas->ImageBitmap(icon, {box.x + box.width - badge * .78f, box.y + box.height - badge * .86f, badge, badge});
@@ -890,8 +899,15 @@ struct DockWindow::Impl {
                     iconCanvas->ImageBitmap(Mirror(bitmap), Physical({left, reflectionTop, size, size}),
                                             (100 - look.reflectionTransparency) / 100.f);
             }
+            shade(r, size * .22f);
         }
-        else iconCanvas->Rounded(r, size * .22f, 0xffffff, .14f);
+        else {
+            iconCanvas->Rounded(r, size * .22f, 0xffffff, .14f);
+            shade(r, size * .22f);
+        }
+        if (item.kind == dock::Kind::Launchpad || item.kind == dock::Kind::SystemTray ||
+            item.kind == dock::Kind::NotificationArea || item.kind == dock::Kind::StartMenu ||
+            item.kind == dock::Kind::Collection) shade(r, size * .22f);
         if (item.running && i != dragged)
             iconCanvas->Rounded(Physical({left + size / 2 - 2, bottom + 6, 4, 4}), 2, 0xffffff, .85f);
     }
@@ -1714,10 +1730,10 @@ struct DockWindow::Impl {
             break;
         case WM_CANCELMODE:
             if(self->dragged!=None)self->EndDrag(false);
-            self->HidePreview();self->HideGhost();self->hovering=false;self->hover=None;
+            self->HidePreview();self->HideGhost();self->hovering=false;self->hover=None;self->pressed=None;
             self->dropCollection.clear();self->gapSlot=None;self->RecycleHover({});
             self->RequestPaint();
-            if (!self->recycling.started) self->clock.Pause();
+            if (!self->recycling.started) self->Animate();
             return 0;
         case FrameMessage: {
             self->clock.Consumed();
@@ -1759,11 +1775,15 @@ struct DockWindow::Impl {
             return 0;
         }
         case WM_MOUSELEAVE:
-            if (self->dragged == None) self->Leave();
+            if (self->dragged == None) {
+                if (self->pressed != None && !Movable(self->items[self->pressed])) self->pressed = None;
+                self->Leave();
+            }
             return 0;
         case WM_LBUTTONDOWN: {
             const auto hit = self->HitAt(self->Dip(l, false), self->Dip(l, true));
             self->pressed = hit;
+            if (hit != None) self->Animate();
             self->HidePreview();
             self->pressPoint = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             if (hit != None && Movable(self->items[hit])) SetCapture(hwnd);
@@ -1773,6 +1793,7 @@ struct DockWindow::Impl {
             const bool wasDragging = self->dragged != None;
             const auto pressed = self->pressed;
             self->pressed = None;
+            if (pressed != None) self->Animate();
             // End the drag before releasing capture, whose notification cancels drags.
             if (wasDragging) {
                 POINT screen{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -1800,6 +1821,7 @@ struct DockWindow::Impl {
         case WM_CAPTURECHANGED:
             if (self->dragged != None && reinterpret_cast<HWND>(l) != hwnd) self->EndDrag(false);
             self->pressed = None;
+            self->Animate();
             return 0;
         case WM_KEYDOWN:
             if (w == VK_ESCAPE && self->dragged != None) { ReleaseCapture(); return 0; }
@@ -1915,6 +1937,11 @@ float DockWindow::ScaleOf(std::size_t index) const {
     if (index >= impl_->items.size()) return 0;
     const auto found = impl_->motion.find(Key(impl_->items[index]));
     return found == impl_->motion.end() ? 0 : found->second.scale.value;
+}
+float DockWindow::PressOf(std::size_t index) const {
+    if (index >= impl_->items.size()) return 0;
+    const auto found = impl_->motion.find(Key(impl_->items[index]));
+    return found == impl_->motion.end() ? 0 : found->second.press.value;
 }
 float DockWindow::GapOpen() const { return impl_->gap.value; }
 bool DockWindow::Removing() const { return impl_->removing; }
