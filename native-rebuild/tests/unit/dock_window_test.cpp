@@ -427,9 +427,34 @@ int main(int argc, char** argv) {
     SendMessageW(dock.Handle(), WM_MOUSEMOVE, 0, IconAt(dock, 2));
     Check(dock.Animating(), "pointer movement restarts dock animation after idle hover");
     Pump(400);
+    const auto iconBrightness = [&] {
+        const RECT icon = dock.IconBounds(2);
+        RECT window{};
+        GetWindowRect(dock.Handle(), &window);
+        const auto& bitmap = dock.IconLayerBitmap();
+        double sum = 0;
+        int count = 0;
+        for (int y = icon.top; y < icon.bottom; y += 4) {
+            for (int x = icon.left; x < icon.right; x += 4) {
+                const int px = x - window.left, py = y - window.top;
+                if (px < 0 || py < 0 || px >= static_cast<int>(bitmap.width) || py >= static_cast<int>(bitmap.height)) continue;
+                const auto pixel = bitmap.pixels[static_cast<std::size_t>(py) * bitmap.width + px];
+                sum += (pixel & 0xff) + ((pixel >> 8) & 0xff) + ((pixel >> 16) & 0xff);
+                ++count;
+            }
+        }
+        return count ? sum / count : 0;
+    };
+    const auto beforePress = iconBrightness();
     SendMessageW(dock.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, IconAt(dock, 2));
+    Check(dock.Animating(), "pressing a dock icon starts its darken feedback");
+    Pump(160);
+    Check(dock.PressOf(2) > .8f && iconBrightness() < beforePress * .95,
+          "the pressed dock icon darkens");
     SendMessageW(dock.Handle(), WM_LBUTTONUP, 0, IconAt(dock, 2));
     Check(activated == 2, "left click activates the item under the pointer");
+    Pump(400);
+    Check(dock.PressOf(2) < .02f && !dock.Animating(), "the darken feedback settles after release");
     // Rest centres (screen pixels) for computing drag distances.
     SendMessageW(dock.Handle(), WM_MOUSELEAVE, 0, 0);
     Pump(800);

@@ -133,6 +133,8 @@ public:
     bool Animating() const;
     // Testing: an item's current animated scale.
     float ScaleOf(std::size_t index) const;
+    // Testing: an item's current press-feedback strength (0..1).
+    float PressOf(std::size_t index) const;
     // Testing: the current external drop gap (0..1) and its slot.
     float GapOpen() const;
     // Testing: an icon's current on-screen rectangle (animated).
