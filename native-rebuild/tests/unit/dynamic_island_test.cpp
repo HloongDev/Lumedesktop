@@ -1287,7 +1287,7 @@ void CheckNotificationSurface(){
     unsigned activated = 0;
     IslandWindow window(GetModuleHandleW(nullptr), {}, [&]{return allowed&&AllowIslandNotificationState(systemState,false);});
     NotificationIconCache iconCache;
-    for(const auto* key:{"qq","wechat","water","stand","sleep","severe","rain","temperature","preview","off-work","off-work-squidward"}){
+    for(const auto* key:{"qq","wechat","wecom","water","stand","sleep","severe","rain","temperature","preview","off-work","off-work-squidward"}){
         const auto image=iconCache.Load(key);
         Check(image&&image->width<=256&&image->height<=256&&!image->pixels.empty(),"every bundled notification icon decodes within the resource bound");
         Check(iconCache.Load(key)==image,"repeated notices reuse the bounded decoded icon");
@@ -1756,7 +1756,8 @@ void Scenario(){
         Check(session.Restore()&&!session.Running()&&files.values.empty(),"disabled restore has no window or file writes");
         const auto notificationState=nlohmann::json::parse(session.NotificationsState());
         Check(notificationState["preferences"]["waterEnabled"]==false&&notificationState["preferences"]["weatherRain"]==false&&
-            notificationState["preferences"]["messagesQQ"]==false&&!weatherActive,
+            notificationState["preferences"]["messagesQQ"]==false&&notificationState["preferences"]["messagesWeCom"]==false&&
+            notificationState["runtime"]["wecom"]=="disabled"&&!weatherActive,
             "notification configuration starts opt-out without activating island or weather");
         const auto optedIn=session.HandleNotifications(LR"({"version":1,"scope":"island-notifications","action":"set","key":"messagesQQ","value":true})");
         Check(optedIn&&nlohmann::json::parse(*optedIn)["saved"]==true&&

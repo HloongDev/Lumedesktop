@@ -36,3 +36,11 @@
 
 - `qq.png` SHA-256：`C6F10317D639A544C798EB04FBFBB45C7127DCD95F9083BE480697329C8265E7`
 - `wechat.png` SHA-256：`604BD4215A07827D139901EC35D39DDCD216C21A5603642E03633C395F2CFE00`
+
+## 企业微信
+
+`wecom.png` 取自企业微信 5.0.16 在 App Store 的官方应用图标（开发者 Tencent Technology (Shenzhen) Company Limited，2026-12-03 更新），由 Apple CDN 的 1024 × 1024 原图裁去圆角底板、去除白色背景并缩放为 256 × 256 RGBA，仅用于在 Lume 中标识对应应用。未改变标志造型或配色。企业微信名称及图标归其权利人所有。
+
+- 来源：`https://apps.apple.com/cn/app/id1087897068`
+- 原图：`https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/18/ae/3d/18ae3dd3-5808-fa4a-ccdf-1fac368b00f6/AppIcon-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/1024x1024bb.png`
+- `wecom.png` SHA-256：`27BDEC1535FAA002C6CB4ECD4A2C26EAD8039AC622C181072AC93E8110B41943`

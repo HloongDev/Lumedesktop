@@ -165,24 +165,32 @@ int main(int argc, char** argv) {
     Check(IsWeChatExecutablePath(L"D:\\Apps\\Weixin\\WEIXIN.EXE"));
     for (const auto* path : {L"", L"C:\\WeChat.exe\\Other.exe", L"C:\\NotWeChat.exe", L"C:\\WeChat.exe.bak"})
         Check(!IsWeChatExecutablePath(path));
+    Check(IsWeComExecutablePath(L"C:\\Program Files (x86)\\WXWork\\WXWork.exe"));
+    Check(IsWeComExecutablePath(L"D:\\Apps\\WeCom\\WeCom.exe"));
+    for (const auto* path : {L"", L"C:\\WXWork.exe\\Other.exe", L"C:\\NotWXWork.exe", L"C:\\WXWork.exe.bak"})
+        Check(!IsWeComExecutablePath(path));
+    Check(MatchesInstalledNotificationApp("wecom", L"d:\\apps\\wxwork\\WXWORK.EXE", L"D:\\Apps\\WXWork\\WXWork.exe"));
+    Check(!MatchesInstalledNotificationApp("wecom", L"D:\\Other\\WXWork.exe", L"D:\\Apps\\WXWork\\WXWork.exe"));
     const auto start = std::chrono::steady_clock::now();
     IslandNotificationReceiver receiver;
     const auto state = receiver.Snapshot();
-    Check(state.qq == "disabled" && state.wechat == "disabled");
+    Check(state.qq == "disabled" && state.wechat == "disabled" && state.wecom == "disabled");
     Check(!state.qqRealtime);
     Check(!receiver.RequestAccess());
     Check(receiver.Drain().empty());
-    receiver.Configure({false, true, true, true});
+    receiver.Configure({false, true, true, false, true});
     Check(receiver.Snapshot().qq == "disabled");
     Check(receiver.Snapshot().wechat == "disabled");
+    Check(receiver.Snapshot().wecom == "disabled");
     Check(!receiver.Snapshot().qqRealtime);
     Check(!receiver.RequestAccess());
     Check(!receiver.OpenApp("wechat"));
+    Check(!receiver.OpenApp("wecom"));
     Check(!receiver.OpenApp("qq"));
     UINT32 packageLength = 0;
     if (GetCurrentPackageFullName(&packageLength, nullptr) == APPMODEL_ERROR_NO_PACKAGE) {
         AttentionFixture fixture; fixture.Start();
-        receiver.Configure({true, true, false, false});
+        receiver.Configure({true, true, false, false, false});
         Check(!receiver.RequestAccess());
         // The real listener can spend up to ten seconds waiting for the initial Windows snapshot.
         EventuallyAt([&] { const auto value = receiver.Snapshot().qq; return value != "access-required" && value != "requesting"; },
@@ -199,7 +207,7 @@ int main(int argc, char** argv) {
             SendAttention(hook, fixture.window);
             Check(receiver.Drain().empty());
         } else Check(receiver.Snapshot().qq == "connected" || receiver.Snapshot().qq == "package-required");
-        receiver.Configure({true, false, true, false});
+        receiver.Configure({true, false, true, false, false});
         Eventually([&] { return receiver.Snapshot().wechat == "listening"; });
         Check(receiver.Snapshot().qq == "disabled");
         Check(!receiver.Snapshot().qqRealtime);
@@ -209,7 +217,8 @@ int main(int argc, char** argv) {
         Check(receiver.Drain().empty());
         receiver.Configure({});
         Eventually([&] { return FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver") == nullptr; });
-        Check(receiver.Snapshot().qq == "disabled" && receiver.Snapshot().wechat == "disabled");
+        Check(receiver.Snapshot().qq == "disabled" && receiver.Snapshot().wechat == "disabled" &&
+            receiver.Snapshot().wecom == "disabled");
     }
     {
         // The application source is an isolated, hidden test child. No real
@@ -217,7 +226,7 @@ int main(int argc, char** argv) {
         AttentionFixture fixture; fixture.Start(L"WeChat.exe");
         WakeProbe probe;
         receiver.SetWakeTarget(probe.window, ReceiverWakeMessage, 17);
-        receiver.Configure({true, false, true, false});
+        receiver.Configure({true, false, true, false, false});
         Eventually([&] { return receiver.Snapshot().wechat == "listening"; });
         auto hook = FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver");
         Check(hook != nullptr);
@@ -232,7 +241,7 @@ int main(int argc, char** argv) {
 
         receiver.SetWakeTarget(nullptr, 0, 0);
         receiver.Configure({});
-        receiver.Configure({true, false, true, false});
+        receiver.Configure({true, false, true, false, false});
         Eventually([&] { return receiver.Snapshot().wechat == "listening"; });
         hook = FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver");
         Check(hook != nullptr);
@@ -251,11 +260,28 @@ int main(int argc, char** argv) {
         receiver.Shutdown();
         Check(std::chrono::steady_clock::now() - shutdown < std::chrono::seconds(2));
         receiver.SetWakeTarget(probe.window, ReceiverWakeMessage, 41);
-        receiver.Configure({true, false, true, false});
+        receiver.Configure({true, false, true, false, false});
         PumpMessages(); Check(probe.count == 2);
         Check(FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver") == nullptr);
     }
     receiver.Shutdown();
+    {
+        IslandNotificationReceiver wecomReceiver;
+        AttentionFixture fixture; fixture.Start(L"WXWork.exe");
+        wecomReceiver.Configure({true, false, false, true, false});
+        Eventually([&] { return wecomReceiver.Snapshot().wecom == "listening"; });
+        Check(wecomReceiver.Snapshot().wechat == "disabled" && wecomReceiver.Snapshot().qq == "disabled");
+        const auto hook = FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver");
+        Check(hook != nullptr);
+        SendAttention(hook, hook);
+        Check(wecomReceiver.Drain().empty());
+        SendAttention(hook, fixture.window);
+        const auto pending = wecomReceiver.Drain();
+        Check(pending.size() == 1 && pending[0].source == "wecom" && pending[0].title.empty() && pending[0].body.empty());
+        SendAttention(hook, fixture.window);
+        Check(wecomReceiver.Drain().empty());
+        wecomReceiver.Shutdown();
+    }
     Check(receiver.Drain().empty());
     Check(!receiver.RequestAccess());
     Check(!receiver.Snapshot().qqRealtime);

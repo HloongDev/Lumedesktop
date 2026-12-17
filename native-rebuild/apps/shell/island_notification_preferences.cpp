@@ -16,7 +16,8 @@ constexpr std::array Flags{
     Flag{"weatherSevere", &Preferences::weatherSevere},
     Flag{"weatherRain", &Preferences::weatherRain}, Flag{"weatherTemperatureDrop", &Preferences::weatherTemperatureDrop},
     Flag{"messagesQQ", &Preferences::messagesQQ},
-    Flag{"messagesWeChat", &Preferences::messagesWeChat}, Flag{"messagePreview", &Preferences::messagePreview},
+    Flag{"messagesWeChat", &Preferences::messagesWeChat}, Flag{"messagesWeCom", &Preferences::messagesWeCom},
+    Flag{"messagePreview", &Preferences::messagePreview},
     Flag{"updateEnabled", &Preferences::updateEnabled}};
 struct Number { const char* key; int Preferences::* member; int minimum, maximum; };
 constexpr std::array Numbers{
@@ -61,9 +62,13 @@ bool Set(Preferences& next, const std::string& key, const Json& value) {
 bool DecodeCurrent(const Json& json, Preferences& result) {
     if (!json.is_object()) return false;
     const bool legacy = !json.contains("updateEnabled");
-    if (json.size() != Flags.size() + Numbers.size() + (legacy ? 2 : 3)) return false;
+    const bool withoutWeCom = !json.contains("messagesWeCom");
+    if (legacy && !withoutWeCom) return false;
+    if (json.size() != Flags.size() + Numbers.size() + 3 - (legacy ? 1 : 0) - (withoutWeCom ? 1 : 0)) return false;
     for (const auto& field : Flags)
-        if (!json.contains(field.key) && !(legacy && field.member == &Preferences::updateEnabled)) return false;
+        if (!json.contains(field.key) &&
+            !(legacy && field.member == &Preferences::updateEnabled) &&
+            !(withoutWeCom && field.member == &Preferences::messagesWeCom)) return false;
     for (const auto& field : Numbers) if (!json.contains(field.key)) return false;
     if (!json.contains("sleepTime") || !json.contains("offWorkTime") || !json.contains("offWorkStyle")) return false;
     Preferences next;
@@ -89,7 +94,7 @@ bool Decode(const Json& json, Preferences& result) {
         next.waterEnabled = next.standEnabled = next.sleepEnabled = next.offWorkEnabled = false;
     if (!json["weatherEnabled"].get<bool>())
         next.weatherSevere = next.weatherRain = next.weatherTemperatureDrop = false;
-    if (!json["messagesEnabled"].get<bool>()) next.messagesQQ = next.messagesWeChat = false;
+    if (!json["messagesEnabled"].get<bool>()) next.messagesQQ = next.messagesWeChat = next.messagesWeCom = false;
     result = std::move(next); return true;
 }
 bool VersionOne(const Json& value) { return value.is_number_integer() && value == 1; }

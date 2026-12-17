@@ -15,10 +15,11 @@ const legacyPreferences=(values={},offWork=true)=>{
     waterEnabled:true,standEnabled:true,weatherSevere:true,weatherRain:true,weatherTemperatureDrop:true,...values};
   delete p.offWorkStyle;
   delete p.updateEnabled;
+  delete p.messagesWeCom;
   if(!offWork){delete p.offWorkEnabled;delete p.offWorkTime;}
   return p;
 };
-const runtime=(values={})=>({islandEnabled:true,care:'off',weather:'off',qq:'disabled',wechat:'disabled',qqRealtime:false,...values});
+const runtime=(values={})=>({islandEnabled:true,care:'off',weather:'off',qq:'disabled',wechat:'disabled',wecom:'disabled',qqRealtime:false,...values});
 const connected=(preferences={},fields={})=>snapshot({messagesQQ:true,...preferences},
   {runtime:runtime({qq:'connected',qqRealtime:true}),receiving:true,availability:'ready',...fields});
 
@@ -26,7 +27,7 @@ test('update reminders default on while other notifications remain opt-in',()=>{
   const p=initialState().islandNotifications.preferences;
   for(const [key,value] of Object.entries(p))if(typeof value==='boolean')assert.equal(value,key==='updateEnabled',key);
   assert.equal(p.offWorkTime,'18:00');assert.equal(p.offWorkStyle,'default');
-  assert.equal(Object.keys(p).length,19);
+  assert.equal(Object.keys(p).length,20);
   for(const key of ['careEnabled','weatherEnabled','messagesEnabled'])assert.equal(Object.hasOwn(p,key),false);
   assert.ok(validHostMessage(snapshot()));
   assert.equal(validIslandNotificationState(snapshot({}, {receiving:true})),false);
@@ -39,13 +40,14 @@ test('legacy eighteen and twenty-field snapshots migrate only effective enabled 
     const source=snapshot({}, {preferences:p});
     assert.equal(Object.keys(p).length,offWork?20:18);assert.ok(validHostMessage(source));
     const state=reduce(initialState(),{type:'host',message:source}),migrated=state.islandNotifications.preferences;
-    assert.equal(state.islandNotificationsStatus,'ready');assert.equal(Object.keys(migrated).length,19);
+    assert.equal(state.islandNotificationsStatus,'ready');assert.equal(Object.keys(migrated).length,20);
     assert.equal(migrated.updateEnabled,true);
     for(const key of ['waterEnabled','standEnabled','sleepEnabled'])assert.equal(migrated[key],careEnabled,key);
     assert.equal(migrated.offWorkEnabled,offWork&&careEnabled);
     assert.equal(migrated.offWorkTime,offWork?'19:15':'18:00');assert.equal(migrated.offWorkStyle,'default');
     for(const key of ['weatherSevere','weatherRain','weatherTemperatureDrop'])assert.equal(migrated[key],weatherEnabled,key);
     for(const key of ['messagesQQ','messagesWeChat'])assert.equal(migrated[key],messagesEnabled,key);
+    assert.equal(migrated.messagesWeCom,false,'legacy snapshots never opt in the newer WeCom channel');
     assert.equal(migrated.messagePreview,true,'preview preference is retained even when its old master was off');
     assert.equal(Object.hasOwn(p,'careEnabled'),true,'normalization does not mutate the source');
   }
@@ -60,6 +62,13 @@ test('migration preserves connected QQ and independent child opt-outs',()=>{
   assert.equal(validHostMessage(disabled),false,'an old disabled master cannot claim an active receiver');
 });
 test('partial, hybrid and invalid preference schemas are rejected',()=>{
+  const previous=structuredClone(defaultIslandNotificationPreferences());delete previous.messagesWeCom;
+  assert.ok(validHostMessage(snapshot({}, {preferences:previous})),'the previous direct schema is migrated');
+  assert.equal(normalizeIslandNotificationPreferences(previous).messagesWeCom,false);
+  const previousPrior=structuredClone(previous);delete previousPrior.updateEnabled;
+  assert.equal(normalizeIslandNotificationPreferences(previousPrior)?.messagesWeCom,false);
+  const invalidCurrent=structuredClone(defaultIslandNotificationPreferences());delete invalidCurrent.updateEnabled;
+  assert.equal(validHostMessage(snapshot({}, {preferences:invalidCurrent})),false,'a partial newer shape is not treated as historical');
   for(const key of ['offWorkEnabled','offWorkTime','offWorkStyle','messagesQQ']){
     const partial=snapshot();delete partial.preferences[key];
     assert.equal(validHostMessage(partial),false,key);assert.equal(normalizeIslandNotificationPreferences(partial.preferences),null);
@@ -76,12 +85,12 @@ test('partial, hybrid and invalid preference schemas are rejected',()=>{
 });
 test('direct child settings and style validate before crossing the bridge; master commands are retired',()=>{
   const sent=[],bridge=createBridge({postMessage:m=>sent.push(m)});assert.ok(bridge.islandNotifications('snapshot'));
-  for(const [key,value] of [['messagesQQ',true],['waterEnabled',true],['sleepTime','23:30'],['offWorkEnabled',true],['offWorkTime','18:45'],['offWorkStyle','squidward'],['updateEnabled',false]])
+  for(const [key,value] of [['messagesQQ',true],['messagesWeCom',true],['waterEnabled',true],['sleepTime','23:30'],['offWorkEnabled',true],['offWorkTime','18:45'],['offWorkStyle','squidward'],['updateEnabled',false]])
     assert.ok(bridge.islandNotifications('set',{key,value}));
   for(const [key,value] of [['careEnabled',true],['weatherEnabled',false],['messagesEnabled',true],['messagesQQ','true'],['waterIntervalMinutes',0],['waterGoal',21],['sleepTime','24:00'],['offWorkEnabled',1],['offWorkTime','24:00'],['offWorkStyle','other'],['temperatureDropDegrees',16],['permission','allowed']])
     assert.equal(bridge.islandNotifications('set',{key,value}),false,key);
   assert.equal(validIslandNotificationCommand('reset',{messagesQQ:true}),false);assert.equal(bridge.islandNotifications('authorize',{permission:'allowed'}),false);
-  assert.equal(sent.length,8);assert.deepEqual(sent[1],{version:1,scope:'island-notifications',action:'set',key:'messagesQQ',value:true});
+  assert.equal(sent.length,9);assert.deepEqual(sent[1],{version:1,scope:'island-notifications',action:'set',key:'messagesQQ',value:true});
 });
 test('off-work enable, time and style wait for confirmation and restore confirmed values after failures',()=>{
   let state=reduce(initialState(),{type:'host',message:snapshot({messagesQQ:true})});
@@ -99,7 +108,7 @@ test('off-work enable, time and style wait for confirmation and restore confirme
 });
 test('real island route keeps three sections with no title master switches',()=>{
   const page=islandPage(reduce(initialState(),{type:'host',message:snapshot()}),'notifications');
-  for(const text of ['日常关怀','天气','消息通知','喝水','久坐','睡眠','下班','下班时间','QQ','微信','Lume 更新提醒','每 6 小时'])assert.ok(page.includes(text),text);
+  for(const text of ['日常关怀','天气','消息通知','喝水','久坐','睡眠','下班','下班时间','QQ','微信','企业微信','Lume 更新提醒','每 6 小时'])assert.ok(page.includes(text),text);
   assert.match(page,/notifications-selected-24.png/);assert.doesNotMatch(page,/data-island-notification-key="(?:careEnabled|weatherEnabled|messagesEnabled)"/);
   assert.doesNotMatch(page,/in-module is-disabled|island-editor__empty|data-island-notifications-reset|in-module-note|in-footnote/);
 });
@@ -126,9 +135,14 @@ test('current QQ realtime snapshots reach the bridge and reducer with only the d
   listener({data:connected({waterEnabled:true},{runtime:runtime({care:'active',qq:'connected',qqRealtime:true}),revision:2,result:'applied',loaded:'loaded',saved:true})});
   assert.equal(received,3);assert.equal(state.islandNotifications.preferences.waterEnabled,true);unsubscribe();
 });
-test('QQ realtime metadata stays optional for older hosts and exact for current hosts',()=>{
+test('QQ realtime and WeCom runtime metadata stay optional for older hosts and exact for current hosts',()=>{
   const oldRuntime=runtime({qq:'connected'});delete oldRuntime.qqRealtime;
   assert.ok(validHostMessage(connected({}, {runtime:oldRuntime})));
+  assert.ok(validHostMessage(connected({}, {runtime:{...oldRuntime,wecom:'disabled'}})));
+  const withoutWeCom={...oldRuntime};delete withoutWeCom.wecom;
+  assert.ok(validHostMessage(connected({}, {runtime:withoutWeCom})));
+  assert.equal(validHostMessage(connected({messagesWeCom:true},{runtime:withoutWeCom})),false,'opting in WeCom requires the host to report its state');
+  assert.equal(validHostMessage(snapshot({messagesWeCom:true},{runtime:runtime({wecom:'authorized'}),receiving:true,availability:'ready'})),false);
   for(const qqRealtime of [false,true])assert.ok(validHostMessage(connected({}, {runtime:{...oldRuntime,qqRealtime}})));
   for(const qqRealtime of [undefined,null,0,1,'true',{},[]])assert.equal(validHostMessage(connected({}, {runtime:{...oldRuntime,qqRealtime}})),false);
   assert.equal(validHostMessage(connected({}, {runtime:{...oldRuntime,qqRealtime:true,unexpected:true}})),false);
@@ -137,9 +151,16 @@ test('QQ realtime metadata stays optional for older hosts and exact for current 
 test('runtime receiving requires the selected application and island, never invented authorization',()=>{
   assert.ok(validIslandNotificationState(connected()));
   assert.ok(validIslandNotificationState(snapshot({messagesWeChat:true},{runtime:runtime({wechat:'listening'}),receiving:true,availability:'ready'})));
+  assert.ok(validIslandNotificationState(snapshot({messagesWeCom:true},{runtime:runtime({wecom:'listening'}),receiving:true,availability:'ready'})));
+  assert.equal(validIslandNotificationState(snapshot({messagesWeCom:true},{runtime:runtime({wecom:'starting'}),receiving:false,availability:'not-connected'})),true);
   for(const value of [connected({messagesQQ:false}),connected({}, {runtime:runtime({islandEnabled:false,qq:'connected'})}),connected({}, {receiving:false}),connected({}, {availability:'not-connected'}),connected({}, {runtime:runtime({qq:'authorized'})})])
     assert.equal(validIslandNotificationState(value),false);
   let state=reduce(initialState(),{type:'host',message:connected({}, {revision:3})});assert.match(islandPage(state,'notifications'),/接收 QQ 发送到 Windows 的通知。/);
+  const wecom=reduce(initialState(),{type:'host',message:snapshot({messagesWeCom:true},{runtime:runtime({wecom:'listening'}),receiving:true,availability:'ready'})});
+  try{
+    assert.match(islandPage(wecom,'notifications'),/接收企业微信任务栏注意提示，不读取聊天正文。/);
+    setLanguage('en');assert.match(islandPage(wecom,'notifications'),/Listening for WeCom taskbar attention alerts without reading chat content\./);
+  }finally{setLanguage('zh-CN');}
   state=reduce(state,{type:'host',message:snapshot({messagesQQ:true},{runtime:runtime({qq:'access-required'}),revision:4})});
   assert.equal(state.islandNotifications.receiving,false);assert.equal(state.islandNotifications.availability,'not-connected');
 });
