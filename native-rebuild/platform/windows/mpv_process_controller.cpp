@@ -4,6 +4,7 @@
 #include "platform/windows/diagnostics/runtime_log.h"
 
 #include "platform/windows/wallpaper/static_image.h"
+#include "platform/windows/wallpaper/static_backdrop.h"
 #include "platform/windows/wallpaper/wallpaper_pipe.h"
 #include "vendor/nlohmann/json.hpp"
 #include <psapi.h>
@@ -143,6 +144,7 @@ const wallpaper::StaticImage* HostImage(HWND window) {
 }
 
 LRESULT CALLBACK WallpaperHostProcedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_NCDESTROY && HostImage(window)) wallpaper::StaticBackdrops::Remove(window);
     if (message == WM_NCHITTEST) return HTTRANSPARENT;
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (message == WM_ERASEBKGND) return 1;
@@ -316,7 +318,7 @@ struct Player {
     double cpuPercent = 0;
     // Native static backend: no process, pipe or job. The source is kept only
     // to re-fit the bitmap after fit or size changes; it holds no plaintext.
-    std::unique_ptr<wallpaper::StaticImage> image;
+    std::shared_ptr<const wallpaper::StaticImage> image;
     std::optional<wallpaper::StaticImageSource> source;
 
     bool Native() const { return image != nullptr; }
@@ -430,10 +432,10 @@ struct MpvProcessController::Impl {
     // player should be used; Failed has already set `error`.
     wallpaper::StaticImageLoad LoadNative(const std::string& media,
         const wallpaper::StaticImageSource* source, int width, int height, bool cover,
-        std::unique_ptr<wallpaper::StaticImage>& output) {
+        std::shared_ptr<const wallpaper::StaticImage>& output) {
         const auto hint = FromUtf8(media);
         if (!hint) { Fail("STATIC_IMAGE_PATH_INVALID"); return wallpaper::StaticImageLoad::Failed; }
-        auto image = std::make_unique<wallpaper::StaticImage>();
+        auto image = std::make_shared<wallpaper::StaticImage>();
         std::string detail;
         const auto result = wallpaper::LoadStaticImage(*hint, source, width, height, cover,
             rollingBack ? nullptr : cancellation, *image, detail);
@@ -446,6 +448,7 @@ struct MpvProcessController::Impl {
     void ShowNative(Player& player) {
         SetWindowLongPtrW(player.host, GWLP_USERDATA,
                           reinterpret_cast<LONG_PTR>(player.image.get()));
+        wallpaper::StaticBackdrops::Publish(player.host, player.image);
         InvalidateRect(player.host, nullptr, FALSE);
         UpdateWindow(player.host);
     }
@@ -458,7 +461,7 @@ struct MpvProcessController::Impl {
             return Fail("MPV_HOST_WINDOW_LOST");
         if (!force && cover == player.cover && client.right == player.image->canvasWidth &&
             client.bottom == player.image->canvasHeight) return true;
-        std::unique_ptr<wallpaper::StaticImage> image;
+        std::shared_ptr<const wallpaper::StaticImage> image;
         if (LoadNative(player.media, player.source ? &*player.source : nullptr,
                        client.right, client.bottom, cover, image) !=
             wallpaper::StaticImageLoad::Loaded) {
@@ -476,16 +479,16 @@ struct MpvProcessController::Impl {
     // Shows an already decoded bitmap. A new host is attached before the old
     // backend (native or mpv) is stopped, so failures keep the old wallpaper.
     bool StartNative(std::uint64_t id, const MpvDisplay& display, const std::string& media,
-                     std::unique_ptr<wallpaper::StaticImage> image,
+                     std::shared_ptr<const wallpaper::StaticImage> image,
                      std::optional<wallpaper::StaticImageSource> source) {
         const auto found = players.find(id);
         Player* existing = found == players.end() ? nullptr : found->second.get();
         if (existing && existing->Native() && OwnedWindow(existing->host)) {
             if (!Attach(*existing, display)) return false;
+            existing->media = media;
             auto previous = std::move(existing->image);
             existing->image = std::move(image);
             existing->source = std::move(source);
-            existing->media = media;
             ShowNative(*existing);
             error.clear();
             return true;
@@ -1024,7 +1027,7 @@ struct MpvProcessController::Impl {
                 if (!TargetSize(*display, width, height)) return false;
                 std::optional<wallpaper::StaticImageSource> source;
                 if (registered != staticSources.end()) source = registered->second;
-                std::unique_ptr<wallpaper::StaticImage> image;
+                std::shared_ptr<const wallpaper::StaticImage> image;
                 const auto load = LoadNative(media, source ? &*source : nullptr,
                                              width, height, cover, image);
                 if (load == wallpaper::StaticImageLoad::Loaded)

@@ -1,4 +1,5 @@
 #include "platform/windows/wallpaper/static_image.h"
+#include "static_image_bounds.h"
 
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -443,21 +444,16 @@ void PaintStaticImage(HDC dc, const RECT& bounds, const StaticImage& image) {
     const auto black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     const auto width = static_cast<std::int64_t>(bounds.right) - bounds.left;
     const auto height = static_cast<std::int64_t>(bounds.bottom) - bounds.top;
-    if (width <= 0 || height <= 0 || width > (std::numeric_limits<int>::max)() ||
+    const auto fitted = FittedImageBounds(image, bounds);
+    if (IsRectEmpty(&fitted) || width > (std::numeric_limits<int>::max)() ||
         height > (std::numeric_limits<int>::max)() || !ValidPixels(image.width, image.height) ||
-        image.canvasWidth <= 0 || image.canvasHeight <= 0 ||
-        image.width > static_cast<unsigned>(image.canvasWidth) ||
-        image.height > static_cast<unsigned>(image.canvasHeight) ||
         image.pixels.size() != static_cast<std::uint64_t>(image.width) * image.height) {
         FillRect(dc, &bounds, black);
         return;
     }
-    const auto drawWidth = (std::max)(std::int64_t{1}, width * image.width / image.canvasWidth);
-    const auto drawHeight = (std::max)(std::int64_t{1}, height * image.height / image.canvasHeight);
-    const auto x = static_cast<int>(static_cast<std::int64_t>(bounds.left) + (width - drawWidth) / 2);
-    const auto y = static_cast<int>(static_cast<std::int64_t>(bounds.top) + (height - drawHeight) / 2);
-    const auto right = static_cast<int>(x + drawWidth);
-    const auto bottom = static_cast<int>(y + drawHeight);
+    const auto [x, y, right, bottom] = fitted;
+    const auto drawWidth = right - x;
+    const auto drawHeight = bottom - y;
     // Fill only the letterbox margins; the image area is written exactly once.
     const RECT margins[] = {
         {bounds.left, bounds.top, bounds.right, y}, {bounds.left, bottom, bounds.right, bounds.bottom},

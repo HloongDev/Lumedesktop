@@ -1,5 +1,6 @@
 #include "platform/windows/material/widget_material_runtime.h"
 #include "platform/windows/material/material_diagnostics.h"
+#include "platform/windows/wallpaper/static_backdrop.h"
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -49,6 +50,8 @@ bool WidgetMaterialRuntime::Attach(const LumeMaterialParameters& p) {
     inspect_=Resolve<LumeMaterialInspectFn>(module_,"LumeMaterialInspect");
     if(!attach||!update_||!detach_||!inspect_){Detach();attempted_=true;loadError_=ERROR_PROC_NOT_FOUND;Status();return false;}
     PushStudioSettings(module_);
+    if (const auto set = Resolve<LumeMaterialSetWallpaperProviderFn>(module_, "LumeMaterialSetWallpaperProvider"))
+        set(&wallpaper::StaticBackdrops::Visit);
     handle_=attach(&p);parameters_=p;
     if(!handle_){Detach();attempted_=true;loadError_=ERROR_NOT_SUPPORTED;Status();return false;}
     Status();
