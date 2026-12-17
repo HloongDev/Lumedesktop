@@ -2,10 +2,12 @@
 
 `WidgetMaterialRuntime` is a per-window lease on `LumeGlass.dll`. It loads the DLL
 from the executable directory on Attach, updates the material and overlay geometry,
-joins the render worker on Detach, and unloads its DLL reference. The DLL shares a
-D3D11 device and per-HWND Windows Graphics Capture sessions between leases. Removing
-the final lease releases captures, textures, device and worker threads. There is no
-Electron, Node, helper process or cloud dependency.
+transfers the render worker to a bounded cleanup queue on Detach, and releases
+its DLL reference. The DLL is pinned for process lifetime so late callbacks
+and blocked OS cleanup calls have valid code. Leases share a D3D11 device and
+per-HWND Windows Graphics Capture (WGC) sessions. When the last worker leaves,
+the registry releases its captures and device. Final OS cleanup is asynchronous.
+There is no Electron, Node, helper process or cloud dependency.
 
 `State()` and `Status()` distinguish initialization, actual successfully presented
 frames, and transparent fallback. A loaded DLL or successful Attach does not prove
@@ -21,8 +23,7 @@ border still required by the system aborts capture and retires the scene without
 automatic retries. The foreground remains usable through transparent fallback;
 this does not reproduce the real-time glass appearance on Windows 10. The saved
 material preference is retained. A later explicit detach/attach can try again.
-Normal source/device failures keep their existing retry handling. No system
-capture permission is bypassed or changed by this fallback.
+The fallback preserves the system's capture permission decision.
 
 `capture_compatibility.h` records known persistent Windows capture failures.
 When Windows reports `0x80070422` (the capture service is disabled), the worker
@@ -30,6 +31,61 @@ stops automatic retries and keeps the foreground transparent. Diagnostic exports
 include `CaptureUnavailable` with the original error and
 `reason=capture-service-disabled`. Windows service settings are managed outside
 Lume.
+
+## Failed or hidden capture sources
+
+The process shares retry history across widgets. A registry slot is published
+before calling Windows, so consumers of the same HWND share the startup attempt.
+A failed session is removed immediately. A failure before an item exists frees
+its reservation directly. Sessions holding WGC objects still close on the
+cleanup worker.
+
+| Failure | Automatic activation policy |
+| --- | --- |
+| Invalid parameter, denied source, invalid handle or window | Stop after two failures for that HWND, one second apart |
+| Other source failures, including five seconds with no first frame | Stop after eight failures, with delays of 1, 2, 4, 8, 16, 30 and 60 seconds |
+| Server execution failure, unavailable RPC server, disconnected RPC | Pause new WGC sessions process-wide for 30 seconds, then 60 seconds. Admit one recovery probe at a time. Stop after the third failed service attempt |
+| Disabled capture service | Stop immediately |
+
+The first usable frame clears a source's failure history. Only a successful
+recovery probe clears a service outage. A destroyed or changed target releases
+its own history. Display changes, resume and device replacement permit fresh
+attempts. Moving an unchanged window, pruning idle captures and reopening a
+widget do not restore the retry budget. A call already blocked inside Windows
+can still take time to return.
+
+The scene skips Lume widget foregrounds, companion surfaces and the taskbars.
+It can use a lower glass surface directly. A desktop host with
+`WS_EX_NOREDIRECTIONBITMAP` is never opened through WGC. If the composed
+desktop is unavailable, the optional `LumeMaterialSetWallpaperProvider`
+callback supplies Lume's current fitted static wallpaper. The shell retains the
+pixels during the callback, and the device shares one immutable texture per
+host and generation. This image does not include Explorer icons. Without any
+usable pixels the material stays transparent, stops presenting and checks for
+new sources at most once per second in steady state.
+
+Hidden owners get a bounded initial warmup. Occlusion, session lock, display
+power-off and suspend pause rendering. Visible, ordinary application windows
+remain eligible even when they use a tool-window style.
+
+## Windows regression check
+
+Run the isolated capture policy, source and static wallpaper tests first. On
+an interactive Windows 11 desktop, also run `lume-native-material-test`.
+For the reported failure use a static Lume wallpaper, five overlapping frosted
+widgets and a ten-minute idle interval. Run
+`pwsh -NoProfile -File native-rebuild/tools/sample-lume-health.ps1 -DurationSeconds 600`
+from the repository root. Check the following during the same interval.
+
+- Compare idle `shellCpuPercent` against the report's target of less than 1%.
+- Inspect `%LocalAppData%\Lume\Diagnostics\material.log` for repeated
+  `WindowCapture` errors. Check `scope`, `failures`, `retry` and `delayMs`.
+  A rejected activation without an item should have no matching close work.
+- Test Win+Shift+S repeatedly and check the System log for new DistributedCOM
+  event 10010 entries naming `Windows.Graphics.Capture.Server.CapturableItem`.
+- Lock and unlock, suspend and resume, change display configuration and switch
+  static wallpapers. Verify that captures settle again. Drag a normal window
+  under the glass and check that live content returns.
 
 ## Build and stage
 
@@ -126,10 +182,10 @@ flattened the glass body. The rule is now: frosted launchpad = profile 1, liquid
 launchpad = profile 3, and only profile 4 (reserved, unused) triggers the
 downsample.
 
-The original low-power scheduler, interaction springs, DPI geometry and Explorer
-host capture remain. Failed initialization/presentation retries after two seconds;
-removed shared devices retire before a new generation is acquired. Retry waits are
-interruptible by Detach. Full-size source-window WGC buffers still
+The original low-power scheduler, interaction springs and DPI geometry remain.
+Ordinary device initialization and presentation failures retry after two seconds.
+Removed shared devices retire before a new generation is acquired. Detach interrupts
+retry waits. Full-size source-window WGC buffers still
 cost GPU memory, and each active widget has its own render worker. Device removal,
 capture-denied windows, mixed GPU monitors and all desktop wallpaper hosts have not
 been exhaustively validated. The calendar's separate task editor and date/reminder
@@ -148,10 +204,9 @@ monitor.
 [试装反馈报告](../../../../docs/verification/2026-09-27-trial-feedback.md)；
 这些检查不替代不同显卡和显示器的实机验收。
 
-During Detach, UI-side retirement pumps sent window messages while waiting for the
-render worker, avoiding the worker's window-operation/UI-join deadlock. Lease
-retirement precedes DLL detachment. The liquid body's extra white haze was removed
-at the user's request; edge highlights and refraction remain. See the
+Detach releases the UI thread while the cleanup queue waits for the render
+worker. This allows the UI to keep servicing synchronous window messages.
+The liquid body retains its edge highlights and refraction. See the
 [material audit](../../../../docs/reference/original-ui/material-audit-2026-09-26.md)
 and [implementation status](../../../../docs/verification/2026-09-26-implementation-status.md)
 for historical checks, first-frame latency and outstanding acceptance.
@@ -164,9 +219,9 @@ it has no real texture output and must not be treated as material readiness.
 Adapted from the read-only original Lume 1.0.1 native renderer at
 `src/lume-electron-shell/native/liquid-glass-window.cc`. N-API entrypoints were
 removed and replaced by Attach/Update/Detach/Inspect/Statistics C functions. The
-surface window class uses the DLL module identity and is unregistered on final
-detach, allowing reload. Failed-device retirement and retry handling were added;
-the swap-chain latency handle now has exception-safe lifetime. `glass-capture.h`, `glass-scene.h`, `glass-wake.h`,
+surface window class uses the DLL module identity. Failed-device retirement
+and retry handling were added. The swap-chain latency handle now has
+exception-safe lifetime. `glass-capture.h`, `glass-scene.h`, `glass-wake.h`,
 `glass-interaction.h`, `desktop-window.h`, and `materials/*.h` retain the original
 native implementation. Original file hashes are in `SOURCE-SHA256.txt`.
 
