@@ -60,11 +60,11 @@ int main() {
         Check(state["loaded"] == "fresh" && state["revision"] == 0 && files.writes == 0,
             "opening the page does not create or mutate settings");
         const auto defaults = state["preferences"];
-        Check(defaults.size() == 19 && defaults["updateEnabled"] == true && !defaults.contains("careEnabled") && !defaults.contains("weatherEnabled") &&
+        Check(defaults.size() == 20 && defaults["updateEnabled"] == true && !defaults.contains("careEnabled") && !defaults.contains("weatherEnabled") &&
             !defaults.contains("messagesEnabled") && defaults["offWorkTime"] == "18:00" && defaults["offWorkStyle"] == "default",
             "current shape has direct child settings, an 18:00 work time and the unchanged default style");
         for (const auto* key : {"waterEnabled", "standEnabled", "sleepEnabled", "offWorkEnabled", "weatherSevere",
-                "weatherRain", "weatherTemperatureDrop", "messagesQQ", "messagesWeChat", "messagePreview"})
+                "weatherRain", "weatherTemperatureDrop", "messagesQQ", "messagesWeChat", "messagesWeCom", "messagePreview"})
             Check(defaults[key] == false, "all reminder and message choices start off independently of legacy chat values");
         NoReceiving(state);
         const Json snapshot{{"version", 1}, {"scope", "island-notifications"}, {"action", "snapshot"}};
@@ -84,6 +84,7 @@ int main() {
             auto legacy = defaults;
             legacy.erase("offWorkStyle");
             legacy.erase("updateEnabled");
+            legacy.erase("messagesWeCom");
             for (const auto* key : {"waterEnabled", "standEnabled", "sleepEnabled", "weatherSevere",
                     "weatherRain", "weatherTemperatureDrop", "messagesQQ", "messagesWeChat", "messagePreview"}) legacy[key] = true;
             legacy["careEnabled"] = (mask & 1) != 0;
@@ -125,12 +126,27 @@ int main() {
             auto malformedChild = legacy; malformedChild["waterEnabled"] = "true"; badShape(malformedChild);
         }
         for (const auto& item : defaults.items()) {
-            if (item.key() == "updateEnabled") continue;
+            if (item.key() == "updateEnabled" || item.key() == "messagesWeCom") continue;
             auto partial = defaults; partial.erase(item.key()); badShape(partial);
+        }
+        {
+            auto invalidCurrent = defaults;
+            invalidCurrent.erase("updateEnabled");
+            badShape(invalidCurrent);
+        }
+        {
+            auto previous = defaults;
+            previous.erase("messagesWeCom");
+            Files previousFiles;
+            previousFiles.values["previous-notifications.json"] = Json{{"version", 1}, {"preferences", previous}}.dump();
+            IslandNotificationPreferences previousPreferences(previousFiles, "previous.json");
+            Check(State(previousPreferences)["loaded"] == "loaded" && !previousPreferences.Snapshot().messagesWeCom,
+                "the previous direct shape defaults the newer WeCom channel off");
         }
         {
             auto prior = defaults;
             prior.erase("updateEnabled");
+            prior.erase("messagesWeCom");
             Files previousFiles;
             previousFiles.values["previous-notifications.json"] = Json{{"version", 1}, {"preferences", prior}}.dump();
             IslandNotificationPreferences previous(previousFiles, "previous.json");
@@ -151,13 +167,14 @@ int main() {
             "unrelated messages remain with their owning session");
         state = Set(preferences, "messagesQQ", true);
         Check(state["saved"] == true && state["result"] == "applied" && state["preferences"]["messagesQQ"] == true &&
-            state["preferences"]["messagesWeChat"] == false,
+            state["preferences"]["messagesWeChat"] == false && state["preferences"]["messagesWeCom"] == false,
             "each message source is independently acknowledged only after storage succeeds");
         NoReceiving(state);
         const auto revision = state["revision"].get<unsigned>();
         IslandNotificationPreferences reopened(files, "island.json");
         state = State(reopened);
-        Check(state["loaded"] == "loaded" && state["preferences"]["messagesQQ"] == true && state["preferences"]["messagesWeChat"] == false,
+        Check(state["loaded"] == "loaded" && state["preferences"]["messagesQQ"] == true &&
+            state["preferences"]["messagesWeChat"] == false && state["preferences"]["messagesWeCom"] == false,
             "manual choices persist independently across reopen");
         NoReceiving(state);
         const auto persisted = files.values.at("island-notifications.json");
@@ -174,7 +191,8 @@ int main() {
         const auto beforeInvalid = State(preferences)["preferences"];
         for (const auto& input : Json::array({
             {{"key", "careEnabled"}, {"value", true}}, {{"key", "weatherEnabled"}, {"value", true}},
-            {{"key", "messagesEnabled"}, {"value", true}}, {{"key", "waterEnabled"}, {"value", 1}},
+            {{"key", "messagesEnabled"}, {"value", true}}, {{"key", "messagesWeCom"}, {"value", 1}},
+            {{"key", "waterEnabled"}, {"value", 1}},
             {{"key", "waterIntervalMinutes"}, {"value", 14}}, {{"key", "standIntervalMinutes"}, {"value", 241}},
             {{"key", "waterGoal"}, {"value", 0}}, {{"key", "sleepLeadMinutes"}, {"value", 121}},
             {{"key", "temperatureDropDegrees"}, {"value", 16}}, {{"key", "waterGoal"}, {"value", 3.5}},
@@ -204,6 +222,9 @@ int main() {
             {{"key", "offWorkStyle"}, {"value", "default"}}}))
             Check(Set(preferences, input["key"].get<std::string>().c_str(), input["value"])["saved"] == true,
                 "valid boundary values save without rounding away the user's setting");
+        state = Set(preferences, "messagesWeCom", true);
+        Check(state["saved"] == true && state["preferences"]["messagesWeCom"] == true,
+            "each message source persists independently, including WeCom");
         state = Send(preferences, {{"version", 1}, {"scope", "island-notifications"}, {"action", "reset"}});
         Check(state["saved"] == true && state["preferences"] == defaults, "reset restores default switches and the default style");
         IslandNotificationPreferences resetReloaded(files, "island.json");

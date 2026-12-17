@@ -12,14 +12,14 @@
 
 namespace lume::platform::windows {
 struct NotificationReceiverOptions {
-    bool enabled = false, qq = false, wechat = false, preview = false;
+    bool enabled = false, qq = false, wechat = false, wecom = false, preview = false;
 };
 struct NotificationReceiverState {
     // QQ: disabled, package-required, access-required, requesting, denied,
     // connected, attention or error. attention is a content-free Shell fallback
-    // when notification access or source metadata is unavailable. WeChat:
-    // disabled, starting, listening or error.
-    std::string qq = "disabled", wechat = "disabled";
+    // when notification access or source metadata is unavailable. WeChat and
+    // WeCom: disabled, starting, listening or error.
+    std::string qq = "disabled", wechat = "disabled", wecom = "disabled";
     bool qqRealtime = false;
 };
 struct ReceivedIslandNotification {
@@ -31,6 +31,7 @@ struct ReceivedIslandNotification {
 bool IsQQNotificationSource(std::wstring_view appUserModelId);
 bool IsQQExecutablePath(std::wstring_view path);
 bool IsWeChatExecutablePath(std::wstring_view path);
+bool IsWeComExecutablePath(std::wstring_view path);
 bool MatchesInstalledNotificationApp(std::string_view source, std::wstring_view identity, std::wstring_view target);
 enum class QQNotificationAccess { Unspecified, Allowed, Denied, Unavailable };
 enum class QQNotificationChannel { Disabled, System, Attention, AccessRequired, Denied, Unavailable };

@@ -33,20 +33,21 @@ struct Probe {
         evidence << state.dump() << '\n'; evidence.flush();
         const auto& runtime = state.at("runtime");
         const auto& preferences = state.at("preferences");
-        Check(runtime.size() == 6 && runtime.contains("qqRealtime") && runtime.at("qqRealtime").is_boolean(),
+        Check(runtime.size() == 7 && runtime.contains("qqRealtime") && runtime.at("qqRealtime").is_boolean(),
             "real native state contains the complete runtime including qqRealtime");
         Check(runtime.at("islandEnabled") == false && runtime.at("qqRealtime") == false &&
-            runtime.at("qq") == "disabled" && runtime.at("wechat") == "disabled" &&
+            runtime.at("qq") == "disabled" && runtime.at("wechat") == "disabled" && runtime.at("wecom") == "disabled" &&
             state.at("availability") == "not-connected" && state.at("receiving") == false,
             "fixture stays paused with both real messaging receivers disabled");
         Check(preferences.at("messagesQQ") == false && preferences.at("messagesWeChat") == false &&
+            preferences.at("messagesWeCom") == false &&
             preferences.at("messagePreview") == false,
             "page interactions never opt in to a messaging source or notification contents");
         Check(state.at("error") == "", "notification preferences do not report load or save failure");
         const auto revision = state.at("revision").get<unsigned>();
         if (revision == 0 && state.at("result") == "snapshot") {
             initial = true;
-            Check(preferences.size() == 19 && preferences.at("updateEnabled") == true &&
+            Check(preferences.size() == 20 && preferences.at("updateEnabled") == true &&
                 !preferences.contains("careEnabled") && !preferences.contains("messagesEnabled") &&
                 !preferences.contains("weatherEnabled") && preferences.at("waterEnabled") == false &&
                 preferences.at("offWorkEnabled") == false && preferences.at("offWorkTime") == "18:00" &&
@@ -159,7 +160,7 @@ int main() try {
         // Observe only actual host messages. Production app.js owns accepting
         // those messages and updating this DOM; no host state is injected.
         const r=nativeState?.runtime;
-        if(!r||r.qqRealtime!==false||r.islandEnabled!==false||r.qq!=='disabled'||r.wechat!=='disabled')return;
+        if(!r||r.qqRealtime!==false||r.islandEnabled!==false||r.qq!=='disabled'||r.wechat!=='disabled'||r.wecom!=='disabled')return;
         const field=key=>page.querySelector('[data-island-notification-key="'+key+'"]');
         const water=field('waterEnabled'),offWork=field('offWorkEnabled');
         const status=page.querySelector('[data-island-notification-status]');
@@ -193,9 +194,9 @@ int main() try {
           goal.dispatchEvent(new Event('change',{bubbles:true}));return;
         }
         const sourcesReady=()=>{
-          const qq=field('messagesQQ'),wechat=field('messagesWeChat'),preview=field('messagePreview');
+          const qq=field('messagesQQ'),wechat=field('messagesWeChat'),wecom=field('messagesWeCom'),preview=field('messagePreview');
           const input=field('waterIntervalMinutes');
-          return usable(qq)&&usable(wechat)&&usable(preview)&&!checked(qq)&&!checked(wechat)&&!checked(preview)&&input?.value==='75';
+          return usable(qq)&&usable(wechat)&&usable(wecom)&&usable(preview)&&!checked(qq)&&!checked(wechat)&&!checked(wecom)&&!checked(preview)&&input?.value==='75';
         };
         if(phase===3&&ack(3)&&checked(water)&&sourcesReady()&&field('waterGoal')?.value==='13'){
           // The production request timeout is 5 s. Keep the live controls
@@ -290,7 +291,8 @@ int main() try {
     const auto& saved = restored.at("preferences");
     probe.Check(restored.at("loaded") == "loaded" && saved.at("waterEnabled") == true &&
         saved.at("waterIntervalMinutes") == 75 && saved.at("waterGoal") == 13 &&
-        saved.at("messagesQQ") == false && saved.at("messagesWeChat") == false && saved.at("messagePreview") == false &&
+        saved.at("messagesQQ") == false && saved.at("messagesWeChat") == false && saved.at("messagesWeCom") == false &&
+        saved.at("messagePreview") == false &&
         saved.at("offWorkEnabled") == true && saved.at("offWorkTime") == "18:45" && saved.at("offWorkStyle") == "squidward",
         "fresh native preference owner restores only fixture changes from durable storage");
     std::string islandAfter;

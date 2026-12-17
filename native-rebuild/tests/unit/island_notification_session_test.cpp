@@ -96,7 +96,8 @@ void Advance(shell::DynamicIslandSession& session, shell::IslandReminderTick& co
 }
 void NoMessaging(const Json& state) {
     Check(state["receiving"] == false && state["runtime"]["qq"] == "disabled" &&
-        state["runtime"]["wechat"] == "disabled", "care and weather do not authorize or start message reception");
+        state["runtime"]["wechat"] == "disabled" && state["runtime"]["wecom"] == "disabled",
+        "care and weather do not authorize or start message reception");
 }
 void NoOtherWidgetWindow() {
     bool found = false;
@@ -137,7 +138,8 @@ void CheckNotificationDispatcher() {
         auto state = Notifications(session);
         Check(NotificationDispatchers().empty() && state["runtime"]["islandEnabled"] == false,
             "saved message opt-ins do not create a dispatcher while the island is off");
-        Check(state["preferences"]["messagesQQ"] == false && state["preferences"]["messagePreview"] == false &&
+        Check(state["preferences"]["messagesQQ"] == false && state["preferences"]["messagesWeCom"] == false &&
+            state["preferences"]["messagePreview"] == false &&
             state["runtime"]["qq"] == "disabled", "dispatcher verification uses only WeChat with no QQ listener or message preview");
         session.HandlePage(PageCommand::IslandEnable);
         HWND dispatcher = OnlyNotificationDispatcher();
@@ -161,8 +163,18 @@ void CheckNotificationDispatcher() {
         Check(!IsWindow(dispatcher) && NotificationDispatchers().empty(), "island disable detaches the receiver and destroys its dispatcher");
         session.HandlePage(PageCommand::IslandEnable); dispatcher = OnlyNotificationDispatcher();
         state = Notifications(session);
-        Check(state["preferences"]["messagesQQ"] == false && state["preferences"]["messagePreview"] == false &&
+        Check(state["preferences"]["messagesQQ"] == false && state["preferences"]["messagesWeCom"] == false &&
+            state["preferences"]["messagePreview"] == false &&
             state["runtime"]["qq"] == "disabled", "dispatcher restart never enables QQ or content preview");
+        Saved(session, "messagesWeCom", true);
+        Check(OnlyNotificationDispatcher() == dispatcher,
+            "WeCom joins the existing attention dispatcher");
+        Saved(session, "messagesWeChat", false);
+        state = Notifications(session);
+        Check(OnlyNotificationDispatcher() == dispatcher &&
+            state["preferences"]["messagesWeChat"] == false && state["preferences"]["messagesWeCom"] == true,
+            "disabling WeChat keeps the shared dispatcher for WeCom");
+        Saved(session, "messagesWeChat", true);
         session.Shutdown();
         Check(!IsWindow(dispatcher) && NotificationDispatchers().empty(), "shutdown destroys the dispatcher after stopping its receiver");
         session.PollNotifications(); Pump(20);
