@@ -100,7 +100,8 @@ svg {
 .module-tab {
   position: relative;
   z-index: 1;
-  flex: 1 1 0;
+  /* Size each pill to its label; equal-width flex items clip longer English labels. */
+  flex: 0 0 auto;
   min-width: 92px;
   height: 36px;
   padding: 0 18px;
