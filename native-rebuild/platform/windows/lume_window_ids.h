@@ -44,6 +44,8 @@ inline constexpr wchar_t ContentOccludedProp[] = L"LumeContentOccluded";
 // Class names.
 // Every native desktop surface (Dock, clock, calendar, widgets) starts with this.
 inline constexpr wchar_t DesktopClassPrefix[] = L"LumeNativeDesktop";
+// The click-through companion is a surface, outside the desktop widget prefix.
+inline constexpr wchar_t WidgetDisplayClass[] = L"LumeWidgetDisplaySurface";
 inline constexpr wchar_t AnimationOwnerProperty[] = L"Lume.MinimizeAnimation.Active.v1";
 inline constexpr wchar_t DockIconsClass[] = L"LumeNativeDesktopDock";
 inline constexpr wchar_t DockBarClass[] = L"LumeNativeDesktopDockBar";

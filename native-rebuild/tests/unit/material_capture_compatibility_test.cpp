@@ -44,7 +44,7 @@ void ExpectCompatibilityFailure(Action&& action, HRESULT error, const char* text
 
 int main() {
     constexpr HRESULT disabledService = HRESULT_FROM_WIN32(ERROR_SERVICE_DISABLED);
-    ExpectCompatibilityFailure([disabledService] { lume_glass::StopOnPersistentCaptureFailure(disabledService); },
+    ExpectCompatibilityFailure([] { lume_glass::StopOnPersistentCaptureFailure(disabledService); },
                                disabledService,"disabled CaptureService stops automatic capture retries");
     const auto* details = lume_glass::PersistentCaptureFailureDetails(disabledService);
     Expect(details && std::string(details).find("reason=capture-service-disabled") != std::string::npos,

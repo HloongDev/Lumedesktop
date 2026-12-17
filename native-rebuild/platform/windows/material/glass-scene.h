@@ -19,9 +19,8 @@ class GlassScene {
     HWND window;
     RECT bounds;
     bool needed;
-    bool desktopHost;
     bool desktopIconView;
-    bool nativeSurface;
+    GlassCaptureRegistry::ShaderViewPtr sharedView;
     std::shared_ptr<GlassCaptureRegistry::SurfaceFeed> surface;
     // The redraw of `surface` this source was collected at. It has to be a
     // copy: the feed object is shared with the previous scene's sources, so
@@ -45,7 +44,6 @@ class GlassScene {
   ComPtr<ID3D11PixelShader> blit, clear;
   ComPtr<ID3D11BlendState> blend;
   std::unordered_map<HWND, std::unique_ptr<Layer>> layers;
-  std::unordered_map<HWND, ULONGLONG> retryAfter;
   // Wakes this scene when a glass below it redraws.
   std::unordered_map<std::shared_ptr<GlassCaptureRegistry::SurfaceFeed>,
       std::shared_ptr<lume_glass::FrameNotifications::Subscription>> feedSubscriptions;
@@ -72,22 +70,38 @@ class GlassScene {
     return result;
   }
 
+  void AppendStaticWallpapers(const RECT& lens, std::vector<Source>& sources) {
+    const auto visit = g_wallpaperProvider.load();
+    if (!visit) return;
+    std::erase_if(graphics->wallpapers, [](const auto& entry) { return !IsWindow(entry.first); });
+    struct Request { Graphics& graphics; const RECT& lens; std::vector<Source>& sources; };
+    Request request{*graphics, lens, sources};
+    visit(&request, [](void* context, const LumeMaterialWallpaper* image) noexcept {
+      auto& request = *static_cast<Request*>(context);
+      RECT host{}, overlap{};
+      if (!IsWindowVisible(image->host) || !GetWindowRect(image->host, &host) ||
+          !IntersectRect(&overlap, &request.lens, &host)) return;
+      const auto bounds = lume::platform::windows::wallpaper::FittedImageBounds(*image, host);
+      if (IsRectEmpty(&bounds)) return;
+      try {
+        auto view = request.graphics.WallpaperView(*image);
+        if (view) request.sources.push_back({image->host, bounds, true, false, std::move(view), nullptr, image->generation});
+      } catch (...) {} // Keep allocation failures on this side of the C ABI.
+    });
+  }
+
   std::vector<Source> SourcesBelow(HWND owner, HWND surface, const RECT& lens) {
     std::vector<Source> sources;
     std::vector<HWND> lowerGlassOwners;
     const HWND desktopHost = FindDesktopHost();
-    const HWND desktopIconView = FindDesktopIconView(desktopHost);
     // Opening a nearby stream allocates full-window WGC buffers, even if none
     // of its pixels are sampled. Only capture the lens and its optical margin.
     std::vector<RECT> uncovered = {lens};
     for (HWND hwnd = GetWindow(owner, GW_HWNDNEXT); hwnd; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
-      const bool isDesktopHost = hwnd == desktopHost;
-      // Add Explorer's desktop layers explicitly below. Their child view is
-      // not part of the top-level Z-order walk, and treating the parent as a
-      // normal opaque window can hide the icon layer from the lens.
-      if (isDesktopHost) continue;
-      if (hwnd == surface || !IsWindow(hwnd) || IsIconic(hwnd) ||
-          (!IsWindowVisible(hwnd) && !isDesktopHost)) continue;
+      // Win+D can park a full-screen application below the desktop. Nothing
+      // after Explorer's icon host belongs to the visible background.
+      if (hwnd == desktopHost) break;
+      if (hwnd == surface || !IsWindow(hwnd) || IsIconic(hwnd) || !IsWindowVisible(hwnd)) continue;
       const bool glassOwner = GetPropW(hwnd, lume::window_ids::GlassOwnerProp) != nullptr;
       const HWND surfaceOwner = reinterpret_cast<HWND>(GetPropW(hwnd, lume::window_ids::GlassSurfaceOwnerProp));
       // A surface is eligible only after its owner was seen below this lens.
@@ -95,25 +109,31 @@ class GlassScene {
       if (surfaceOwner && std::find(lowerGlassOwners.begin(), lowerGlassOwners.end(), surfaceOwner) == lowerGlassOwners.end()) continue;
       if (glassOwner) lowerGlassOwners.push_back(hwnd);
       const LONG extended = GetWindowLongW(hwnd, GWL_EXSTYLE);
-      if (!isDesktopHost && !surfaceOwner && !glassOwner &&
+      if (!surfaceOwner && !glassOwner &&
           (extended & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) == (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) continue;
+      if (!surfaceOwner) {
+        DWORD process = 0;
+        wchar_t name[128]{};
+        if (!GetWindowThreadProcessId(hwnd, &process) || !GetClassNameW(hwnd, name, ARRAYSIZE(name))) continue;
+        const bool own = process == GetCurrentProcessId();
+        const bool widget = own && (glassOwner || GetPropW(hwnd, lume::window_ids::DesktopWidgetProp) ||
+            GetPropW(hwnd, lume::window_ids::DesktopCompanionOwnerProp));
+        if (!lume_glass::CaptureWindowEligible(name, own, widget)) continue;
+      }
       if (extended & WS_EX_LAYERED) {
         COLORREF key = 0; BYTE alpha = 255; DWORD flags = 0;
         if (GetLayeredWindowAttributes(hwnd, &key, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) continue;
       }
       DWORD cloaked = 0;
       if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) continue;
-      wchar_t name[128]{};
-      GetClassNameW(hwnd, name, ARRAYSIZE(name));
-      if (wcscmp(name, L"LumeNativeGlassSurfaceV3") == 0 && !surfaceOwner) continue;
-      const bool nativeSurface = surfaceOwner != nullptr;
-      const auto surface = nativeSurface ? g_glassCaptureRegistry.Surface(hwnd) : nullptr;
-      // Native surfaces are composited from their shared output, not captured
-      // through WGC. Until published, use the transparent owner temporarily.
-      if (nativeSurface && (!surface || !surface->view)) continue;
       RECT bounds{}, overlap{};
-      if (nativeSurface) bounds = surface->bounds;
-      else if (!Bounds(hwnd, &bounds) || IsRectEmpty(&bounds)) continue;
+      GlassCaptureRegistry::ShaderViewPtr sharedView;
+      std::shared_ptr<GlassCaptureRegistry::SurfaceFeed> feed;
+      ULONGLONG revision = 0;
+      if (surfaceOwner) {
+        feed = g_glassCaptureRegistry.Surface(hwnd, surfaceOwner, bounds, sharedView, revision);
+        if (!feed) continue;
+      } else if (!Bounds(hwnd, &bounds)) continue;
       if (IsRectEmpty(&bounds)) continue;
       RECT coverage = bounds;
       if (surfaceOwner) {
@@ -126,7 +146,7 @@ class GlassScene {
       }
       if (!visible) continue;
       sources.push_back({hwnd, bounds, IntersectRect(&overlap, &coverage, &lens) != FALSE,
-          false, false, nativeSurface, surface, surface ? surface->revision.load() : 0});
+          false, std::move(sharedView), std::move(feed), revision});
       // Preserve a border for rounded corners and shadows over lower windows.
       if (!glassOwner && !surfaceOwner && !(extended & WS_EX_LAYERED)) {
         RECT interior = bounds;
@@ -142,16 +162,12 @@ class GlassScene {
       }
       if (uncovered.empty()) break;
     }
-    // Graphics Capture accepts the top-level Explorer host reliably. A direct
-    // capture of SHELLDLL_DefView is not guaranteed to produce frames because
-    // it is a child window, so use it as an icon-presence anchor while the
-    // parent supplies the already-composed wallpaper + icon pixels.
-    auto appendDesktopLayer = [&](HWND window, bool isHost, bool containsIcons) {
-      if (!window || std::any_of(sources.begin(), sources.end(), [window](const Source& source) {
-            return source.window == window;
-          })) return;
+    // Only a redirected top-level host can supply the composed desktop here.
+    // Never ask WGC to open its child icon view.
+    if (uncovered.empty()) return sources;
+    if (desktopHost && lume_glass::CaptureDesktopEligible(GetWindowLongW(desktopHost, GWL_EXSTYLE))) {
       RECT bounds{};
-      if (!Bounds(window, &bounds) || IsRectEmpty(&bounds)) {
+      if (!Bounds(desktopHost, &bounds) || IsRectEmpty(&bounds)) {
         const HMONITOR monitor = MonitorFromRect(&lens, MONITOR_DEFAULTTONEAREST);
         MONITORINFO info = {sizeof(MONITORINFO)};
         if (!monitor || !GetMonitorInfoW(monitor, &info)) bounds = lens;
@@ -159,31 +175,29 @@ class GlassScene {
       }
       RECT overlap{};
       if (IntersectRect(&overlap, &bounds, &lens))
-        sources.push_back({window, bounds, true, isHost, containsIcons, false, nullptr, 0});
-    };
-    // A fully opaque app already covering the optical margin makes Explorer
-    // irrelevant. Capturing it anyway keeps a static lens awake when wallpaper
-    // animates (and needlessly allocates another full-desktop capture stream).
-    if (!uncovered.empty()) appendDesktopLayer(desktopHost, true, desktopIconView != nullptr);
+        sources.push_back({desktopHost, bounds, true, FindDesktopIconView(desktopHost) != nullptr, {}, nullptr, 0});
+      // Prefer a working composed desktop (including its icons). Use the
+      // fitted wallpaper underneath while waiting or after a rejected host.
+      const auto layer = layers.find(desktopHost);
+      if (layer != layers.end() && !layer->second->capture->failed && layer->second->capture->view)
+        return sources;
+    }
+    AppendStaticWallpapers(lens, sources);
     return sources;
   }
 
   Layer* OpenLayer(HWND hwnd) {
     auto found = layers.find(hwnd);
     if (found != layers.end()) return found->second.get();
-    if (retryAfter[hwnd] > GetTickCount64() || !graphics) return nullptr;
+    if (!graphics) return nullptr;
     auto capture = g_glassCaptureRegistry.AcquireCapture(hwnd, graphics);
-    if (!capture) {
-      retryAfter[hwnd] = GetTickCount64() + 1000;
-      return nullptr;
-    }
+    if (!capture) return nullptr;
     auto layer = std::make_unique<Layer>();
     layer->openedAt = GetTickCount64();
     layer->capture = std::move(capture);
     layer->subscription = layer->capture->notifications->Subscribe(wake);
     auto* result = layer.get();
     layers.emplace(hwnd, std::move(layer));
-    retryAfter.erase(hwnd);
     return result;
   }
 
@@ -260,7 +274,7 @@ public:
     context->ClearState();contextLock.unlock();
     try {
       for(const auto& source:visible) {
-        if(source.nativeSurface)continue;
+        if(source.sharedView)continue;
         if(auto* layer=OpenLayer(source.window)) {
           layer->lastUsed=GetTickCount64();
           g_glassCaptureRegistry.Update(layer->capture,graphics);
@@ -274,10 +288,8 @@ public:
     for (const auto& source : visible) {
       if (source.needed) ++sourceCount;
       if (source.desktopIconView) ++desktopIconSources;
-      if (source.nativeSurface) {
-        if (source.needed && source.surface && source.surface->view) {
-          ++readyCount;
-        }
+      if (source.sharedView) {
+        if (source.needed) ++readyCount;
         continue;
       }
       const auto found=layers.find(source.window);
@@ -295,10 +307,6 @@ public:
       if (!IsWindow(it->first) || GetTickCount64() - it->second->lastUsed > 500) it = layers.erase(it);
       else ++it;
     }
-    for (auto it = retryAfter.begin(); it != retryAfter.end();) {
-      if (!IsWindow(it->first)) it = retryAfter.erase(it);
-      else ++it;
-    }
     // Retirement only enqueues the unused captures. The cleanup worker closes
     // them and flushes/trims after their COM resources have actually released.
     g_glassCaptureRegistry.Prune();
@@ -312,6 +320,14 @@ public:
       return false;
     }
     pendingScene = false;
+    if (!readyCount) {
+      // The foreground owns the transparent fallback. Neither an empty
+      // render target nor an old desktop image is a presentable frame.
+      presentable = false;
+      previousSources.clear();
+      previousLens = {};
+      return false;
+    }
     if (!changed && captureFrames == beforeFrames && readyCount == beforeReady) return false;
     previousSources = visible;
     previousLens = lens;
@@ -351,25 +367,15 @@ public:
     for (auto it = visible.rbegin(); it != visible.rend(); ++it) {
       auto found = layers.find(it->window);
       if (!it->needed) continue;
-      if (it->nativeSurface) {
-        if (!it->surface || !it->surface->view) continue;
-        D3D11_VIEWPORT viewport = {
-          static_cast<float>(it->bounds.left - left), static_cast<float>(it->bounds.top - top),
-          static_cast<float>(it->bounds.right - it->bounds.left),
-          static_cast<float>(it->bounds.bottom - it->bounds.top), 0, 1};
-        context->RSSetViewports(1, &viewport);
-        context->PSSetShaderResources(0, 1, it->surface->view.GetAddressOf());
-        context->Draw(3, 0);
-        ID3D11ShaderResourceView* empty = nullptr;
-        context->PSSetShaderResources(0, 1, &empty);
-        continue;
-      }
-      if (found == layers.end() || !found->second->capture || !found->second->capture->view) continue;
+      auto* input = it->sharedView.Get();
+      if (!input && found != layers.end() && found->second->capture)
+        input = found->second->capture->view.Get();
+      if (!input) continue;
       const auto& rect = it->bounds;
       D3D11_VIEWPORT viewport = {static_cast<float>(rect.left - left), static_cast<float>(rect.top - top),
           static_cast<float>(rect.right - rect.left), static_cast<float>(rect.bottom - rect.top), 0, 1};
       context->RSSetViewports(1, &viewport);
-      context->PSSetShaderResources(0, 1, found->second->capture->view.GetAddressOf());
+      context->PSSetShaderResources(0, 1, &input);
       context->Draw(3, 0);
       ID3D11ShaderResourceView* empty = nullptr;
       context->PSSetShaderResources(0, 1, &empty);
@@ -470,6 +476,7 @@ public:
         lens.top + static_cast<LONG>(std::ceil(height * scaleY))};
   }
   bool Presentable() const { return presentable; }
+  bool WaitingForFrame() const { return pendingScene; }
   unsigned Pixels() const { return texture ? width * height : 0; }
   ID3D11ShaderResourceView* View() const { return backdropView ? backdropView.Get() : view.Get(); }
   // 1 keeps the full-resolution scene; larger values blur the backdrop by the

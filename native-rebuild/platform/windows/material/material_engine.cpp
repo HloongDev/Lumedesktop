@@ -1,4 +1,6 @@
 #include "material_api.h"
+#include "static_wallpaper_api.h"
+#include "../wallpaper/static_image_bounds.h"
 #include "material_diagnostics.h"
 #include "context_mutex.h"
 #include "../lume_window_ids.h"
@@ -6,9 +8,12 @@
 #include "annular_region.h"
 #include "capture_compatibility.h"
 #include "capture_access.h"
+#include "capture_recovery.h"
+#include "capture_sources.h"
 #include "capture_retirement.h"
 #include "presentation_recovery.h"
 #include <windows.h>
+#include <wtsapi32.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <dxgi1_3.h>
@@ -45,6 +50,8 @@
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "dcomp.lib")
+#pragma comment(lib, "wtsapi32.lib")
+#pragma comment(lib, "uuid.lib")
 
 using Microsoft::WRL::ComPtr;
 
@@ -102,6 +109,7 @@ struct GlassInstance {
   std::atomic<unsigned> surfacePixels{0};
   std::atomic<unsigned> revision{0};
   std::atomic<std::uint64_t> displayGeneration{0};
+  lume_glass::CaptureActivity activity;
   std::atomic<HRESULT> lastError{S_OK};
   std::atomic<bool> sampleRequested{false};
   std::atomic<unsigned> samples{0};
@@ -210,6 +218,7 @@ int SurfaceExtent(const GlassInstance* glass) {
 }
 
 std::mutex g_mutex;
+std::atomic<LumeMaterialWallpaperProvider> g_wallpaperProvider{nullptr};
 std::unordered_map<uint32_t, std::unique_ptr<GlassInstance>> g_glasses;
 uint32_t g_nextId = 1;
 
@@ -246,14 +255,37 @@ HWND SurfaceInsertAfter(HWND owner, HWND surface) {
   return owner;
 }
 
+void ResetCaptureRecovery();
+
 LRESULT CALLBACK SurfaceWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
   if (message == WM_NCCREATE) {
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams));
   }
-  if (message==WM_DISPLAYCHANGE || message==WM_SETTINGCHANGE || message==WM_DPICHANGED ||
-      (message==WM_POWERBROADCAST && (wParam==PBT_APMRESUMEAUTOMATIC || wParam==PBT_APMRESUMESUSPEND))) {
+  const bool resumed = message == WM_POWERBROADCAST &&
+      (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND);
+  if (message == WM_WTSSESSION_CHANGE || message == WM_POWERBROADCAST) {
+    if (auto* glass = reinterpret_cast<GlassInstance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) {
+      auto& activity = glass->activity;
+      if (message == WM_WTSSESSION_CHANGE) {
+        if (wParam == WTS_SESSION_LOCK) activity.locked = true;
+        if (wParam == WTS_SESSION_UNLOCK) activity.locked = false;
+      } else if (wParam == PBT_APMSUSPEND) activity.suspended = true;
+      else if (resumed) activity.suspended = false;
+      else if (wParam == PBT_POWERSETTINGCHANGE && lParam) {
+        const auto* setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(lParam);
+        if (setting->DataLength == sizeof(DWORD) && IsEqualGUID(setting->PowerSetting, GUID_CONSOLE_DISPLAY_STATE)) {
+          DWORD state = 0;
+          std::memcpy(&state, setting->Data, sizeof(state));
+          activity.displayOff = state == 0;
+        }
+      }
+      if (!activity.Paused()) activity.Resume();
+    }
+  }
+  if (message == WM_DISPLAYCHANGE || resumed) ResetCaptureRecovery();
+  if (message==WM_DISPLAYCHANGE || message==WM_SETTINGCHANGE || message==WM_DPICHANGED || resumed) {
     auto* glass=reinterpret_cast<GlassInstance*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
-    if(glass){++glass->displayGeneration;++glass->revision;glass->wake->Notify();}
+    if(glass){glass->activity.Resume();++glass->displayGeneration;++glass->revision;glass->wake->Notify();}
   }
   if (message == lume::window_ids::GlassRestackMessage) {
     RemovePropW(hwnd, lume::window_ids::GlassRestackPendingProp);
@@ -329,6 +361,10 @@ void SignalInitialization(GlassInstance* glass, bool succeeded) {
 
 #include "glass-capture.h"
 #include "glass-scene.h"
+
+void ResetCaptureRecovery() {
+  g_glassCaptureRegistry.ResetRecovery();
+}
 
 lume_glass::CaptureRetirementQueue& WorkerRetirement() {
   static auto* queue=new lume_glass::CaptureRetirementQueue(&GlassCaptureRegistry::PinLifetime,nullptr);
@@ -635,6 +671,8 @@ uint32_t SampleTexturePixel(ID3D11Device* device, ID3D11DeviceContext* context,
 
 struct GlassCanvas {
   HWND window = nullptr;
+  HPOWERNOTIFY displayPower = nullptr;
+  bool sessionNotifications = false;
   ComPtr<IDXGISwapChain3> swapChain;
   ComPtr<IDCompositionTarget> target;
   ComPtr<IDCompositionVisual> visual;
@@ -661,6 +699,8 @@ struct GlassCanvas {
 
   ~GlassCanvas() {
     if (window) {
+      if (displayPower) UnregisterPowerSettingNotification(displayPower);
+      if (sessionNotifications) WTSUnRegisterSessionNotification(window);
       g_glassCaptureRegistry.UnregisterSurface(window);
       DestroyWindow(window);
     }
@@ -714,6 +754,8 @@ struct GlassCanvas {
         L"Lume Liquid Glass", WS_POPUP, bounds.left, bounds.top, bounds.right - bounds.left,
         bounds.bottom - bounds.top, nullptr, nullptr, MaterialModule(), glass);
     if (!window) return E_FAIL;
+    displayPower = RegisterPowerSettingNotification(window, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+    sessionNotifications = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) != FALSE;
     if (!SetPropW(window, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE)) ||
         !lume::platform::windows::PublishRegion(window, CreateRectRgn(0, 0, 0, 0))) return E_FAIL;
     lume::platform::windows::desktop_peek::SyncFromOwner(window, glass->owner);
@@ -749,6 +791,7 @@ struct GlassCanvas {
 };
 
 bool InitializeAndRun(GlassInstance* glass) {
+  glass->activity = {};
   SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   LogNative("InitializeAndRun");
   try {
@@ -762,18 +805,6 @@ bool InitializeAndRun(GlassInstance* glass) {
     }, [] { return static_cast<HRESULT>(winrt::to_hresult()); });
   } catch (const lume_glass::CaptureCompatibilityFailure& error) {
     LogNative("CaptureBorderControlUnavailable", error.error);
-    throw;
-  }
-  // Probe capture before acquiring the GPU resources for the glass scene.
-  try {
-    if (!winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()) {
-      LogNative("SceneInitialize", E_FAIL);
-      SignalInitialization(glass, false);
-      return false;
-    }
-  } catch (const winrt::hresult_error& error) {
-    lume_glass::StopOnPersistentCaptureFailure(error.code());
-    LogNative("SceneInit", error.code());
     throw;
   }
   const int surfaceLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -917,7 +948,7 @@ bool InitializeAndRun(GlassInstance* glass) {
   float presentedOpacity = -1;
   unsigned presentedFrames = 0;
   unsigned renderedRevision = 0;
-  bool wasVisible = false;
+  bool wasVisible = false, surfaceWasShown = false;
   const ULONGLONG hiddenWarmupUntil = GetTickCount64() + 2000;
   ULONGLONG motionUntil = 0;
   ComPtr<IDXGIFactory1> presentationFactory=factory;
@@ -944,16 +975,17 @@ bool InitializeAndRun(GlassInstance* glass) {
     // No prompt and at most one ordinary permission RPC per second. A revoked
     // grant retires this scene instead of continuing a now-bordered capture.
     lume_glass::RequireMaterialCaptureAccess();
-    ++glass->sceneChecks;
     const HRESULT deviceState=device->GetDeviceRemovedReason();
     if (FAILED(deviceState)) {glass->lastError=deviceState;glass->failed=true;break;}
     if (!IsWindow(glass->owner)) { glass->stop = true; break; }
     const bool ownerVisible = IsWindowVisible(glass->owner) && !IsIconic(glass->owner) &&
         !GetPropW(glass->owner,lume::window_ids::LayerSuppressedProp);
-    if (ownerVisible) wasVisible = true;
-    else if (wasVisible) break;
-    if (GetSystemMetrics(SM_XVIRTUALSCREEN) != surfaceLeft || GetSystemMetrics(SM_YVIRTUALSCREEN) != surfaceTop ||
-        GetSystemMetrics(SM_CXVIRTUALSCREEN) != surfaceWidth || GetSystemMetrics(SM_CYVIRTUALSCREEN) != surfaceHeight) break;
+    if (ownerVisible && !wasVisible) {
+      wasVisible = true;
+      glass->activity.Resume();
+      ++glass->revision; // A hidden prewarm may already have a perfectly static frame.
+    }
+    if (!ownerVisible && wasVisible) break;
     MSG message{};
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
       TranslateMessage(&message); DispatchMessageW(&message);
@@ -963,10 +995,15 @@ bool InitializeAndRun(GlassInstance* glass) {
     // the desktop flash and repeatedly allocated capture-service buffers.
     // Ignore capture-frame wakes while covered: no scene/dequeue/Present work
     // is useful until the foreground observer uncovers this desktop pane.
-    if(GetPropW(glass->owner,lume::window_ids::ContentOccludedProp)) {
+    // A hidden committed surface resumes on Show/restack. Initial prewarm
+    // and a transparent fallback still need a chance to acquire a frame.
+    if (glass->activity.Paused() || GetPropW(glass->owner,lume::window_ids::ContentOccludedProp) ||
+        (surfaceWasShown && glass->frameReady && !IsWindowVisible(glass->surface))) {
       MsgWaitForMultipleObjectsEx(0,nullptr,kHiddenResumeWaitMs,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
       interactionTime=std::chrono::steady_clock::now();syncPending=false;continue;
     }
+    if (GetSystemMetrics(SM_XVIRTUALSCREEN) != surfaceLeft || GetSystemMetrics(SM_YVIRTUALSCREEN) != surfaceTop ||
+        GetSystemMetrics(SM_CXVIRTUALSCREEN) != surfaceWidth || GetSystemMetrics(SM_CYVIRTUALSCREEN) != surfaceHeight) break;
     // A launchpad is prepared with a hidden owner and opacity zero. Keep its
     // first two frames warm and await a captured scene, then retain the
     // resources without processing backdrop frames or submitting invisible
@@ -974,16 +1011,17 @@ bool InitializeAndRun(GlassInstance* glass) {
     // hidden panel rendering continuously for the lifetime of the Dock.
     // Explicit parameter updates may still prepare new content before Show.
     // Bound warmup for an unavailable source; showing the owner always resumes it.
-    if (!ownerVisible && presentedFrames >= 2 &&
-        (glass->frameReady || GetTickCount64() >= hiddenWarmupUntil) &&
-        glass->revision.load() == renderedRevision) {
-      const HANDLE wakeEvent = glass->wake->Handle();
-      MsgWaitForMultipleObjectsEx(1, &wakeEvent, kHiddenResumeWaitMs,
-          QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    const auto now = GetTickCount64();
+    const bool warmed = glass->frameReady ? presentedFrames >= 2 && glass->revision.load() == renderedRevision :
+        now >= hiddenWarmupUntil;
+    const auto delay = glass->activity.Delay(now);
+    if ((!ownerVisible && warmed) || delay) {
+      MsgWaitForMultipleObjectsEx(0, nullptr, delay ? delay : kHiddenResumeWaitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
       interactionTime = std::chrono::steady_clock::now();
       syncPending = false;
       continue;
     }
+    ++glass->sceneChecks;
     // Resolve the display clock before using it to predict a timeline frame.
     // Same-monitor refresh-rate/HDR changes do not necessarily change HMONITOR.
     const auto monitor=MonitorFromWindow(glass->owner,MONITOR_DEFAULTTONEAREST);
@@ -1304,7 +1342,8 @@ bool InitializeAndRun(GlassInstance* glass) {
     // Only the reserved wide-blur profile 4 uses the reduced backdrop; every
     // other profile (including the liquid path) needs the full-resolution scene.
     scene.SetBackdropScale(glass->opticalProfile.load(std::memory_order_relaxed) == 4 ? 4 : 1);
-    if (IntersectRect(&monitorRegion, &region, &sampleBounds))
+    const bool onScreen = IntersectRect(&monitorRegion, &region, &sampleBounds) != FALSE;
+    if (onScreen)
       sceneChanged = scene.Render(anchor&&IsWindow(anchor)?anchor:glass->owner,
           glass->surface, monitorRegion, device.Get(), context.Get(),contextLock,bindPipeline);
     output.desktopView = scene.View();
@@ -1326,8 +1365,20 @@ bool InitializeAndRun(GlassInstance* glass) {
     context->ClearState();
     contextLock.unlock();
     if(glass->stop)break;
-    if (replacingCanvas && !scene.Presentable()) {
-      WaitForSingleObject(glass->wake->Handle(), 16);
+    if (!onScreen || !scene.Presentable()) {
+      glass->frameReady = false;
+      if (IsWindowVisible(activeCanvas->window)) {
+        ++glass->surfaceHides;
+        ShowWindow(activeCanvas->window, SW_HIDE);
+      }
+      NotifyStatus(glass);
+      if (onScreen && scene.WaitingForFrame()) {
+        const auto wake = glass->wake->Handle();
+        MsgWaitForMultipleObjectsEx(1, &wake, 250, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+      } else {
+        glass->activity.NoSource(GetTickCount64());
+      }
+      syncPending = false;
       continue;
     }
     if (!replacingCanvas && GetTickCount64() >= motionUntil) standbyCanvas.reset();
@@ -1603,6 +1654,7 @@ bool InitializeAndRun(GlassInstance* glass) {
       ++glass->surfaceHides;
       ShowWindow(glass->surface, SW_HIDE);
     }
+    if (IsWindowVisible(glass->surface)) surfaceWasShown = true;
     if (++glass->frames == 120) {
       char stage[128]{};
       std::snprintf(stage, sizeof(stage), "Frames=120 Sources=%u Ready=%u DesktopIcons=%u/%u",
@@ -1788,6 +1840,10 @@ void Run(GlassInstance* raw) {
   SetEvent(raw->workerExited.get());
 }
 } // namespace
+
+extern "C" __declspec(dllexport) void __cdecl LumeMaterialSetWallpaperProvider(LumeMaterialWallpaperProvider provider) {
+  g_wallpaperProvider = provider;
+}
 
 extern "C" __declspec(dllexport) LumeMaterialHandle __cdecl LumeMaterialAttach(const LumeMaterialParameters* p) {
   try {

@@ -14,6 +14,7 @@
 #include <limits>
 #include <vector>
 #include <objbase.h>
+#include <wtsapi32.h>
 template<class T> T Resolve(HMODULE module,const char* name){const FARPROC address=GetProcAddress(module,name);T result=nullptr;static_assert(sizeof(result)==sizeof(address));std::memcpy(&result,&address,sizeof(result));return result;}
 void Expect(bool b,const char* text){if(!b){std::cerr<<"FAIL: "<<text<<" error="<<GetLastError()<<'\n';std::exit(1);}}
 unsigned statusEvents=0;
@@ -39,7 +40,7 @@ void ExpectShellSafeSurface(HWND owner,unsigned bottomInset=0){
  const HWND surface=SurfaceFor(owner);Expect(surface!=nullptr,"material owns a native composition surface");
  Expect(GetPropW(surface,L"NonRudeHWND")!=nullptr,"composition surface opts out of shell fullscreen detection");
  RECT bounds{};Expect(GetWindowRect(surface,&bounds)!=FALSE,"composition surface bounds available");
- MONITORINFO monitor{sizeof(monitor)};
+ MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);
  Expect(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor)!=FALSE,"read material owner's physical monitor");
  RECT body{};POINT origin{};
  Expect(GetClientRect(owner,&body)&&ClientToScreen(owner,&origin),"read owner client rectangle in screen pixels");
@@ -338,6 +339,27 @@ int main(int argc,char**argv){
  p.owner=owner2;Expect(update(b,&p)!=0,"uncovered material accepts fresh content");
  for(int n=0;n<100;++n){Pump(20);Expect(inspect(b,&sb)&&!sb.failed,"uncovered material stays healthy");if(sb.frames>coveredFrames)break;}
  Expect(sb.frames>coveredFrames&&SurfaceFor(owner2)==coveredSurface,"uncovered material resumes on the same surface");
+ // Exercise the surface message handler without locking the desktop or
+ // changing power settings on the machine running the test.
+ const auto sendActivity=[&](UINT message, WPARAM value) {
+   DWORD_PTR ignored=0;
+   Expect(SendMessageTimeoutW(coveredSurface,message,value,0,SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,1000,&ignored)!=0,
+          "deliver a simulated session or power event");
+ };
+ sendActivity(WM_WTSSESSION_CHANGE,WTS_SESSION_LOCK);
+ sendActivity(WM_POWERBROADCAST,PBT_APMSUSPEND);
+ sendActivity(WM_WTSSESSION_CHANGE,WTS_SESSION_UNLOCK);
+ Pump(100);
+ Expect(inspect(b,&sb)&&sb.frameReady&&!sb.failed,"suspension retains the committed frame");
+ const auto suspendedFrames=sb.frames;
+ p.cornerRadius=12;
+ Expect(update(b,&p)!=0,"a suspended material queues parameter changes");
+ RedrawWindow(background,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
+ Pump(350);
+ Expect(inspect(b,&sb)&&sb.frames==suspendedFrames,"unlock alone cannot resume a suspended surface");
+ sendActivity(WM_POWERBROADCAST,PBT_APMRESUMEAUTOMATIC);
+ for(int n=0;n<100;++n){Pump(20);Expect(inspect(b,&sb)&&!sb.failed,"inspect resumed material");if(sb.frames>suspendedFrames)break;}
+ Expect(sb.frames>suspendedFrames&&SurfaceFor(owner2)==coveredSurface,"resume presents pending changes on the same surface");
  const auto timingReads=[&]{
    std::ifstream file(diagnosticLog,std::ios::binary);
    const std::string text{std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>()};

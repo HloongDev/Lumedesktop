@@ -137,6 +137,9 @@ add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/LumeGlass.dll" "${CMAKE_BINARY_DI
   COMMAND "${LUME_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass -File
     "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/material/build-material.ps1" -OutputDirectory "${CMAKE_BINARY_DIR}"
   DEPENDS ${LUME_MATERIAL_SOURCES}
+    platform/windows/lume_window_ids.h
+    platform/windows/wallpaper/static_image_bounds.h
+    platform/windows/widget_ui/desktop_peek.h
   VERBATIM)
 add_custom_target(lume-material-dll ALL DEPENDS "${CMAKE_BINARY_DIR}/LumeGlass.dll" "${CMAKE_BINARY_DIR}/LumeGlass.NOTICE")
 

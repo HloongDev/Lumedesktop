@@ -55,7 +55,8 @@ inline int MaterialCaptureAccessStatus(bool fresh = false) {
     if (FAILED(cache.observation.error)) throw CaptureCompatibilityFailure{cache.observation.error};
     return cache.observation.status;
 }
-inline std::atomic<bool> captureAccessRequested{false}, captureAccessRequestPending{false};
+enum class CapturePrompt { Idle, Pending, Finished };
+inline std::atomic<CapturePrompt> capturePrompt{CapturePrompt::Idle};
 
 // Call after this worker's start was refused. The first material that needs the
 // answer asks Windows once per process; the others wait for it. Returns true
@@ -66,11 +67,13 @@ bool AwaitMaterialCaptureAccess(Stopped&& stopped, Wait&& wait) {
     if (FAILED(seen.error) || !CapturePermissionRequestable(seen.status, seen.identity)) return false;
     try {
         using namespace winrt::Windows;
-        if (!captureAccessRequested.exchange(true)) {
+        // Publish ownership and the pending state in one operation. A second
+        // worker must not read the old permission while the first checks APIs.
+        auto idle = CapturePrompt::Idle;
+        if (capturePrompt.compare_exchange_strong(idle, CapturePrompt::Pending)) {
+            struct Finished { ~Finished() { capturePrompt = CapturePrompt::Finished; } } finished;
             if (!Foundation::Metadata::ApiInformation::IsTypePresent(L"Windows.Graphics.Capture.GraphicsCaptureAccess"))
                 return false;
-            captureAccessRequestPending = true;
-            struct Finished { ~Finished() { captureAccessRequestPending = false; } } finished;
             lume::platform::windows::material_diagnostics::Write("CaptureBorderlessRequest", S_OK, "started");
             const auto operation = Graphics::Capture::GraphicsCaptureAccess::RequestAccessAsync(
                 Graphics::Capture::GraphicsCaptureAccessKind::Borderless);
@@ -79,7 +82,7 @@ bool AwaitMaterialCaptureAccess(Stopped&& stopped, Wait&& wait) {
                 wait();
             }
         } else {
-            while (captureAccessRequestPending) {
+            while (capturePrompt == CapturePrompt::Pending) {
                 if (stopped()) return false;
                 wait();
             }
