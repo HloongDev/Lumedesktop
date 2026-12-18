@@ -1,7 +1,11 @@
 #pragma once
 
 #include "desktop-window.h"
+#include "material_diagnostics.h"
 #include "../lume_window_ids.h"
+
+#include <cstring>
+#include <string>
 
 // Window capture supplies pixels before glass composition, including the area
 // beneath a stationary lens. Monitor capture of that area contains glass itself.
@@ -72,8 +76,38 @@ class GlassScene {
     return result;
   }
 
+  // Which windows the lens is composing, and why a source that used to feed it
+  // is still feeding it. A full screen game keeps animating after it minimizes
+  // in some cases, so the only way to tell "we still sample it" from "we kept an
+  // old frame" is to name the windows: gated behind LUME_GLASS_SOURCE_DIAG
+  // because it is a debugging aid, and only logged when the set changes.
+  static void TraceSources(const std::vector<Source>& sources) {
+    static const bool enabled = [] {
+      char value[8]{};
+      return GetEnvironmentVariableA("LUME_GLASS_SOURCE_DIAG", value, ARRAYSIZE(value)) > 0;
+    }();
+    if (!enabled) return;
+    char line[512]{};
+    std::size_t used = std::snprintf(line, sizeof(line), "sources=%zu", sources.size());
+    for (std::size_t i = 0; i < sources.size() && i < 6 && used + 80 < sizeof(line); ++i) {
+      wchar_t name[64]{};
+      GetClassNameW(sources[i].window, name, ARRAYSIZE(name));
+      char narrow[96]{};
+      const int count = WideCharToMultiByte(CP_UTF8, 0, name, -1, narrow, sizeof(narrow), nullptr, nullptr);
+      used += std::snprintf(line + used, sizeof(line) - used, " %d:%s%s%s",
+                            static_cast<int>(i), count > 0 ? narrow : "?",
+                            IsIconic(sources[i].window) ? "(iconic)" : "",
+                            IsWindowVisible(sources[i].window) ? "" : "(hidden)");
+    }
+    static std::string previous;
+    if (previous == line) return;
+    previous = line;
+    lume::platform::windows::material_diagnostics::Write("GlassSources", S_OK, line);
+  }
+
   std::vector<Source> SourcesBelow(HWND owner, HWND surface, const RECT& lens) {
     std::vector<Source> sources;
+    bool desktopOntop = false;
     std::vector<HWND> lowerGlassOwners;
     const HWND desktopHost = FindDesktopHost();
     const HWND desktopIconView = FindDesktopIconView(desktopHost);
@@ -82,10 +116,18 @@ class GlassScene {
     std::vector<RECT> uncovered = {lens};
     for (HWND hwnd = GetWindow(owner, GW_HWNDNEXT); hwnd; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
       const bool isDesktopHost = hwnd == desktopHost;
-      // Add Explorer's desktop layers explicitly below. Their child view is
-      // not part of the top-level Z-order walk, and treating the parent as a
-      // normal opaque window can hide the icon layer from the lens.
-      if (isDesktopHost) continue;
+      // Explorer's desktop layers are added explicitly below: their child view
+      // is not part of the top-level Z-order walk, and treating the parent as a
+      // normal opaque window hides the icon layer from the lens.
+      //
+      // The host still ends the walk, because nothing below it is on screen.
+      // A full screen game keeps presenting frames after it is pushed behind
+      // the desktop, so walking past the host sampled that game and the glass
+      // kept playing it while the desktop was what the user saw.
+      if (isDesktopHost) {
+        if (IsWindowVisible(hwnd)) desktopOntop = true;
+        break;
+      }
       if (hwnd == surface || !IsWindow(hwnd) || IsIconic(hwnd) ||
           (!IsWindowVisible(hwnd) && !isDesktopHost)) continue;
       const bool glassOwner = GetPropW(hwnd, lume::window_ids::GlassOwnerProp) != nullptr;
@@ -164,7 +206,8 @@ class GlassScene {
     // A fully opaque app already covering the optical margin makes Explorer
     // irrelevant. Capturing it anyway keeps a static lens awake when wallpaper
     // animates (and needlessly allocates another full-desktop capture stream).
-    if (!uncovered.empty()) appendDesktopLayer(desktopHost, true, desktopIconView != nullptr);
+    if (!uncovered.empty() || desktopOntop) appendDesktopLayer(desktopHost, true, desktopIconView != nullptr);
+    TraceSources(sources);
     return sources;
   }
 
@@ -228,6 +271,23 @@ public:
       winrt::check_hresult(device->CreateBlendState(&blendDesc, blend.GetAddressOf()));
       return true;
     } catch (const winrt::hresult_error& error) { LogNative("SceneInit", error.code()); return false; }
+  }
+
+  // A committed scene may name a window that has since minimized, been
+  // cloaked, or gone away. Its capture stops delivering frames, so the last
+  // composition would stay on screen: that is what keeps a full screen game
+  // visible in the glass after the game is minimized. Prefer one recompose
+  // with whatever is still there over holding a window that is not.
+  bool CommittedSourceGone() const {
+    for (const auto& source : previousSources) {
+      if (source.desktopHost || !source.window) continue;
+      if (!IsWindow(source.window) || IsIconic(source.window) || !IsWindowVisible(source.window)) return true;
+      DWORD cloaked = 0;
+      if (SUCCEEDED(DwmGetWindowAttribute(source.window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
+        if (cloaked) return true;
+      }
+    }
+    return false;
   }
 
   template<class BindPipeline>
@@ -306,7 +366,13 @@ public:
     // Keep the committed scene intact during that handoff; clearing it or
     // hiding the surface makes the entire material flash at contact. A broken
     // source must not indefinitely freeze otherwise healthy background feeds.
-    if (waitingForFirstFrame) {
+    const bool committedGone = CommittedSourceGone();
+    if (committedGone) {
+      // The old composition names a window that is no longer presenting; a
+      // clear frame is the honest one, and the next capture fills it in.
+      changed = true;
+    }
+    if (waitingForFirstFrame && !committedGone) {
       pendingScene = true;
       ++deferredScenes;
       return false;
