@@ -1,5 +1,7 @@
 #include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/control_center/control_center_window.h"
+#include "platform/windows/control_center/tray_overflow_window.h"
+#include "platform/windows/control_center/tray_icon_proxy.h"
 #include "platform/windows/dock/dock_popup_bounds.h"
 #include "platform/windows/control_center/system_controls.h"
 #include "platform/windows/control_center/network_controls.h"
@@ -19,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <thread>
 
@@ -28,7 +31,7 @@ namespace {
 using Json = nlohmann::json;
 constexpr wchar_t kClass[]=L"LumeControlCenter", kPasswordClass[]=L"LumeControlCenterPassword";
 constexpr UINT kState=WM_APP+0x6f6, kAction=WM_APP+0x6f8,kDismiss=WM_APP+0x6f9;
-constexpr UINT kBluetoothState=WM_APP+0x6fb;
+constexpr UINT kTrayState=WM_APP+0x6fa, kBluetoothState=WM_APP+0x6fb;
 constexpr UINT_PTR kRefreshTimer=1,kContactTimer=2,kMaterialStartTimer=3;
 constexpr int kWidth=372,kHeight=380,kGap=12;
 constexpr float kCornerRadius=22.f;
@@ -189,10 +192,13 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     HINSTANCE instance=nullptr;
     std::shared_ptr<cc::PanelWorker> worker;
     std::shared_ptr<cc::PanelWorker> bluetoothWorker;
+    std::shared_ptr<cc::PanelWorker> trayWorker;
     std::function<bool(HWND,const wchar_t*)> openSettings;
     bool settingsFailed=false;
     cc::PanelWorker::Generation workerGeneration=0;
     cc::PanelWorker::Generation bluetoothGeneration=0;
+    cc::PanelWorker::Generation trayGeneration=0;
+    unsigned trayRequest=0;
     std::unique_ptr<WidgetCanvas> canvas;
     LayeredSurface surface;
     WidgetMaterialRuntime material;
@@ -204,7 +210,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     RECT anchor{};
     dock::Edge edge=dock::Edge::Bottom;
     Material look=Material::Liquid;
-    bool closing=false,shown=false,fresh=false,haveState=false,en=false,solidFallback=false;
+    bool closing=false,shown=false,fresh=false,haveState=false,en=false,solidFallback=false,trayBusy=false,trayFailed=false;
     int pressed=-1,focus=-1,scroll=0,pickerScroll=0;
     std::string page,picker,dragging,passwordSsid;
     ULONGLONG lastFullRead=0;
@@ -266,6 +272,48 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         });
         bluetoothWorker->Push(bluetoothGeneration,{std::move(key),std::move(value)});
     }
+    void OpenTray(){
+        trayFailed=false;
+        const POINT trayAnchor{(anchor.left+anchor.right)/2,anchor.top-MulDiv(kGap,static_cast<int>(Dpi()),96)};
+        if(trayWorker){
+            auto items=cc::SnapshotTrayProxyItems();
+            if(!items.empty()){
+                const auto inst=instance;const auto own=owner;const auto mat=look;const bool isEn=en;
+                Close();
+                SharedTrayPopup().Show(inst,own,trayAnchor,mat,std::move(items),isEn);
+                return;
+            }
+        }
+        trayBusy=true;
+        Json request={{"x",trayAnchor.x},{"y",trayAnchor.y},{"request",++trayRequest}};
+        if(!trayWorker){Push("tray",std::move(request));return;}
+        if(!trayGeneration)trayGeneration=trayWorker->Bind([weak=weak_from_this()](auto generation){const auto self=weak.lock();return self&&self->window&&PostMessageW(self->window,kTrayState,static_cast<WPARAM>(generation),0)!=FALSE;});
+        if(!trayWorker->Push(trayGeneration,{"tray",std::move(request)})){trayBusy=false;trayFailed=true;}
+    }
+    void TrayCompleted(const Json& value){
+        if(!trayBusy||!value.contains("trayResult")||value.value("trayRequest",0u)!=trayRequest)return;
+        trayBusy=false;trayFailed=!value.value("trayResult",false);
+        if(!trayFailed){
+            if(value.value("trayCaptured",false)){
+                std::vector<cc::TrayOverflowItem> items;
+                {
+                    std::lock_guard<std::mutex> lock(TraySnapshotMutex());
+                    if(TraySnapshotRequest()==trayRequest)items=std::move(TraySnapshotItems());
+                }
+                const POINT trayAnchor{value.value("x",static_cast<int>((anchor.left+anchor.right)/2)),
+                                       value.value("y",static_cast<int>(anchor.top))};
+                const auto inst=instance;const auto own=owner;const auto mat=look;const bool isEn=en;
+                Close();
+                if(!items.empty())SharedTrayPopup().Show(inst,own,trayAnchor,mat,std::move(items),isEn);
+                return;
+            }
+            Close();
+        }
+    }
+    static std::mutex& TraySnapshotMutex(){static std::mutex m;return m;}
+    static unsigned& TraySnapshotRequest(){static unsigned r=0;return r;}
+    static std::vector<cc::TrayOverflowItem>& TraySnapshotItems(){static std::vector<cc::TrayOverflowItem> items;return items;}
+    static TrayOverflowWindow& SharedTrayPopup(){static TrayOverflowWindow popup;return popup;}
     void ReadState(){
         BindWorker();const auto now=GetTickCount64();const bool full=!lastFullRead||now-lastFullRead>=30000;
         if(full)lastFullRead=now;worker->Push(workerGeneration,{"refresh",full});
@@ -618,10 +666,11 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
             else if((wp==VK_RETURN||wp==VK_SPACE)&&self->focus>=0&&static_cast<std::size_t>(self->focus)<self->hits.size()){const auto action=self->hits[static_cast<std::size_t>(self->focus)];self->Activate(action);}return 0;
         case WM_ACTIVATE:
             // Disabling the active parent before showing its password popup
-            // can send WA_INACTIVE with no destination. That popup handles its
-            // own focus loss and remains protected by the outside-click watch.
-            if(LOWORD(wp)==WA_INACTIVE&&self->shown){const auto to=reinterpret_cast<HWND>(lp);if(!(self->passwordWindow&&(!to||to==self->passwordWindow)))self->Dismiss();}return 0;
-        case WM_ACTIVATEAPP:if(!wp&&self->shown)self->Dismiss();return 0;
+            // can send WA_INACTIVE with no destination. While capturing tray
+            // icons, Explorer's overflow briefly takes activation before our
+            // native 3-material tray popup replaces it.
+            if(LOWORD(wp)==WA_INACTIVE&&self->shown&&!self->trayBusy){const auto to=reinterpret_cast<HWND>(lp);if(!(self->passwordWindow&&(!to||to==self->passwordWindow)))self->Dismiss();}return 0;
+        case WM_ACTIVATEAPP:if(!wp&&self->shown&&!self->trayBusy)self->Dismiss();return 0;
         case kDismiss:if(self->shown&&static_cast<cc::PanelWorker::Generation>(wp)==self->workerGeneration)self->Dismiss();return 0;
         case WM_TIMER:
             if(wp==kRefreshTimer&&self->shown)self->ReadState();
@@ -629,6 +678,11 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
             else if(wp==kMaterialStartTimer&&self->shown)self->CheckMaterial(true);return 0;
         case LumeAcrylicChangedMessage:if(self->look==Material::Acrylic)self->Render();return 0;
         case LumeMaterialStatusChangedMessage:self->CheckMaterial();return 0;
+        case kTrayState:if(self->trayGeneration&&static_cast<cc::PanelWorker::Generation>(wp)==self->trayGeneration){
+            auto value=Json::parse(self->trayWorker->Take(self->trayGeneration),nullptr,false);
+            if(value.is_object())self->TrayCompleted(value);
+            if(!self->shown)self->trayWorker->Unbind(std::exchange(self->trayGeneration,0));
+        }return 0;
         case kBluetoothState:if(self->bluetoothGeneration&&static_cast<cc::PanelWorker::Generation>(wp)==self->bluetoothGeneration){
             auto value=Json::parse(self->bluetoothWorker->Take(self->bluetoothGeneration),nullptr,false);
             if(self->shown&&self->page=="bluetooth"&&self->On("bluetooth")&&value.is_object()){
@@ -655,6 +709,32 @@ bool ControlCenterWindow::Create(HINSTANCE instance,HWND owner,RECT anchor,Mater
     if(impl_){impl_->Destroy();impl_.reset();}
     auto state=std::make_shared<Impl>();state->instance=instance;state->owner=owner;state->anchor=anchor;state->edge=edge;state->look=look;state->worker=worker_?worker_:SharedWorker();
     state->bluetoothWorker=worker_?bluetoothWorker_:SharedBluetoothWorker();
+    if(!worker_){
+        cc::EnsureTrayProxyStarted();
+        static const auto tray=std::make_shared<cc::PanelWorker>([](auto,const cc::PanelWorker::Job& job){
+            const auto& value=job.value;
+            const POINT pt{value.value("x",0),value.value("y",0)};
+            const unsigned req=value.value("request",0u);
+            cc::EnsureTrayProxyStarted();
+            // Give apps a brief window to reply to TaskbarCreated on cold start.
+            std::vector<cc::TrayOverflowItem> items;
+            for(int attempt=0;attempt<6;++attempt){
+                items=cc::SnapshotTrayProxyItems();
+                if(!items.empty())break;
+                Sleep(30);
+            }
+            if(!items.empty()){
+                {
+                    std::lock_guard<std::mutex> lock(Impl::TraySnapshotMutex());
+                    Impl::TraySnapshotRequest()=req;
+                    Impl::TraySnapshotItems()=std::move(items);
+                }
+                return Json{{"trayResult",true},{"trayCaptured",true},{"trayRequest",req},{"x",pt.x},{"y",pt.y}}.dump();
+            }
+            return Json{{"trayResult",cc::OpenTrayOverflow(pt)},{"trayCaptured",false},{"trayRequest",req}}.dump();
+        });
+        state->trayWorker=tray;
+    }
     WNDCLASSEXW wc{sizeof(wc)};wc.hInstance=instance;wc.lpfnWndProc=Impl::Proc;wc.lpszClassName=kClass;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     state->openSettings=openSettings_;
     if(!RegisterClassExW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
@@ -669,6 +749,7 @@ bool ControlCenterWindow::Prewarm(HINSTANCE instance,HWND owner,Material look){
     return impl_->Prewarm();
 }
 bool ControlCenterWindow::Toggle(HINSTANCE instance,HWND owner,RECT anchor,Material look,dock::Edge edge){
+    if(Impl::SharedTrayPopup().IsOpen())Impl::SharedTrayPopup().Close();
     if(IsOpen()){Close();return true;}
     if(GetTickCount64()-lastDismiss.load()<350)return true;
     if(impl_&&impl_->window&&impl_->owner==owner&&impl_->look==look){impl_->anchor=anchor;impl_->edge=edge;return impl_->Show();}

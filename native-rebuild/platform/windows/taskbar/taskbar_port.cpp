@@ -61,6 +61,18 @@ bool Conflict() {
     }
     CloseHandle(snapshot); return conflict;
 }
+HWND FindExplorerTrayWnd() {
+    if (const HWND first = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+        if (!GetPropW(first, L"LumeTrayProxyWindow")) return first;
+    } else {
+        return nullptr;
+    }
+    for (HWND w = FindWindowExW(nullptr, nullptr, L"Shell_TrayWnd", nullptr); w;
+         w = FindWindowExW(nullptr, w, L"Shell_TrayWnd", nullptr)) {
+        if (!GetPropW(w, L"LumeTrayProxyWindow")) return w;
+    }
+    return nullptr;
+}
 }
 struct WindowsTaskbarPort::Impl {
     Impl(TaskbarPaths value, const std::atomic_bool& c) : paths(std::move(value)), cancel(c) {
@@ -152,7 +164,7 @@ WindowsTaskbarPort::~WindowsTaskbarPort() = default;
 Error WindowsTaskbarPort::Acquire(bool transparency, taskbar::Mode& mode) { return impl_->Acquire(transparency, mode); }
 void WindowsTaskbarPort::Release() { impl_->Release(); }
 Error WindowsTaskbarPort::ReadAutoHide(bool& value) {
-    const auto window = FindWindowW(L"Shell_TrayWnd", nullptr);
+    const auto window = FindExplorerTrayWnd();
     if (!window) return Error::ReadAutoHide;
     APPBARDATA data{}; data.cbSize = sizeof(data); data.hWnd = window;
     value = (SHAppBarMessage(ABM_GETSTATE, &data) & ABS_AUTOHIDE) != 0;
@@ -161,7 +173,7 @@ Error WindowsTaskbarPort::ReadAutoHide(bool& value) {
 Error WindowsTaskbarPort::SetAutoHide(bool value) {
     if (!impl_->paths.allowSystemEffects) return Error::SystemEffectsDisabled;
     if (!impl_->ownership) return Error::Busy;
-    const auto window = FindWindowW(L"Shell_TrayWnd", nullptr);
+    const auto window = FindExplorerTrayWnd();
     if (!window) return Error::ApplyAutoHide;
     APPBARDATA data{}; data.cbSize = sizeof(data); data.hWnd = window;
     const auto current = SHAppBarMessage(ABM_GETSTATE, &data);
@@ -184,6 +196,7 @@ Error WindowsTaskbarPort::ReadVisibility(std::vector<taskbar::Visibility>& outpu
         wchar_t name[64]{};
         if (!GetClassNameW(window, name, 64) ||
             (wcscmp(name, L"Shell_TrayWnd") && wcscmp(name, L"Shell_SecondaryTrayWnd"))) return TRUE;
+        if (GetPropW(window, L"LumeTrayProxyWindow")) return TRUE;
         taskbar::Visibility original;
         // A recognized taskbar whose identity cannot be verified is a failure,
         // not a non-taskbar. Otherwise a denied secondary screen silently drops
