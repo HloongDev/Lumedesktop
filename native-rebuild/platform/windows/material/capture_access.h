@@ -47,7 +47,9 @@ inline int MaterialCaptureAccessStatus(bool fresh = false) {
             char details[128]{};
             std::snprintf(details, sizeof(details), "access=%d identityResult=%ld", next.status, next.identity);
             lume::platform::windows::material_diagnostics::Write("CaptureBorderlessPermission",
-                FAILED(next.error) ? next.error : next.status == CapturePermissionAllowed ? S_OK : E_ACCESSDENIED, details);
+                FAILED(next.error) ? next.error
+                                   : CapturePermissionSatisfied(next.status, next.identity) ? S_OK : E_ACCESSDENIED,
+                details);
             cache.logged = true;
         }
         cache.observation = next; cache.checkedAt = GetTickCount64(); cache.valid = true;
@@ -84,7 +86,9 @@ bool AwaitMaterialCaptureAccess(Stopped&& stopped, Wait&& wait) {
                 wait();
             }
         }
-        return !stopped() && MaterialCaptureAccessStatus(true) == CapturePermissionAllowed;
+        if (stopped()) return false;
+        const int status = MaterialCaptureAccessStatus(true);
+        return CapturePermissionSatisfied(status, captureAccessCache.observation.identity);
     } catch (...) {
         lume::platform::windows::material_diagnostics::Write("CaptureBorderlessRequest",
             static_cast<HRESULT>(winrt::to_hresult()), "failed");
@@ -92,7 +96,13 @@ bool AwaitMaterialCaptureAccess(Stopped&& stopped, Wait&& wait) {
     }
 }
 inline void RequireMaterialCaptureAccess(bool fresh = false) {
-    RequireCapturePermission([fresh] { return MaterialCaptureAccessStatus(fresh); },
+    // Map an unpackaged process's permanent prompt state onto "allowed" so the
+    // shared check below sees one value both cases agree on.
+    RequireCapturePermission([fresh] {
+            const int status = MaterialCaptureAccessStatus(fresh);
+            return CapturePermissionSatisfied(status, captureAccessCache.observation.identity) ? CapturePermissionAllowed
+                                                                                               : status;
+        },
         [] { return static_cast<HRESULT>(winrt::to_hresult()); });
 }
 } // namespace lume_glass
