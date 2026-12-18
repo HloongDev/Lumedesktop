@@ -54,5 +54,14 @@ int main(){
     auto invalid=entries;invalid[0].relative=L"../settings.json";
     Check(PrepareUiDirectory(ui,backup,root/L"escape-cache",invalid).directory.empty()&&!fs::exists(root/L"settings.json"),"manifest paths cannot escape the dedicated UI tree");
     Check(PrepareUiDirectory(ui,backup,{},entries).directory.empty(),"failed cache availability does not launch unverified scripts");
+    const auto seeded=root/L"seeded-cache";
+    Check(SeedUiCache(built/L"ui",seeded,entries),"a healthy installation seeds the per-user mirror");
+    Check(PrepareUiDirectory(seeded,{}, {},entries).directory==seeded,"the seeded mirror matches the compiled digests");
+    Check(!SeedUiCache(root/L"empty-ui",root/L"seed-from-empty",entries),"an empty tree never seeds the mirror");
+    const auto wiped=root/L"wiped",wipedBackup=root/L"wiped-backup";
+    fs::create_directories(wiped);fs::create_directories(wipedBackup);
+    Check(PrepareUiDirectory(wiped,wipedBackup,seeded,entries).directory==seeded,
+        "a cleaner that wipes ui and ui-recovery still starts from the seeded mirror");
+    Check(SeedUiCache(wiped,root/L"seed-from-wiped",entries)==false,"a wiped installation cannot seed itself");
     std::cout<<"PASS UI integrity: real zero-file regression, exact hashes, cache repair/reuse, bad backup and path boundary; manifest="<<BuiltUiManifest().size()<<"\n";
 }
