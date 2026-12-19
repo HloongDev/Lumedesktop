@@ -31,23 +31,21 @@ constexpr const wchar_t* ClassName = lume::window_ids::LaunchpadClass;
 constexpr const wchar_t* DragGhostClass = L"LumeLaunchpadDragIcon";
 constexpr UINT DesktopChanged = WM_APP + 0x7a1, PresentSearchMessage = WM_APP + 0x7a2, FrameMessage = WM_APP + 0x7a5,
               RewarmMessage = WM_APP + 0x7a6;
-constexpr UINT_PTR CaretTimer = 0x7a3, RefreshTimer = 0x7a4, SearchTimer = 0x7a7;
+constexpr UINT_PTR CaretTimer = 0x7a3, RefreshTimer = 0x7a4, SearchTimer = 0x7a7, WheelSettleTimer = 0x7a8;
 // The live search field, whose first paint costs about a frame, takes over
 // only once the opened panel has been still for a moment.
 constexpr double SearchSettleSeconds = .12;
-// The panel unfolds from the island's droplet (50% wide, 72% tall). Width and
-// height share one spring, so its shape changes evenly and never wobbles, and
-// it is damped just short of critical: no visible overshoot to pull back from.
-// The fade keeps the island's fade spring (300/34).
-constexpr float SpreadXOmega = 17, SpreadXZeta = .97f, SpreadYOmega = SpreadXOmega, SpreadYZeta = SpreadXZeta,
-                FadeOmega = 17.32f, FadeZeta = .98f, DropletX = .5f, DropletY = .72f, CloseSpread = .92f,
+// Uniform macOS-style zoom and critically-damped-leaning springs (~220ms settle).
+constexpr float SpreadXOmega = 24, SpreadXZeta = .92f, SpreadYOmega = SpreadXOmega, SpreadYZeta = SpreadXZeta,
+                FadeOmega = 24.f, FadeZeta = .96f, DropletX = .88f, DropletY = .88f, CloseSpread = .91f,
                 MaxSpread = 1.06f;  // headroom for the fixed-size animation canvas
-constexpr float IconSize = 52, LabelSize = 12, LabelHeight = 18, DragThreshold = 6, EdgeBand = 32, SwipeThreshold = 48;
-constexpr int HorizontalWheelThreshold = WHEEL_DELTA / 2;
-constexpr ULONGLONG EdgeDwellMs = 550, HorizontalWheelResetMs = 250, HorizontalWheelCooldownMs = 260;
-// Open: the panel unfolds from its centre while rising and fading in; close
+constexpr float IconSize = 52, LabelSize = 12, LabelHeight = 18, DragThreshold = 6, EdgeBand = 32;
+constexpr float PageSlideOmega = 24, PageSlideZeta = .93f, WheelPixelsPerNotch = 110.f;
+constexpr ULONGLONG EdgeDwellMs = 550, HorizontalWheelPauseMs = 180;
+constexpr UINT WheelSettleMs = 110;
+// Open: the panel unfolds uniformly while rising and fading in; close
 // reverses it. Text, icons and panels share the same retained-frame scale.
-constexpr float OpenOmega = 18, OpenZeta = .8f, CloseOmega = 30, CloseZeta = .9f, OpenDrop = 12;
+constexpr float OpenOmega = 24, OpenZeta = .90f, CloseOmega = 28, CloseZeta = .94f, OpenDrop = 8;
 
 template<class Action>
 class ScopeExit {
@@ -477,9 +475,18 @@ struct LaunchpadWindow::Impl {
     RECT lastDock{};
     // Dragging (indices into `shown`).
     int pressed = -1, dragged = -1, drop = -1;
-    bool swiping = false, swipeCommitted = false;
-    int hwheelDelta = 0, hwheelLastDirection = 0;
-    ULONGLONG hwheelLastEvent = 0, hwheelLastTurn = 0;
+    // Live 1:1 horizontal page swipe and dual-page push-pull spring (final-layout DIPs).
+    DockSpring pageSlide;
+    bool pageSwipeMoving = false;
+    std::vector<dock::Entry> outgoingEntries;
+    int outgoingDirection = 0;
+    bool swiping = false, swipeMoved = false;
+    int swipeStartX = 0, swipeStartY = 0, swipeLastX = 0;
+    ULONGLONG swipeLastAt = 0;
+    float swipeVelocityX = 0;
+    int hwheelCommittedDir = 0;
+    ULONGLONG hwheelLastEvent = 0;
+    bool hwheelTracking = false;
     bool outside = false;  // the dragged item is over the Dock
     bool refreshPending = false;
     POINT pressPoint{};
@@ -699,12 +706,14 @@ struct LaunchpadWindow::Impl {
     }
     int PageSize() const {const auto layout=CurrentLayout();return std::max(1,layout.columns*layout.rows);}
     int Pages() const { return std::max(1, static_cast<int>((shown.size() + PageSize() - 1) / PageSize())); }
-    std::vector<dock::Entry> PageEntries() const {
+    std::vector<dock::Entry> PageEntriesFor(int targetPage) const {
         const auto preview = Preview();
-        const std::size_t begin = std::min(preview.size(), static_cast<std::size_t>(std::max(0, page)) * PageSize());
+        const int clamped = std::clamp(targetPage, 0, Pages() - 1);
+        const std::size_t begin = std::min(preview.size(), static_cast<std::size_t>(clamped) * PageSize());
         const std::size_t end = std::min(preview.size(), begin + PageSize());
         return {preview.begin() + static_cast<std::ptrdiff_t>(begin), preview.begin() + static_cast<std::ptrdiff_t>(end)};
     }
+    std::vector<dock::Entry> PageEntries() const { return PageEntriesFor(page); }
     // Content scale: uniform, the smaller spread, so icons never stretch.
     // The rise (OpenDrop) follows the unfolding itself, not the fade, so the
     // panel moves on one rhythm: open from the droplet, close toward CloseSpread.
@@ -832,6 +841,7 @@ struct LaunchpadWindow::Impl {
         Filter();
     }
     void SetCollectionView(std::string id, std::string title) {
+        ResetSwipeState();
         if (compact) {
             const bool changed = collectionId != id;
             collectionId = std::move(id); collectionTitle = OrganizerWide(title);
@@ -1158,9 +1168,6 @@ struct LaunchpadWindow::Impl {
         if (presence.value <= 0) {
             sinkSpreadFrom = DropletX; sinkSpreadTo = 1; sinkFrom = OpenDrop; sinkTo = 0;
         }
-        // With no material, scaling the frozen panel bitmap resamples every
-        // icon on each spring frame. Keep its final geometry and fade it in.
-        if (transparent) spreadX = spreadY = {1, 0};
         closing = false;
         pressed = dragged = drop = -1;
         ResetSwipeState();
@@ -1377,6 +1384,22 @@ struct LaunchpadWindow::Impl {
                                                  OpenOmega, OpenZeta, .002f, reducedMotion);
         moving |= collectionMoving;
         if (collectionClosing && !collectionMoving) { FinishCollectionClose(); dirty = true; }
+        const bool wasPageMoving = pageSwipeMoving;
+        if (!swiping && !hwheelTracking) {
+            const bool sliding = pageSlide.Step(0.f, dt, PageSlideOmega, PageSlideZeta, .35f, reducedMotion);
+            if (!sliding && !outgoingEntries.empty()) {
+                outgoingEntries.clear();
+                outgoingDirection = 0;
+            }
+            pageSwipeMoving = sliding || std::abs(pageSlide.value) > .35f;
+            if (wasPageMoving && !pageSwipeMoving) {
+                pageSlide = {0, 0};
+                dirty = true;
+            }
+        } else {
+            pageSwipeMoving = std::abs(pageSlide.value) > .35f;
+        }
+        moving |= pageSwipeMoving;
         // While dragging, the grid springs to the preview order exactly as
         // before; the pointer's icon is separate and costs nothing here.
         itemsMoving = StepItems(dt);
@@ -1390,6 +1413,7 @@ struct LaunchpadWindow::Impl {
         spreadX = spreadY = {1, 0};
         presenceMoving = false;
         started = true;
+        ResetSwipeState();
         if (collectionClosing) FinishCollectionClose();
         collectionExpand = {collectionView ? 1.f : 0.f, 0};
         collectionMoving = false;
@@ -1484,14 +1508,44 @@ struct LaunchpadWindow::Impl {
         }
         // Items; the dragged one floats above the rest.
         const auto items = PageEntries();
-        if (items.empty())
+        if (items.empty() && outgoingEntries.empty())
             canvas->Text(!query.empty() ? L"没有找到匹配的项目" : collectionView ? L"这个收纳还是空的" : L"桌面上没有项目",
                          R(layout.grid), 15 * s, 0xffffff, .6f, false, WidgetTextAlign::Center);
         int floating = -1;
+        const float offset = pageSlide.value;
+        const bool pagedMotion = (pageSwipeMoving || std::abs(offset) > .35f || !outgoingEntries.empty()) && dragged < 0;
+        const bool clipped = pagedMotion && canvas->PushClip(R({layout.grid.x - 16.f, layout.grid.y - 8.f,
+                                                                 layout.grid.width + 32.f, layout.grid.height + 16.f}));
+        const float stride = std::max(1.f, layout.grid.width);
+        const float progress = pagedMotion ? std::clamp(std::abs(offset) / stride, 0.f, 1.f) : 0.f;
+        if (pagedMotion) {
+            if (!outgoingEntries.empty() && outgoingDirection != 0) {
+                const float outOffset = offset - static_cast<float>(outgoingDirection) * stride;
+                const float outAlpha = std::clamp(progress * 1.15f, 0.f, 1.f);
+                const float outScale = 1.f - (1.f - progress) * .035f;
+                if (outAlpha > .01f) {
+                    for (std::size_t i = 0; i < outgoingEntries.size(); ++i)
+                        DrawItem(outgoingEntries[i], i, layout, s, false, outOffset, outAlpha, outScale, false);
+                }
+            } else if (std::abs(offset) > 1.f) {
+                const int neighbor = offset < 0 ? page + 1 : page - 1;
+                if (neighbor >= 0 && neighbor < Pages()) {
+                    const auto adjacent = PageEntriesFor(neighbor);
+                    const float adjOffset = offset + (offset < 0 ? stride : -stride);
+                    const float adjAlpha = std::clamp(progress * 1.25f, .08f, 1.f);
+                    const float adjScale = .965f + progress * .035f;
+                    for (std::size_t i = 0; i < adjacent.size(); ++i)
+                        DrawItem(adjacent[i], i, layout, s, false, adjOffset, adjAlpha, adjScale, false);
+                }
+            }
+        }
+        const float curAlpha = pagedMotion ? std::clamp(1.f - progress * .55f, .22f, 1.f) : 1.f;
+        const float curScale = pagedMotion ? (1.f - progress * .03f) : 1.f;
         for (std::size_t i = 0; i < items.size(); ++i) {
             if (IsDragged(items[i])) { floating = static_cast<int>(i); continue; }
-            DrawItem(items[i], i, layout, s, false);
+            DrawItem(items[i], i, layout, s, false, pagedMotion ? offset : 0.f, curAlpha, curScale, true);
         }
+        if (clipped) canvas->PopClip();
         // Pager.
         const int pages = Pages();
         if (pages > 1) {
@@ -1511,17 +1565,24 @@ struct LaunchpadWindow::Impl {
         if (floating >= 0 && !ghost)
             DrawItem(items[static_cast<std::size_t>(floating)], static_cast<std::size_t>(floating), layout, s, true);
     }
-    void DrawItem(const dock::Entry& entry, std::size_t index, const Layout& layout, float s, bool floating) {
+    void DrawItem(const dock::Entry& entry, std::size_t index, const Layout& layout, float s, bool floating,
+                  float pageOffsetX = 0.f, float pageAlpha = 1.f, float pageScale = 1.f, bool useMotion = true) {
         const auto cell = Cell(layout, static_cast<int>(index));
-        auto& m = motion[entry.path];
-        float x = m.placed ? m.x.value : cell.x, y = m.placed ? m.y.value : cell.y;
+        float x = cell.x, y = cell.y, itemScale = 1.f;
+        if (useMotion) {
+            auto& m = motion[entry.path];
+            x = m.placed ? m.x.value : cell.x;
+            y = m.placed ? m.y.value : cell.y;
+            itemScale = m.placed ? m.scale.value : 1.f;
+        }
         if (floating) { x = dragX - grabX; y = dragY - grabY; }
+        else { x += pageOffsetX; }
         const float base = IconSide(cell);
-        const float icon = base * (m.placed ? m.scale.value : 1.f);
+        const float icon = base * itemScale * (floating ? 1.f : pageScale);
         const float top = y + (cell.height - base - LabelHeight - 6) / 2 - (icon - base);
         const WidgetRect localIcon{x + (cell.width - icon) / 2, top, icon, icon};
         const auto iconRect = floating ? localIcon : MapCollectionRect(localIcon);
-        const float alpha = floating ? 1.f : CollectionAlpha();
+        const float alpha = (floating ? 1.f : CollectionAlpha()) * pageAlpha;
         if (entry.collection) {
             // A launchpad collection uses the add button's frosted-glass tile
             // language instead of a file icon, so it never looks like a folder
@@ -1752,33 +1813,59 @@ struct LaunchpadWindow::Impl {
         SubmitMaterial(material, p, lastMaterial);
         return true;
     }
-    void Turn(int delta) {
+    static float RubberBand(float rawOffset, float width, bool atBoundary) {
+        if (!atBoundary) return std::clamp(rawOffset, -width * 1.05f, width * 1.05f);
+        const float d = std::abs(rawOffset);
+        const float limit = std::max(120.f, width * .32f);
+        const float damped = (d * limit * .42f) / (d + limit);
+        return rawOffset < 0.f ? -damped : damped;
+    }
+    void Turn(int delta) { TurnFromOffset(delta, 0.f, 0.f); }
+    void TurnFromOffset(int delta, float fromOffset, float initialVelocity) {
         const int next = std::clamp(page + delta, 0, Pages() - 1);
         if (next == page) return;
+        const int dir = next > page ? 1 : -1;
+        outgoingEntries = PageEntriesFor(page);
+        outgoingDirection = dir;
         page = next;
         hover = -1;
-        // The new page slides in from the side it came from.
         const auto layout = CurrentLayout();
         const auto items = PageEntries();
         for (std::size_t i = 0; i < items.size(); ++i) {
             if (IsDragged(items[i])) continue;
             const auto cell = Cell(layout, static_cast<int>(i));
             auto& m = motion[items[i].path];
-            m.x = {cell.x + static_cast<float>(delta) * layout.grid.width * .35f, 0};
+            m.x = {cell.x, 0};
             m.y = {cell.y, 0};
-            m.scale = {reducedMotion ? 1.f : .9f, 0};
+            m.scale = {1.f, 0};
             m.placed = true;
+        }
+        if (reducedMotion || dragged >= 0) {
+            pageSlide = {0, 0};
+            pageSwipeMoving = false;
+            outgoingEntries.clear();
+            outgoingDirection = 0;
+        } else {
+            const float stride = std::max(1.f, layout.grid.width);
+            pageSlide = {fromOffset + static_cast<float>(dir) * stride,
+                         std::clamp(initialVelocity, -1800.f, 1800.f)};
+            pageSwipeMoving = true;
         }
         Animate();
         Paint();
     }
     void ResetSwipeState() {
+        if (window) KillTimer(window, WheelSettleTimer);
+        pageSlide = {0, 0};
+        pageSwipeMoving = false;
+        outgoingEntries.clear();
+        outgoingDirection = 0;
         swiping = false;
-        swipeCommitted = false;
-        hwheelDelta = 0;
-        hwheelLastDirection = 0;
+        swipeMoved = false;
+        swipeVelocityX = 0;
+        hwheelCommittedDir = 0;
         hwheelLastEvent = 0;
-        hwheelLastTurn = 0;
+        hwheelTracking = false;
     }
     void HandleHorizontalWheel(WPARAM w) {
         if (!visible || dragged >= 0) return;
@@ -1786,24 +1873,52 @@ struct LaunchpadWindow::Impl {
         if (delta == 0) return;
         const int direction = delta > 0 ? 1 : -1;
         const ULONGLONG now = GetTickCount64();
-        if (hwheelLastTurn && direction == hwheelLastDirection &&
-            now - hwheelLastTurn < HorizontalWheelCooldownMs) {
-            hwheelLastEvent = now;
-            hwheelDelta = 0;
-            return;
+        const ULONGLONG gap = hwheelLastEvent ? (now - hwheelLastEvent) : (HorizontalWheelPauseMs + 1);
+        if (gap >= HorizontalWheelPauseMs) {
+            hwheelCommittedDir = 0;
+            hwheelTracking = false;
         }
-        if ((hwheelLastEvent && now - hwheelLastEvent > HorizontalWheelResetMs) ||
-            (hwheelDelta > 0 && delta < 0) || (hwheelDelta < 0 && delta > 0)) {
-            hwheelDelta = 0;
+        if (hwheelCommittedDir != 0) {
+            if (direction == hwheelCommittedDir) {
+                hwheelLastEvent = now;
+                return;
+            }
+            hwheelCommittedDir = 0;
+            hwheelTracking = false;
         }
         hwheelLastEvent = now;
-        hwheelDelta += delta;
-        if (std::abs(hwheelDelta) >= HorizontalWheelThreshold) {
-            hwheelDelta = 0;
-            hwheelLastTurn = now;
-            hwheelLastDirection = direction;
-            Turn(direction);
+        const auto layout = CurrentLayout();
+        const float shift = -static_cast<float>(delta) * (WheelPixelsPerNotch / static_cast<float>(WHEEL_DELTA));
+        if (!hwheelTracking) {
+            hwheelTracking = true;
+            outgoingEntries.clear();
+            outgoingDirection = 0;
+            if (!pageSwipeMoving) pageSlide = {0, 0};
         }
+        const float candidate = pageSlide.value + shift;
+        const bool boundary = (candidate > 0.f && page <= 0) || (candidate < 0.f && page + 1 >= Pages());
+        if (boundary) {
+            pageSlide = {RubberBand(candidate, layout.grid.width, true), 0};
+            pageSwipeMoving = true;
+            if (window) SetTimer(window, WheelSettleTimer, WheelSettleMs, nullptr);
+            Paint();
+            return;
+        }
+        const float commitDist = std::clamp(layout.grid.width * .12f, 52.f, 96.f);
+        if (std::abs(delta) >= WHEEL_DELTA || std::abs(candidate) >= commitDist) {
+            if (window) KillTimer(window, WheelSettleTimer);
+            hwheelTracking = false;
+            hwheelCommittedDir = direction;
+            const float handoff = std::abs(delta) >= WHEEL_DELTA
+                                      ? 0.f
+                                      : std::clamp(candidate, -layout.grid.width * .45f, layout.grid.width * .45f);
+            TurnFromOffset(direction, handoff, shift * 10.f);
+            return;
+        }
+        pageSlide = {candidate, 0};
+        pageSwipeMoving = true;
+        if (window) SetTimer(window, WheelSettleTimer, WheelSettleMs, nullptr);
+        Paint();
     }
     // While dragging, resting near a grid edge turns the page.
     void EdgeTurn() {
@@ -2306,6 +2421,15 @@ struct LaunchpadWindow::Impl {
                 if (self->visible && self->dragged < 0) { self->Refresh(); self->Animate(); self->Paint(); }
                 return 0;
             }
+            if (w == WheelSettleTimer) {
+                KillTimer(hwnd, WheelSettleTimer);
+                self->hwheelTracking = false;
+                if (std::abs(self->pageSlide.value) > .35f) {
+                    self->pageSwipeMoving = true;
+                    self->Animate();
+                }
+                return 0;
+            }
             break;
         case RewarmMessage:
             if (!self->visible && !self->closing && self->window) {
@@ -2335,7 +2459,7 @@ struct LaunchpadWindow::Impl {
             // opening has settled: a full re-render costs a frame or two and
             // showed as a stop in the middle of the glide.
             const bool opening = self->presenceMoving && !self->closing;
-            if (self->itemsMoving || self->collectionMoving || (self->dirty && !opening)) {
+            if (self->itemsMoving || self->collectionMoving || self->pageSwipeMoving || (self->dirty && !opening)) {
                 if (self->Paint()) self->dirty = false;
             }
             else if (self->dragged < 0) self->Compose();
@@ -2439,15 +2563,29 @@ struct LaunchpadWindow::Impl {
                 }
             }
             if (self->swiping && (w & MK_LBUTTON)) {
-                if (!self->swipeCommitted) {
-                    const int dx = GET_X_LPARAM(l) - self->pressPoint.x;
-                    const int dy = GET_Y_LPARAM(l) - self->pressPoint.y;
-                    const int threshold = MulDiv(static_cast<int>(SwipeThreshold), static_cast<int>(self->dpi), 96);
-                    if (std::abs(dx) >= threshold && std::abs(dx) * 4 > std::abs(dy) * 5) {
-                        self->swipeCommitted = true;
-                        self->Turn(dx < 0 ? 1 : -1);
-                    }
+                const int cx = GET_X_LPARAM(l), cy = GET_Y_LPARAM(l);
+                const int dxPx = cx - self->swipeStartX, dyPx = cy - self->swipeStartY;
+                const int dragPx = MulDiv(static_cast<int>(DragThreshold), static_cast<int>(self->dpi), 96);
+                if (!self->swipeMoved) {
+                    if (std::abs(dxPx) >= dragPx && std::abs(dxPx) >= std::abs(dyPx)) self->swipeMoved = true;
+                    else return 0;
                 }
+                const ULONGLONG now = GetTickCount64();
+                const float invScale = 96.f / static_cast<float>(self->dpi) / self->Scale();
+                const float dxDip = static_cast<float>(dxPx) * invScale;
+                if (now > self->swipeLastAt) {
+                    const float dtSec = static_cast<float>(now - self->swipeLastAt) / 1000.f;
+                    const float stepDip = static_cast<float>(cx - self->swipeLastX) * invScale;
+                    const float instV = stepDip / std::max(dtSec, .004f);
+                    self->swipeVelocityX = self->swipeVelocityX * .45f + instV * .55f;
+                }
+                self->swipeLastX = cx;
+                self->swipeLastAt = now;
+                const auto layout = self->CurrentLayout();
+                const bool boundary = (dxDip > 0.f && self->page <= 0) || (dxDip < 0.f && self->page + 1 >= self->Pages());
+                self->pageSlide = {RubberBand(dxDip, layout.grid.width, boundary), 0};
+                self->pageSwipeMoving = true;
+                self->Paint();
                 return 0;
             }
             // Hover effects wait until the panel has opened; while it springs
@@ -2477,7 +2615,8 @@ struct LaunchpadWindow::Impl {
             self->pressed = hit.kind == HitKind::Item ? self->page * self->PageSize() + hit.index : -1;
             self->pressPoint = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             self->swiping = false;
-            self->swipeCommitted = false;
+            self->swipeMoved = false;
+            self->swipeVelocityX = 0;
             if (self->pressed >= 0) {
                 SetCapture(hwnd);
             } else if (hit.kind == HitKind::None && self->Pages() > 1) {
@@ -2485,6 +2624,11 @@ struct LaunchpadWindow::Impl {
                 const auto layout = self->CurrentLayout();
                 if (Inside(layout.panel, lx, ly) && !Inside(layout.search, lx, ly)) {
                     self->swiping = true;
+                    self->swipeStartX = self->swipeLastX = GET_X_LPARAM(l);
+                    self->swipeStartY = GET_Y_LPARAM(l);
+                    self->swipeLastAt = GetTickCount64();
+                    self->outgoingEntries.clear();
+                    self->outgoingDirection = 0;
                     SetCapture(hwnd);
                 }
             }
@@ -2530,11 +2674,34 @@ struct LaunchpadWindow::Impl {
                 self->Paint();
                 return 0;
             }
-            const bool swiped = self->swipeCommitted;
+            const bool wasSwiping = self->swiping;
+            const bool moved = self->swipeMoved;
+            const float vx = self->swipeVelocityX;
+            const float curOffset = self->pageSlide.value;
             self->swiping = false;
-            self->swipeCommitted = false;
+            self->swipeMoved = false;
+            self->swipeVelocityX = 0;
             if (GetCapture() == hwnd) ReleaseCapture();
-            if (swiped) return 0;
+            if (wasSwiping && moved) {
+                const auto layout = self->CurrentLayout();
+                const float commitDist = std::clamp(layout.grid.width * .14f, 48.f, 110.f);
+                int delta = 0;
+                if (curOffset < 0.f && self->page + 1 < self->Pages() &&
+                    (-curOffset >= commitDist || (-curOffset >= 24.f && vx <= -380.f))) {
+                    delta = 1;
+                } else if (curOffset > 0.f && self->page > 0 &&
+                           (curOffset >= commitDist || (curOffset >= 24.f && vx >= 380.f))) {
+                    delta = -1;
+                }
+                if (delta != 0) {
+                    self->TurnFromOffset(delta, curOffset, vx);
+                } else {
+                    self->pageSwipeMoving = true;
+                    self->Animate();
+                    self->Paint();
+                }
+                return 0;
+            }
             if (!self->compact && self->collectionView &&
                 Inside(self->CurrentLayout().search, self->LayoutX(l), self->LayoutY(l))) {
                 if (self->SearchReady()) self->BeginSearch();
@@ -2575,8 +2742,15 @@ struct LaunchpadWindow::Impl {
                 self->FlushDragDiagnostics();
             }
             self->pressed = -1;
-            self->swiping = false;
-            self->swipeCommitted = false;
+            if (self->swiping) {
+                self->swiping = false;
+                self->swipeMoved = false;
+                self->swipeVelocityX = 0;
+                if (std::abs(self->pageSlide.value) > .35f) {
+                    self->pageSwipeMoving = true;
+                    self->Animate();
+                }
+            }
             return 0;
         case WM_RBUTTONUP: {
             if (!self->visible || self->dragged >= 0) return 0;
