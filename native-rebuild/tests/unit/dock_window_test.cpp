@@ -911,12 +911,21 @@ int main(int argc, char** argv) {
     // and blank-area horizontal mouse drag turn pages cleanly without inertia overshoot.
     SendMessageW(launchpad.SearchHandle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
     Check(launchpad.Page() == 1, "horizontal wheel on the focused search box turns to the next page");
-    // Simulate a long touchpad inertia tail in the same direction (no pause): must never overshoot.
+    // Simulate a long touchpad inertia tail in the same direction (no pause) plus
+    // a tiny finger-lift opposite jitter tick: must never overshoot past one page.
     for (int i = 0; i < 6; ++i)
         SendMessageW(launchpad.SearchHandle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA / 4), 0);
-    Check(launchpad.Page() == 1, "continuous touchpad inertia tail does not overshoot past one page");
+    SendMessageW(launchpad.SearchHandle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(static_cast<short>(-12))), 0);
+    SendMessageW(launchpad.SearchHandle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA / 2), 0);
+    Check(launchpad.Page() == 1, "continuous touchpad inertia tail and lift jitter do not overshoot past one page");
     SendMessageW(launchpad.Handle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(static_cast<short>(-WHEEL_DELTA))), 0);
     Check(launchpad.Page() == 0, "opposite horizontal wheel turns back to the previous page immediately");
+    // Vertical wheel / diagonal two-finger ticks share the same gesture lock and turn at most one page.
+    for (int i = 0; i < 8; ++i)
+        SendMessageW(launchpad.Handle(), WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(static_cast<short>(-WHEEL_DELTA / 4))), 0);
+    Check(launchpad.Page() == 1, "vertical wheel burst turns cleanly to the next page without overshooting");
+    SendMessageW(launchpad.Handle(), WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+    Check(launchpad.Page() == 0, "opposite vertical wheel turns back to the previous page immediately");
     SendMessageW(launchpad.SearchHandle(), WM_KEYDOWN, VK_RIGHT, 0);
     Check(launchpad.Page() == 1, "Right arrow turns pages when the focused search box is empty");
     SendMessageW(launchpad.SearchHandle(), WM_KEYDOWN, VK_LEFT, 0);

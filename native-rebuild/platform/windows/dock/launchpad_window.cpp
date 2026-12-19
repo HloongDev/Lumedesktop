@@ -40,9 +40,10 @@ constexpr float SpreadXOmega = 24, SpreadXZeta = .92f, SpreadYOmega = SpreadXOme
                 FadeOmega = 24.f, FadeZeta = .96f, DropletX = .88f, DropletY = .88f, CloseSpread = .91f,
                 MaxSpread = 1.06f;  // headroom for the fixed-size animation canvas
 constexpr float IconSize = 52, LabelSize = 12, LabelHeight = 18, DragThreshold = 6, EdgeBand = 32;
-constexpr float PageSlideOmega = 24, PageSlideZeta = .93f, WheelPixelsPerNotch = 110.f;
-constexpr ULONGLONG EdgeDwellMs = 550, HorizontalWheelPauseMs = 180;
+constexpr float PageSlideOmega = 26, PageSlideZeta = .94f, WheelPixelsPerNotch = 110.f;
+constexpr ULONGLONG EdgeDwellMs = 550, WheelGesturePauseMs = 340, WheelTurnCooldownMs = 380;
 constexpr UINT WheelSettleMs = 110;
+constexpr int WheelReverseNoiseDelta = 36;
 // Open: the panel unfolds uniformly while rising and fading in; close
 // reverses it. Text, icons and panels share the same retained-frame scale.
 constexpr float OpenOmega = 24, OpenZeta = .90f, CloseOmega = 28, CloseZeta = .94f, OpenDrop = 8;
@@ -484,9 +485,22 @@ struct LaunchpadWindow::Impl {
     int swipeStartX = 0, swipeStartY = 0, swipeLastX = 0;
     ULONGLONG swipeLastAt = 0;
     float swipeVelocityX = 0;
-    int hwheelCommittedDir = 0;
-    ULONGLONG hwheelLastEvent = 0;
-    bool hwheelTracking = false;
+    int wheelCommittedDir = 0, wheelLastCommitDir = 0, wheelReversalAccum = 0;
+    ULONGLONG wheelLastEvent = 0, wheelLastCommitAt = 0;
+    bool wheelTracking = false;
+    struct LabelCacheKey {
+        unsigned dpi = 0;
+        int iconScale = 0;
+        bool maximized = false;
+        bool collection = false;
+        int cellWidth = 0;
+        bool operator==(const LabelCacheKey& o) const {
+            return dpi == o.dpi && iconScale == o.iconScale && maximized == o.maximized &&
+                   collection == o.collection && cellWidth == o.cellWidth;
+        }
+    };
+    mutable LabelCacheKey labelCacheKey{};
+    mutable std::map<std::string, std::wstring> labelCache;
     bool outside = false;  // the dragged item is over the Dock
     bool refreshPending = false;
     POINT pressPoint{};
@@ -1385,7 +1399,7 @@ struct LaunchpadWindow::Impl {
         moving |= collectionMoving;
         if (collectionClosing && !collectionMoving) { FinishCollectionClose(); dirty = true; }
         const bool wasPageMoving = pageSwipeMoving;
-        if (!swiping && !hwheelTracking) {
+        if (!swiping && !wheelTracking) {
             const bool sliding = pageSlide.Step(0.f, dt, PageSlideOmega, PageSlideZeta, .35f, reducedMotion);
             if (!sliding && !outgoingEntries.empty()) {
                 outgoingEntries.clear();
@@ -1399,7 +1413,7 @@ struct LaunchpadWindow::Impl {
         } else {
             pageSwipeMoving = std::abs(pageSlide.value) > .35f;
         }
-        moving |= pageSwipeMoving;
+        moving |= (!swiping && !wheelTracking && pageSwipeMoving) || ((swiping || wheelTracking) && dirty);
         // While dragging, the grid springs to the preview order exactly as
         // before; the pointer's icon is separate and costs nothing here.
         itemsMoving = StepItems(dt);
@@ -1604,7 +1618,17 @@ struct LaunchpadWindow::Impl {
             canvas->Rounded(iconRect, icon * .22f * s, 0xffffff, .14f * alpha);
         }
         if (floating || (renaming && renameTile && entry.collection && entry.collectionId == renameId)) return;
-        const auto label = FitText(*canvas, OrganizerWide(entry.name), (cell.width - 16) * s, LabelSize * s);
+        std::wstring label;
+        if (!collectionMoving && std::abs(s - 1.f) < .001f) {
+            const LabelCacheKey key{dpi, iconScale, maximized, collectionView, static_cast<int>(std::lround(cell.width))};
+            if (!(key == labelCacheKey)) { labelCache.clear(); labelCacheKey = key; }
+            auto it = labelCache.find(entry.name);
+            if (it == labelCache.end())
+                it = labelCache.emplace(entry.name, FitText(*canvas, OrganizerWide(entry.name), cell.width - 16, LabelSize)).first;
+            label = it->second;
+        } else {
+            label = FitText(*canvas, OrganizerWide(entry.name), (cell.width - 16) * s, LabelSize * s);
+        }
         canvas->Text(label, MapCollectionRect({x + 4, top + icon + 6, cell.width - 8, LabelHeight}), LabelSize * s,
                      0xffffff, .95f * alpha, false, WidgetTextAlign::Center);
     }
@@ -1863,34 +1887,47 @@ struct LaunchpadWindow::Impl {
         swiping = false;
         swipeMoved = false;
         swipeVelocityX = 0;
-        hwheelCommittedDir = 0;
-        hwheelLastEvent = 0;
-        hwheelTracking = false;
+        wheelCommittedDir = 0;
+        wheelLastCommitDir = 0;
+        wheelReversalAccum = 0;
+        wheelLastEvent = 0;
+        wheelLastCommitAt = 0;
+        wheelTracking = false;
     }
-    void HandleHorizontalWheel(WPARAM w) {
+    void HandleWheel(WPARAM w, bool horizontal) {
         if (!visible || dragged >= 0) return;
-        const int delta = GET_WHEEL_DELTA_WPARAM(w);
-        if (delta == 0) return;
-        const int direction = delta > 0 ? 1 : -1;
+        const int rawDelta = GET_WHEEL_DELTA_WPARAM(w);
+        if (rawDelta == 0) return;
+        const int signedDelta = horizontal ? rawDelta : -rawDelta;
+        const int direction = signedDelta > 0 ? 1 : -1;
         const ULONGLONG now = GetTickCount64();
-        const ULONGLONG gap = hwheelLastEvent ? (now - hwheelLastEvent) : (HorizontalWheelPauseMs + 1);
-        if (gap >= HorizontalWheelPauseMs) {
-            hwheelCommittedDir = 0;
-            hwheelTracking = false;
+        const ULONGLONG gap = wheelLastEvent ? (now - wheelLastEvent) : (WheelGesturePauseMs + 1);
+        if (gap >= WheelGesturePauseMs) {
+            wheelCommittedDir = 0;
+            wheelTracking = false;
+            wheelReversalAccum = 0;
         }
-        if (hwheelCommittedDir != 0) {
-            if (direction == hwheelCommittedDir) {
-                hwheelLastEvent = now;
+        if (wheelCommittedDir != 0) {
+            if (direction == wheelCommittedDir) {
+                wheelLastEvent = now;
+                wheelReversalAccum = 0;
                 return;
             }
-            hwheelCommittedDir = 0;
-            hwheelTracking = false;
+            wheelReversalAccum += std::abs(signedDelta);
+            if (wheelReversalAccum < WheelReverseNoiseDelta) return;
+            wheelCommittedDir = 0;
+            wheelTracking = false;
+            wheelReversalAccum = 0;
+        } else if (direction == wheelLastCommitDir && wheelLastCommitAt &&
+                   (now - wheelLastCommitAt) < WheelTurnCooldownMs) {
+            wheelLastEvent = now;
+            return;
         }
-        hwheelLastEvent = now;
+        wheelLastEvent = now;
         const auto layout = CurrentLayout();
-        const float shift = -static_cast<float>(delta) * (WheelPixelsPerNotch / static_cast<float>(WHEEL_DELTA));
-        if (!hwheelTracking) {
-            hwheelTracking = true;
+        const float shift = -static_cast<float>(signedDelta) * (WheelPixelsPerNotch / static_cast<float>(WHEEL_DELTA));
+        if (!wheelTracking) {
+            wheelTracking = true;
             outgoingEntries.clear();
             outgoingDirection = 0;
             if (!pageSwipeMoving) pageSlide = {0, 0};
@@ -1900,25 +1937,30 @@ struct LaunchpadWindow::Impl {
         if (boundary) {
             pageSlide = {RubberBand(candidate, layout.grid.width, true), 0};
             pageSwipeMoving = true;
+            dirty = true;
             if (window) SetTimer(window, WheelSettleTimer, WheelSettleMs, nullptr);
-            Paint();
+            Animate();
             return;
         }
         const float commitDist = std::clamp(layout.grid.width * .12f, 52.f, 96.f);
-        if (std::abs(delta) >= WHEEL_DELTA || std::abs(candidate) >= commitDist) {
+        if (std::abs(signedDelta) >= WHEEL_DELTA || std::abs(candidate) >= commitDist) {
             if (window) KillTimer(window, WheelSettleTimer);
-            hwheelTracking = false;
-            hwheelCommittedDir = direction;
-            const float handoff = std::abs(delta) >= WHEEL_DELTA
+            wheelTracking = false;
+            wheelCommittedDir = direction;
+            wheelLastCommitDir = direction;
+            wheelLastCommitAt = now;
+            wheelReversalAccum = 0;
+            const float handoff = std::abs(signedDelta) >= WHEEL_DELTA
                                       ? 0.f
                                       : std::clamp(candidate, -layout.grid.width * .45f, layout.grid.width * .45f);
-            TurnFromOffset(direction, handoff, shift * 10.f);
+            TurnFromOffset(direction, handoff, shift * 8.f);
             return;
         }
         pageSlide = {candidate, 0};
         pageSwipeMoving = true;
+        dirty = true;
         if (window) SetTimer(window, WheelSettleTimer, WheelSettleMs, nullptr);
-        Paint();
+        Animate();
     }
     // While dragging, resting near a grid edge turns the page.
     void EdgeTurn() {
@@ -2321,8 +2363,8 @@ struct LaunchpadWindow::Impl {
         // Enter/Escape were handled on key-down. Their queued characters must
         // not edit the restored search text after ending an inline rename.
         if (message == WM_CHAR && (w == L'\r' || w == VK_ESCAPE)) return 0;
-        if (message == WM_MOUSEWHEEL) { self->Turn(GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1); return 0; }
-        if (message == WM_MOUSEHWHEEL) { self->HandleHorizontalWheel(w); return 0; }
+        if (message == WM_MOUSEWHEEL) { self->HandleWheel(w, false); return 0; }
+        if (message == WM_MOUSEHWHEEL) { self->HandleWheel(w, true); return 0; }
         if (message == WM_IME_STARTCOMPOSITION) self->composing = true;
         if (message == WM_IME_ENDCOMPOSITION) self->composing = false;
         if (message == WM_KEYDOWN && !self->composing) {
@@ -2423,9 +2465,10 @@ struct LaunchpadWindow::Impl {
             }
             if (w == WheelSettleTimer) {
                 KillTimer(hwnd, WheelSettleTimer);
-                self->hwheelTracking = false;
+                self->wheelTracking = false;
                 if (std::abs(self->pageSlide.value) > .35f) {
                     self->pageSwipeMoving = true;
+                    self->dirty = true;
                     self->Animate();
                 }
                 return 0;
@@ -2459,7 +2502,8 @@ struct LaunchpadWindow::Impl {
             // opening has settled: a full re-render costs a frame or two and
             // showed as a stop in the middle of the glide.
             const bool opening = self->presenceMoving && !self->closing;
-            if (self->itemsMoving || self->collectionMoving || self->pageSwipeMoving || (self->dirty && !opening)) {
+            const bool activeSwipeStream = self->swiping || self->wheelTracking;
+            if (self->itemsMoving || self->collectionMoving || (!activeSwipeStream && self->pageSwipeMoving) || (self->dirty && !opening)) {
                 if (self->Paint()) self->dirty = false;
             }
             else if (self->dragged < 0) self->Compose();
@@ -2585,7 +2629,8 @@ struct LaunchpadWindow::Impl {
                 const bool boundary = (dxDip > 0.f && self->page <= 0) || (dxDip < 0.f && self->page + 1 >= self->Pages());
                 self->pageSlide = {RubberBand(dxDip, layout.grid.width, boundary), 0};
                 self->pageSwipeMoving = true;
-                self->Paint();
+                self->dirty = true;
+                self->Animate();
                 return 0;
             }
             // Hover effects wait until the panel has opened; while it springs
@@ -2607,8 +2652,8 @@ struct LaunchpadWindow::Impl {
         case WM_MOUSELEAVE:
             if (self->dragged < 0) { self->hoverKind = HitKind::None; self->hover = -1; self->Animate(); self->Paint(); }
             return 0;
-        case WM_MOUSEWHEEL: if (self->visible) self->Turn(GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1); return 0;
-        case WM_MOUSEHWHEEL: self->HandleHorizontalWheel(w); return 0;
+        case WM_MOUSEWHEEL: self->HandleWheel(w, false); return 0;
+        case WM_MOUSEHWHEEL: self->HandleWheel(w, true); return 0;
         case WM_LBUTTONDOWN: {
             if (!self->visible) return 0;
             const auto hit = self->HitAt(l);
