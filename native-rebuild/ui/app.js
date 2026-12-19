@@ -132,10 +132,11 @@ const visibilityCleanup=createVisibilityCleanup(
   generation=>bridge.lifecycle("cleanup",generation),
 );
 const chosenMaterial=component=>component==='music'?musicDesktopState.material||'liquid-glass':state[component]?.material;
+const dockUsesMaterial=kind=>state.dock.material===kind||((state.dock.launchpadEnabled??true)&&state.dock.launchpadMaterial===kind);
 const glass=mountGlassSettings(content,{send:(action,fields)=>bridge.glassSettings(action,fields),
-  isLiquid:component=>chosenMaterial(component)==='liquid-glass',
-  isFrosted:component=>chosenMaterial(component)==='frosted-glass',
-  isAcrylic:component=>chosenMaterial(component)==='acrylic'});
+  isLiquid:component=>component==='dock'?dockUsesMaterial('liquid-glass'):chosenMaterial(component)==='liquid-glass',
+  isFrosted:component=>component==='dock'?dockUsesMaterial('frosted-glass'):chosenMaterial(component)==='frosted-glass',
+  isAcrylic:component=>component==='dock'?dockUsesMaterial('acrylic'):chosenMaterial(component)==='acrylic'});
 const componentCommands=createComponentSettingsCommands({getState:()=>state,request,
   send:(...command)=>bridge.send(...command),showNotice,resetGlass:component=>glass.reset(component)});
 const musicDesktopController=createMusicDesktop({
@@ -755,6 +756,8 @@ content.addEventListener("click", (event) => {
     if(state.dock.summonEnabled&&mode!==state.dock.summonMode)request('dock','summonMode',mode);
   } else if (button.dataset.dockMaterial) {
     if(button.dataset.dockMaterial!==state.dock.material)request('dock','material',button.dataset.dockMaterial);
+  } else if (button.dataset.dockLaunchpadMaterial) {
+    if(button.dataset.dockLaunchpadMaterial!==(state.dock.launchpadMaterial??'follow'))request('dock','launchpadMaterial',button.dataset.dockLaunchpadMaterial);
   } else if (button.dataset.dockPosition) {
     if(button.dataset.dockPosition!==state.dock.positionMode)request('dock','positionMode',button.dataset.dockPosition);
   } else if (componentCommands.action(button.dataset.action)) return;

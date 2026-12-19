@@ -179,6 +179,7 @@ bool Valid(const Preferences& value, const TextKey& pathKey) {
            value.animationDuration>=50 && value.animationDuration<=2000 &&
            value.launchpadScale>=MinLaunchpadScale&&value.launchpadScale<=MaxLaunchpadScale&&
            value.launchpadIconScale>=MinLaunchpadIconScale&&value.launchpadIconScale<=MaxLaunchpadIconScale&&
+           ValidLaunchpadMaterial(value.launchpadMaterial)&&
            (value.summonMode == SummonMode::Shortcut || value.summonMode == SummonMode::Edge) &&
            ValidSummonShortcut(value.summonShortcutCode)&&
            ValidEdge(value.edge) && ValidPosition(value.position) && ValidPositionMode(value.positionMode) && ValidPositionOffset(value.positionOffset) &&
@@ -219,6 +220,10 @@ bool Encode(const Preferences& value, std::string& output) {
         }
         if (!value.screenIdentity.empty()) text["screenIdentity"] = value.screenIdentity;
         if (!value.showNotificationArea) text["showNotificationArea"] = false;
+        if (value.launchpadMaterial != LaunchpadMaterial::FollowDock) {
+            if (!ValidLaunchpadMaterial(value.launchpadMaterial)) return false;
+            text["launchpadMaterial"] = LaunchpadMaterialName(value.launchpadMaterial);
+        }
         auto encoded = text.dump();
         if (encoded.size() > MaxPreferencesBytes) return false;
         output = std::move(encoded);
@@ -245,6 +250,7 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
         optional += json.contains("edge") ? 1 : 0;
         optional += json.contains("summonMode") ? 1 : 0;
         optional += json.contains("showNotificationArea") ? 1 : 0;
+        optional += json.contains("launchpadMaterial") ? 1 : 0;
         for (const auto* key : {"transparent", "acrylic", "reflection", "systemTray", "controlCenter", "showRunning", "runningPreview", "animation", "animateRestore", "animateLaunch", "animateClose", "launchpadEnabled", "summonEnabled", "summonShortcutCode", "iconScale", "position", "positionMode", "positionOffset", "bottomOffset", "iconSpacing","launchpadScale","launchpadIconScale",
                                 "screen", "screenIdentity", "lumeVisible", "lumePosition", "reflectionRatio", "reflectionTransparency"})
             optional += json.contains(key) ? 1 : 0;
@@ -330,6 +336,16 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
         if (json.contains("launchpadMaximized")) {
             if (!json.at("launchpadMaximized").is_boolean()) return false;
             value.launchpadMaximized = json.at("launchpadMaximized").get<bool>();
+        }
+        if (const auto mat = json.find("launchpadMaterial"); mat != json.end()) {
+            if (!mat->is_string()) return false;
+            const auto name = mat->get<std::string>();
+            if (name == "follow") value.launchpadMaterial = LaunchpadMaterial::FollowDock;
+            else if (name == "liquid-glass") value.launchpadMaterial = LaunchpadMaterial::LiquidGlass;
+            else if (name == "frosted-glass") value.launchpadMaterial = LaunchpadMaterial::FrostedGlass;
+            else if (name == "acrylic") value.launchpadMaterial = LaunchpadMaterial::Acrylic;
+            else if (name == "none") value.launchpadMaterial = LaunchpadMaterial::None;
+            else return false;
         }
         if (json.contains("removed") && !ReadPaths(json.at("removed"), value.removed)) return false;
         if (json.contains("lumeVisible")) {

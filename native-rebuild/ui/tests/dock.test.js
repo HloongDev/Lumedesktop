@@ -90,7 +90,7 @@ test('dock state reducer tracks saving, results and errors',()=>{
   let state=reduce(initialState(),{type:'request',scope:'dock',key:'enabled',value:true});
   assert.equal(state.dockStatus,'saving');
   state=reduce(state,{type:'host',message:snapshot({enabled:true,running:true,pinned:2,result:'applied',saved:true,loadStatus:'loaded'})});
-  assert.equal(state.dockStatus,'saved');assert.deepEqual(state.dock,{screen:1,screenCount:1,enabled:true,running:true,material:'liquid-glass',reflection:false,reflectionRatio:50,reflectionTransparency:50,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:400,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,showNotificationArea:true,summonEnabled:false,summonMode:'shortcut',summonShortcutCode:0,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:2,added:0});
+  assert.equal(state.dockStatus,'saved');assert.deepEqual(state.dock,{screen:1,screenCount:1,enabled:true,running:true,material:'liquid-glass',launchpadMaterial:'follow',reflection:false,reflectionRatio:50,reflectionTransparency:50,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:400,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,showNotificationArea:true,summonEnabled:false,summonMode:'shortcut',summonShortcutCode:0,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:2,added:0});
   state=reduce(state,{type:'host',message:snapshot({error:'limit'})});
   assert.equal(state.dockStatus,'error');assert.match(dockStatus(state),/上限/);
   assert.equal(reduce(initialState(),{type:'unavailable',scope:'all'}).dockStatus,'unavailable');
@@ -343,4 +343,27 @@ test('Dock layout settings send validated values and keep their state',()=>{
   assert.ok(page.indexOf('id="dock-position-offset"')<page.indexOf('id="dock-bottom-offset"'));
   assert.match(page,/data-dock-position-offset-row[^>]*>/);
   assert.match(page,/id="dock-bottom-offset"/);
+});
+
+test('Launchpad material can be configured independently from Dock material',()=>{
+  const sent=[];const bridge=createBridge({postMessage:value=>sent.push(value)});
+  for(const value of ['follow','liquid-glass','frosted-glass','acrylic','none'])
+    assert.equal(bridge.send('dock','launchpadMaterial',value),true);
+  for(const value of ['solid','',null,123])
+    assert.equal(bridge.send('dock','launchpadMaterial',value),false);
+  assert.deepEqual(sent,[
+    'v1|dock|launchpadMaterial|follow',
+    'v1|dock|launchpadMaterial|liquid-glass',
+    'v1|dock|launchpadMaterial|frosted-glass',
+    'v1|dock|launchpadMaterial|acrylic',
+    'v1|dock|launchpadMaterial|none',
+  ]);
+  assert.equal(validDockState(snapshot({material:'none',launchpadMaterial:'frosted-glass'})),true);
+  assert.equal(validDockState(snapshot({launchpadMaterial:'invalid'})),false);
+  const state=reduce(initialState(),{type:'host',message:snapshot({material:'none',launchpadMaterial:'frosted-glass'})});
+  assert.equal(state.dock.material,'none');
+  assert.equal(state.dock.launchpadMaterial,'frosted-glass');
+  const html=dockPage(state,'settings');
+  assert.match(html,/data-dock-launchpad-material="follow" aria-pressed="false"/);
+  assert.match(html,/data-dock-launchpad-material="frosted-glass" aria-pressed="true"/);
 });
