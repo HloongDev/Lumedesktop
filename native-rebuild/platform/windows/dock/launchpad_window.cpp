@@ -42,8 +42,9 @@ constexpr double SearchSettleSeconds = .12;
 constexpr float SpreadXOmega = 17, SpreadXZeta = .97f, SpreadYOmega = SpreadXOmega, SpreadYZeta = SpreadXZeta,
                 FadeOmega = 17.32f, FadeZeta = .98f, DropletX = .5f, DropletY = .72f, CloseSpread = .92f,
                 MaxSpread = 1.06f;  // headroom for the fixed-size animation canvas
-constexpr float IconSize = 52, LabelSize = 12, LabelHeight = 18, DragThreshold = 6, EdgeBand = 32;
-constexpr ULONGLONG EdgeDwellMs = 550;
+constexpr float IconSize = 52, LabelSize = 12, LabelHeight = 18, DragThreshold = 6, EdgeBand = 32, SwipeThreshold = 48;
+constexpr int HorizontalWheelThreshold = WHEEL_DELTA / 2;
+constexpr ULONGLONG EdgeDwellMs = 550, HorizontalWheelResetMs = 250, HorizontalWheelCooldownMs = 260;
 // Open: the panel unfolds from its centre while rising and fading in; close
 // reverses it. Text, icons and panels share the same retained-frame scale.
 constexpr float OpenOmega = 18, OpenZeta = .8f, CloseOmega = 30, CloseZeta = .9f, OpenDrop = 12;
@@ -476,6 +477,9 @@ struct LaunchpadWindow::Impl {
     RECT lastDock{};
     // Dragging (indices into `shown`).
     int pressed = -1, dragged = -1, drop = -1;
+    bool swiping = false, swipeCommitted = false;
+    int hwheelDelta = 0, hwheelLastDirection = 0;
+    ULONGLONG hwheelLastEvent = 0, hwheelLastTurn = 0;
     bool outside = false;  // the dragged item is over the Dock
     bool refreshPending = false;
     POINT pressPoint{};
@@ -1159,6 +1163,7 @@ struct LaunchpadWindow::Impl {
         if (transparent) spreadX = spreadY = {1, 0};
         closing = false;
         pressed = dragged = drop = -1;
+        ResetSwipeState();
         Refresh();
         visible = true;
         if (reducedMotion) { presence = {1, 0}; spreadX = spreadY = {1, 0}; }
@@ -1247,6 +1252,7 @@ struct LaunchpadWindow::Impl {
         visible = false;
         closing = true;
         pressed = dragged = drop = -1;
+        ResetSwipeState();
         renaming = false;
         renameTile = false;
         renameId.clear();
@@ -1766,6 +1772,39 @@ struct LaunchpadWindow::Impl {
         Animate();
         Paint();
     }
+    void ResetSwipeState() {
+        swiping = false;
+        swipeCommitted = false;
+        hwheelDelta = 0;
+        hwheelLastDirection = 0;
+        hwheelLastEvent = 0;
+        hwheelLastTurn = 0;
+    }
+    void HandleHorizontalWheel(WPARAM w) {
+        if (!visible || dragged >= 0) return;
+        const int delta = GET_WHEEL_DELTA_WPARAM(w);
+        if (delta == 0) return;
+        const int direction = delta > 0 ? 1 : -1;
+        const ULONGLONG now = GetTickCount64();
+        if (hwheelLastTurn && direction == hwheelLastDirection &&
+            now - hwheelLastTurn < HorizontalWheelCooldownMs) {
+            hwheelLastEvent = now;
+            hwheelDelta = 0;
+            return;
+        }
+        if ((hwheelLastEvent && now - hwheelLastEvent > HorizontalWheelResetMs) ||
+            (hwheelDelta > 0 && delta < 0) || (hwheelDelta < 0 && delta > 0)) {
+            hwheelDelta = 0;
+        }
+        hwheelLastEvent = now;
+        hwheelDelta += delta;
+        if (std::abs(hwheelDelta) >= HorizontalWheelThreshold) {
+            hwheelDelta = 0;
+            hwheelLastTurn = now;
+            hwheelLastDirection = direction;
+            Turn(direction);
+        }
+    }
     // While dragging, resting near a grid edge turns the page.
     void EdgeTurn() {
         const auto layout = CurrentLayout();
@@ -2168,6 +2207,7 @@ struct LaunchpadWindow::Impl {
         // not edit the restored search text after ending an inline rename.
         if (message == WM_CHAR && (w == L'\r' || w == VK_ESCAPE)) return 0;
         if (message == WM_MOUSEWHEEL) { self->Turn(GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1); return 0; }
+        if (message == WM_MOUSEHWHEEL) { self->HandleHorizontalWheel(w); return 0; }
         if (message == WM_IME_STARTCOMPOSITION) self->composing = true;
         if (message == WM_IME_ENDCOMPOSITION) self->composing = false;
         if (message == WM_KEYDOWN && !self->composing) {
@@ -2178,6 +2218,10 @@ struct LaunchpadWindow::Impl {
                 if (w == VK_ESCAPE) { self->Escape(); return 0; }
                 if (w == VK_RETURN) { self->OpenFirst(); return 0; }
                 if (w == VK_PRIOR || w == VK_NEXT) { self->Turn(w == VK_PRIOR ? -1 : 1); return 0; }
+                if ((w == VK_LEFT || w == VK_RIGHT) && GetWindowTextLengthW(hwnd) == 0) {
+                    self->Turn(w == VK_LEFT ? -1 : 1);
+                    return 0;
+                }
             }
         }
         const auto result = CallWindowProcW(original, hwnd, message, w, l);
@@ -2230,6 +2274,7 @@ struct LaunchpadWindow::Impl {
         case WM_CANCELMODE:
             if(window_layer::Suppressed(hwnd)) {
                 self->HideGhost();self->FreezeSearch();self->pressed=self->dragged=self->drop=-1;
+                self->ResetSwipeState();
                 self->rewarm=false;self->Finish();self->material.Detach();
                 if(self->ports.visibility)self->ports.visibility();
                 return 0;
@@ -2393,6 +2438,18 @@ struct LaunchpadWindow::Impl {
                     return 0;
                 }
             }
+            if (self->swiping && (w & MK_LBUTTON)) {
+                if (!self->swipeCommitted) {
+                    const int dx = GET_X_LPARAM(l) - self->pressPoint.x;
+                    const int dy = GET_Y_LPARAM(l) - self->pressPoint.y;
+                    const int threshold = MulDiv(static_cast<int>(SwipeThreshold), static_cast<int>(self->dpi), 96);
+                    if (std::abs(dx) >= threshold && std::abs(dx) * 4 > std::abs(dy) * 5) {
+                        self->swipeCommitted = true;
+                        self->Turn(dx < 0 ? 1 : -1);
+                    }
+                }
+                return 0;
+            }
             // Hover effects wait until the panel has opened; while it springs
             // open, a resting pointer must not force re-renders.
             const auto hit = self->started && !self->presenceMoving ? self->HitAt(l) : HitResult{};
@@ -2413,12 +2470,24 @@ struct LaunchpadWindow::Impl {
             if (self->dragged < 0) { self->hoverKind = HitKind::None; self->hover = -1; self->Animate(); self->Paint(); }
             return 0;
         case WM_MOUSEWHEEL: if (self->visible) self->Turn(GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1); return 0;
+        case WM_MOUSEHWHEEL: self->HandleHorizontalWheel(w); return 0;
         case WM_LBUTTONDOWN: {
             if (!self->visible) return 0;
             const auto hit = self->HitAt(l);
             self->pressed = hit.kind == HitKind::Item ? self->page * self->PageSize() + hit.index : -1;
             self->pressPoint = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-            if (self->pressed >= 0) SetCapture(hwnd);
+            self->swiping = false;
+            self->swipeCommitted = false;
+            if (self->pressed >= 0) {
+                SetCapture(hwnd);
+            } else if (hit.kind == HitKind::None && self->Pages() > 1) {
+                const float lx = self->LayoutX(l), ly = self->LayoutY(l);
+                const auto layout = self->CurrentLayout();
+                if (Inside(layout.panel, lx, ly) && !Inside(layout.search, lx, ly)) {
+                    self->swiping = true;
+                    SetCapture(hwnd);
+                }
+            }
             return 0;
         }
         case WM_LBUTTONUP: {
@@ -2461,7 +2530,11 @@ struct LaunchpadWindow::Impl {
                 self->Paint();
                 return 0;
             }
+            const bool swiped = self->swipeCommitted;
+            self->swiping = false;
+            self->swipeCommitted = false;
             if (GetCapture() == hwnd) ReleaseCapture();
+            if (swiped) return 0;
             if (!self->compact && self->collectionView &&
                 Inside(self->CurrentLayout().search, self->LayoutX(l), self->LayoutY(l))) {
                 if (self->SearchReady()) self->BeginSearch();
@@ -2502,6 +2575,8 @@ struct LaunchpadWindow::Impl {
                 self->FlushDragDiagnostics();
             }
             self->pressed = -1;
+            self->swiping = false;
+            self->swipeCommitted = false;
             return 0;
         case WM_RBUTTONUP: {
             if (!self->visible || self->dragged >= 0) return 0;

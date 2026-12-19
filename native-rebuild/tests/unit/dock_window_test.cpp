@@ -907,6 +907,37 @@ int main(int argc, char** argv) {
     Check(launchpad.Page() == 1, "turning clamps");
     launchpad.Turn(-1);
     launchpad.Settle();
+    // Horizontal wheel / touchpad swipe (including over the focused search box)
+    // and blank-area horizontal mouse drag turn pages cleanly.
+    SendMessageW(launchpad.SearchHandle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+    Check(launchpad.Page() == 1, "horizontal wheel on the focused search box turns to the next page");
+    SendMessageW(launchpad.SearchHandle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA / 4), 0);
+    Check(launchpad.Page() == 1, "horizontal wheel inertia does not overshoot");
+    SendMessageW(launchpad.Handle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(static_cast<short>(-WHEEL_DELTA))), 0);
+    Check(launchpad.Page() == 0, "opposite horizontal wheel turns back to the previous page");
+    SendMessageW(launchpad.SearchHandle(), WM_KEYDOWN, VK_RIGHT, 0);
+    Check(launchpad.Page() == 1, "Right arrow turns pages when the focused search box is empty");
+    SendMessageW(launchpad.SearchHandle(), WM_KEYDOWN, VK_LEFT, 0);
+    Check(launchpad.Page() == 0, "Left arrow turns back when the focused search box is empty");
+    {
+        RECT swipeClient{};
+        GetClientRect(launchpad.Handle(), &swipeClient);
+        const auto swipeLayout = LaunchpadWindow::LayoutFor(
+            static_cast<float>(swipeClient.right) / Scale(launchpad.Handle()),
+            static_cast<float>(swipeClient.bottom) / Scale(launchpad.Handle()));
+        const float swipeY = swipeLayout.page.y + swipeLayout.page.height / 2;
+        const float swipeStartX = swipeLayout.panel.x + swipeLayout.panel.width * .7f;
+        const float swipeEndX = swipeLayout.panel.x + swipeLayout.panel.width * .3f;
+        SendMessageW(launchpad.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, At(launchpad.Handle(), swipeStartX, swipeY));
+        SendMessageW(launchpad.Handle(), WM_MOUSEMOVE, MK_LBUTTON, At(launchpad.Handle(), swipeEndX, swipeY));
+        SendMessageW(launchpad.Handle(), WM_LBUTTONUP, 0, At(launchpad.Handle(), swipeEndX, swipeY));
+        Check(launchpad.Page() == 1, "dragging left across blank launchpad space turns to the next page");
+        SendMessageW(launchpad.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, At(launchpad.Handle(), swipeEndX, swipeY));
+        SendMessageW(launchpad.Handle(), WM_MOUSEMOVE, MK_LBUTTON, At(launchpad.Handle(), swipeStartX, swipeY));
+        SendMessageW(launchpad.Handle(), WM_LBUTTONUP, 0, At(launchpad.Handle(), swipeStartX, swipeY));
+        Check(launchpad.Page() == 0, "dragging right across blank launchpad space turns to the previous page");
+        launchpad.Settle();
+    }
     RECT glassBounds{}, transparentBounds{};
     GetWindowRect(launchpad.Handle(), &glassBounds);
     launchpad.SetMaterial(false, true);
