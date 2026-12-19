@@ -548,6 +548,29 @@ int main() {
         Check(!Decode(R"({"version":1,"enabled":false,"frosted":false,"pinned":[],"added":[],"summonShortcutCode":371})", reopened, key),
               "reserved Dock summon shortcut is rejected from preferences");
     }
+    {
+        Preferences decoupled;
+        decoupled.transparent = true;
+        Check(decoupled.launchpadMaterial == LaunchpadMaterial::FollowDock, "launchpad material defaults to following the Dock");
+        const auto followed = ResolveLaunchpadMaterial(decoupled);
+        Check(followed.transparent && !followed.frosted && !followed.acrylic, "FollowDock inherits Dock transparent material");
+        decoupled.launchpadMaterial = LaunchpadMaterial::FrostedGlass;
+        const auto independent = ResolveLaunchpadMaterial(decoupled);
+        Check(independent.frosted && !independent.transparent && !independent.acrylic,
+              "independent launchpad material stays frosted even when Dock has no material");
+        std::string encoded;
+        Preferences reopened;
+        Check(Encode(decoupled, encoded) && encoded.find("\"launchpadMaterial\":\"frosted-glass\"") != std::string::npos &&
+              Decode(encoded, reopened, key) && reopened.launchpadMaterial == LaunchpadMaterial::FrostedGlass &&
+              reopened.transparent, "decoupled launchpad material survives save and reopen");
+        decoupled.launchpadMaterial = LaunchpadMaterial::FollowDock;
+        Check(Encode(decoupled, encoded) && encoded.find("launchpadMaterial") == std::string::npos &&
+              Decode(encoded, reopened, key) && reopened.launchpadMaterial == LaunchpadMaterial::FollowDock,
+              "default FollowDock omits launchpadMaterial for backwards compatibility");
+        Check(!Decode(R"({"version":1,"enabled":false,"frosted":false,"pinned":[],"added":[],"launchpadMaterial":"glass"})", reopened, key) &&
+              !Decode(R"({"version":1,"enabled":false,"frosted":false,"pinned":[],"added":[],"launchpadMaterial":1})", reopened, key),
+              "unknown or non-string launchpadMaterial values are rejected");
+    }
     if (failures) return 1;
     std::cout << "dock model passed\n";
     return 0;

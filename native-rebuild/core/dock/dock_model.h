@@ -30,6 +30,24 @@ inline constexpr unsigned DefaultSummonShortcutCode=2093; // Win+Insert
 inline constexpr int PositionCenter=0,PositionLeft=1,PositionRight=2;
 enum class Edge { Bottom, Top, Left, Right };
 enum class SummonMode { Shortcut, Edge };
+enum class LaunchpadMaterial { FollowDock, LiquidGlass, FrostedGlass, Acrylic, None };
+constexpr bool ValidLaunchpadMaterial(LaunchpadMaterial material) {
+    return material >= LaunchpadMaterial::FollowDock && material <= LaunchpadMaterial::None;
+}
+inline constexpr const char* LaunchpadMaterialName(LaunchpadMaterial material) {
+    switch (material) {
+    case LaunchpadMaterial::LiquidGlass: return "liquid-glass";
+    case LaunchpadMaterial::FrostedGlass: return "frosted-glass";
+    case LaunchpadMaterial::Acrylic: return "acrylic";
+    case LaunchpadMaterial::None: return "none";
+    default: return "follow";
+    }
+}
+struct ResolvedMaterial {
+    bool frosted = false;
+    bool transparent = false;
+    bool acrylic = false;
+};
 constexpr const char* SummonModeName(SummonMode mode) {
     return mode == SummonMode::Edge ? "edge" : "shortcut";
 }
@@ -86,6 +104,7 @@ struct Preferences {
     int iconSpacing = DefaultIconSpacing;  // DIPs before iconScale is applied
     int launchpadScale=DefaultLaunchpadScale;
     int launchpadIconScale=DefaultLaunchpadIconScale;
+    LaunchpadMaterial launchpadMaterial = LaunchpadMaterial::FollowDock;
     bool launchpadMaximized = false;      // the launchpad fills the work area above the Dock
     bool lumeVisible = true;              // whether the Lume manager icon is shown
     int lumePosition = 0;                 // insertion slot among pinned items (0 = first)
@@ -96,6 +115,16 @@ struct Preferences {
     std::vector<Collection> collections;  // launchpad folders; their paths are hidden from the flat grid
     std::vector<std::string> dockCollections;  // collection ids, immediately after the launchpad
 };
+constexpr ResolvedMaterial ResolveLaunchpadMaterial(const Preferences& value) {
+    switch (value.launchpadMaterial) {
+    case LaunchpadMaterial::LiquidGlass: return {false, false, false};
+    case LaunchpadMaterial::FrostedGlass: return {true, false, false};
+    case LaunchpadMaterial::Acrylic: return {false, false, true};
+    case LaunchpadMaterial::None: return {false, true, false};
+    case LaunchpadMaterial::FollowDock:
+    default: return {value.frosted, value.transparent, value.acrylic};
+    }
+}
 using TextKey = organizer::TextKey;
 bool Valid(const Preferences&, const TextKey& pathKey);
 bool Encode(const Preferences&, std::string& output);

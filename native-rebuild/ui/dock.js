@@ -9,6 +9,7 @@ import {shortcutFromEvent,shortcutLabel,validRadialShortcut} from './radial.js';
 const systemTrayAvailable=true;
 
 const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
+const launchpadMaterials=()=>[['follow',t('跟随 Dock','Follow Dock')],...materials()];
 export const dockAnimationDurationDefault=400;
 export const dockReflectionDefaults={reflectionRatio:50,reflectionTransparency:50};
 export const dockSummonShortcutDefault=2093;
@@ -41,7 +42,7 @@ export function validDockState(message) {
   const keys=['version','type','enabled','running','material','reflection','systemTray',
     'iconScale','position','bottomOffset','iconSpacing','pinned','added',
     'materialStatus','loadStatus','error','result','saved'];
-  const optional=['screen','screenCount','screenNames','reflectionRatio','reflectionTransparency','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','animationDuration','showStartMenu','launchpadEnabled','edge','showNotificationArea','summonEnabled','summonMode','summonShortcutCode','summonHotkeyRegistered','visibleItems','layersVisible','missingIcons','iconCachePaths','launchpadScale','launchpadIconScale','launchpadMaximized','launchpadRemoved','positionMode','positionOffset'];
+  const optional=['screen','screenCount','screenNames','reflectionRatio','reflectionTransparency','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','animationDuration','showStartMenu','launchpadEnabled','launchpadMaterial','edge','showNotificationArea','summonEnabled','summonMode','summonShortcutCode','summonHotkeyRegistered','visibleItems','layersVisible','missingIcons','iconCachePaths','launchpadScale','launchpadIconScale','launchpadMaximized','launchpadRemoved','positionMode','positionOffset'];
   return !!message&&typeof message==='object'&&!Array.isArray(message)&&
     keys.every(key=>Object.hasOwn(message,key))&&Object.keys(message).every(key=>keys.includes(key)||optional.includes(key))&&
     message.version===1&&message.type==='dock-state'&&
@@ -62,6 +63,7 @@ export function validDockState(message) {
     (!Object.hasOwn(message,'animationDuration')||inRange(message.animationDuration,50,2000))&&
     (!Object.hasOwn(message,'runningPreview')||typeof message.runningPreview==='boolean')&&
     (!Object.hasOwn(message,'launchpadEnabled')||typeof message.launchpadEnabled==='boolean')&&
+    (message.launchpadMaterial===undefined||['follow','liquid-glass','frosted-glass','acrylic','none'].includes(message.launchpadMaterial))&&
     (!Object.hasOwn(message,'showStartMenu')||typeof message.showStartMenu==='boolean')&&
     (!Object.hasOwn(message,'edge')||['top','bottom','left','right'].includes(message.edge))&&
     ['liquid-glass','frosted-glass','acrylic','none'].includes(message.material)&&inRange(message.iconScale,50,120)&&
@@ -219,6 +221,7 @@ export function dockPage(state,tab='dock') {
   const materialLabel=t('材质设置','Material settings');
   const launchpadLabel=t('启用启动台','Enable launchpad');
   const launchpadEnabled=state.dock.launchpadEnabled??true;
+  const launchpadMaterial=state.dock.launchpadMaterial??'follow';
   const launchpadDisabled=disabled||!launchpadEnabled;
   const appearance=rows=>settingsGroup(rows,t('尺寸','Size'));
   const positionMode=state.dock.positionMode??'center';
@@ -242,6 +245,8 @@ export function dockPage(state,tab='dock') {
     glassSettingsSection('dock')+
     animationGroup(state.dock,disabled)+
     settingsGroup(`<div class="setting-row"><label>${launchpadLabel}</label>${toggle(launchpadEnabled,launchpadLabel,'dock-launchpad-enabled',disabled)}</div>`+
+    `<div class="setting-row dock-material-row"><span class="setting-row__label" id="dock-launchpad-material-label">${t('启动台材质','Launchpad material')}</span><div class="island-appearance__segments" id="dock-launchpad-material" role="group" aria-labelledby="dock-launchpad-material-label">${launchpadMaterials().map(([value,label])=>
+      `<button type="button" data-dock-launchpad-material="${value}" aria-pressed="${launchpadMaterial===value}" ${launchpadDisabled?'disabled':''}>${label}</button>`).join('')}</div></div>`+
     `<div class="setting-row">${rangeControl('dock-launchpad-scale',t('启动台大小','Launchpad size'),state.dock.launchpadScale??100,60,140,'%',launchpadDisabled)}</div>`+
     `<div class="setting-row">${rangeControl('dock-launchpad-icon-scale',t('启动台图标大小','Launchpad icon size'),state.dock.launchpadIconScale??100,50,120,'%',launchpadDisabled)}</div>`,t('启动台','Launchpad'))+
     settingsGroup(`<div class="setting-row dock-display-row"><span id="dock-screen-label">${t('显示策略','Display policy')}</span><div class="island-appearance__segments" role="group" aria-labelledby="dock-screen-label" data-dock-screens="${state.dock.screenCount??1}">${screenButtons(state.dock,disabled)}</div></div>`+
@@ -325,6 +330,11 @@ export function syncDockControls(root,state) {
   syncRange('dock-reflection-ratio',state.dock.reflectionRatio??dockReflectionDefaults.reflectionRatio,0,100,'%',disabled||!state.dock.reflection);
   syncRange('dock-reflection-transparency',state.dock.reflectionTransparency??dockReflectionDefaults.reflectionTransparency,0,100,'%',disabled||!state.dock.reflection);
   const launchpadEnabled=state.dock.launchpadEnabled??true;
+  const launchpadMaterial=state.dock.launchpadMaterial??'follow';
+  root.querySelectorAll('[data-dock-launchpad-material]').forEach(button=>{
+    button.setAttribute('aria-pressed',String(button.dataset.dockLaunchpadMaterial===launchpadMaterial));
+    syncSettingsControlBusy(button,disabled||!launchpadEnabled);
+  });
   syncRange('dock-launchpad-scale',state.dock.launchpadScale??100,60,140,'%',disabled||!launchpadEnabled);
   syncRange('dock-launchpad-icon-scale',state.dock.launchpadIconScale??100,50,120,'%',disabled||!launchpadEnabled);
   root.querySelectorAll('[data-action="dock-launchpad-enabled"]').forEach(button=>{

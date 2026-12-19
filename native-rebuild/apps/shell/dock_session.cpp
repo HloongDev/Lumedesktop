@@ -565,6 +565,7 @@ struct DockSession::Impl {
         value.iconSpacing = dock::DefaultIconSpacing;
         value.launchpadScale=dock::DefaultLaunchpadScale;
         value.launchpadIconScale=dock::DefaultLaunchpadIconScale;
+        value.launchpadMaterial = dock::LaunchpadMaterial::FollowDock;
         value.launchpadMaximized = false;
         value.lumeVisible = true;
         value.lumePosition = 0;
@@ -587,6 +588,7 @@ struct DockSession::Impl {
             {"running", Running()}, {"visibleItems", items.size()}, {"layersVisible", ActiveDock().LayersVisible()},
             {"missingIcons",missingIcons}, {"iconCachePaths",icons.CachedPaths()},
             {"material", prefs.transparent ? "none" : prefs.acrylic ? "acrylic" : prefs.frosted ? "frosted-glass" : "liquid-glass"},
+            {"launchpadMaterial", dock::LaunchpadMaterialName(prefs.launchpadMaterial)},
             {"reflection", prefs.reflection}, {"showRunning", prefs.showRunning}, {"runningPreview", prefs.runningPreview},
             {"animation",prefs.animation},{"animateRestore",prefs.animateRestore},{"animateLaunch",prefs.animateLaunch},
             {"animateClose",prefs.animateClose},{"animationDuration",prefs.animationDuration}, {"iconScale", prefs.iconScale},
@@ -987,7 +989,8 @@ struct DockSession::Impl {
         if (self && message == WM_TIMER && w == PrepareTimer) {
             KillTimer(hwnd, PrepareTimer);
             if (!self->gameIdle && self->Running() && self->prefs.launchpadEnabled) {
-                self->launchpad.Prepare(self->ActiveDock().ScreenBounds(), self->prefs.frosted, self->prefs.edge, self->prefs.transparent, self->prefs.acrylic);
+                const auto lpMat = dock::ResolveLaunchpadMaterial(self->prefs);
+                self->launchpad.Prepare(self->ActiveDock().ScreenBounds(), lpMat.frosted, self->prefs.edge, lpMat.transparent, lpMat.acrylic);
                 self->UpdateIcons();
             }
             return 0;
@@ -1023,7 +1026,8 @@ struct DockSession::Impl {
         ready = true;
         if (!Refresh(true)) return false;
         if (value.launchpadEnabled) {
-            launchpad.SetMaterial(value.frosted, value.transparent, value.acrylic);
+            const auto lpMat = dock::ResolveLaunchpadMaterial(value);
+            launchpad.SetMaterial(lpMat.frosted, lpMat.transparent, lpMat.acrylic);
             collectionPopup.SetMaterial(value.frosted, value.transparent, value.acrylic);
             if (!launchpad.SetAppearance(value.launchpadScale, value.launchpadIconScale)) {
                 diag::Log("dock", "launchpad appearance failed");
@@ -1200,7 +1204,8 @@ struct DockSession::Impl {
         if (!prefs.launchpadEnabled || !ActiveDock().Visible()) return false;
         collectionPopup.Hide();
         if (launchpad.Visible()) { launchpad.Hide(); return true; }
-        if (launchpad.Show(ActiveDock().ScreenBounds(), prefs.frosted, prefs.edge, prefs.transparent, prefs.acrylic)) return true;
+        const auto lpMat = dock::ResolveLaunchpadMaterial(prefs);
+        if (launchpad.Show(ActiveDock().ScreenBounds(), lpMat.frosted, prefs.edge, lpMat.transparent, lpMat.acrylic)) return true;
         error = "launchpad"; Changed(false);
         return false;
     }
@@ -1942,6 +1947,11 @@ struct DockSession::Impl {
             case PageCommand::DockFrostedGlass: next.acrylic = false; next.frosted = true; next.transparent = false; break;
             case PageCommand::DockAcrylic: next.acrylic = true; next.frosted = next.transparent = false; break;
             case PageCommand::DockNoMaterial: next.acrylic = false; next.transparent = true; break;
+            case PageCommand::DockLaunchpadMaterialFollow: next.launchpadMaterial = dock::LaunchpadMaterial::FollowDock; break;
+            case PageCommand::DockLaunchpadLiquidGlass: next.launchpadMaterial = dock::LaunchpadMaterial::LiquidGlass; break;
+            case PageCommand::DockLaunchpadFrostedGlass: next.launchpadMaterial = dock::LaunchpadMaterial::FrostedGlass; break;
+            case PageCommand::DockLaunchpadAcrylic: next.launchpadMaterial = dock::LaunchpadMaterial::Acrylic; break;
+            case PageCommand::DockLaunchpadNoMaterial: next.launchpadMaterial = dock::LaunchpadMaterial::None; break;
             case PageCommand::DockReflectionOn: next.reflection = true; break;
             case PageCommand::DockReflectionOff: next.reflection = false; break;
             case PageCommand::DockAnimationOn: next.animation = true; break;

@@ -739,7 +739,8 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (action==='positionOffset' && integerIn(value,0,50)) ||
             (action==='bottomOffset' && integerIn(value,0,160)) ||
             (action==='iconSpacing' && integerIn(value,4,24)) ||
-            (action==='material' && [...materials,'none'].includes(value)))))) ||
+            (action==='material' && [...materials,'none'].includes(value)) ||
+            (action==='launchpadMaterial' && ['follow',...materials,'none'].includes(value)))))) ||
         (kind === 'taskbar' && ((parts.length===2 && action==='reset') ||
           (parts.length===3 && ((['enabled','transparent','autoHide'].includes(action) && typeof value==='boolean') ||
             (action==='hideBehavior' && ['auto-hide','fully-hidden'].includes(value)))))) ||
