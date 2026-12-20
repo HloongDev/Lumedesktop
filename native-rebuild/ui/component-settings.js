@@ -15,6 +15,7 @@ import {minimizePage,minimizeNotice,syncMinimizeControls} from './minimize.js';
 import {dockPage,dockNotice,syncDockControls} from './dock.js';
 import {islandPage,syncIslandControls} from './dynamic-island.js';
 import {radialPage,radialNotice,syncRadialControls} from './radial.js';
+import {stageManagerPage,stageManagerNotice,syncStageManagerControls} from './stage-manager.js';
 import {settingsNotice} from './state.js';
 import {t} from './localization.js';
 import {createSettingsPageController} from './settings-page-controller.js';
@@ -52,6 +53,7 @@ const pages=[
   // Island preview and feedback remain in their dedicated app controller.
   {scope:'dynamicIsland',render:islandPage,sync:syncIslandControls},
   {scope:'radial',messages:['radial-state'],render:radialPage,sync:syncRadialControls,notice:radialNotice},
+  {scope:'stageManager',messages:['stage-manager-state'],render:stageManagerPage,sync:syncStageManagerControls,notice:stageManagerNotice},
 ];
 
 export function createComponentSettingsController(options) {

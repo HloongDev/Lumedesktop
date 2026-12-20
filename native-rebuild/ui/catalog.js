@@ -27,6 +27,12 @@ export const modules = [
     toggle: true,
   },
   {
+    id: "stageManager",
+    title: "台前调度",
+    description: "屏幕侧边悬浮 3D 窗口卡片，快速切换工作组",
+    toggle: true,
+  },
+  {
     id: "dynamicIsland",
     title: "灵动岛",
     description: "音乐播放信息与控制",
@@ -101,6 +107,7 @@ const englishItems = {
   icons: ["Icon hiding", "Double-click the desktop to hide icons"],
   minimize: ["macOS minimize animation", "Smooth window minimizing"],
   dock: ["Dock", "Launchpad and favourite apps"],
+  stageManager: ["Stage Manager", "Floating 3D edge window cards for switching workspaces"],
   dynamicIsland: ["Dynamic Island", "Music playback information and controls"],
   radial: ["Radial menu", "Quick access to screenshot and desktop tools"],
   widgets: ["Desktop widgets", "Clock, calendar, weather, almanac, performance, music, audio spectrum and icon organizer"],

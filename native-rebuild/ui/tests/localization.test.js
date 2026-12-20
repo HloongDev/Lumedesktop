@@ -61,7 +61,7 @@ function renderCases(state = initialState()) {
 const chineseBaseline = {
   "home": "6cc6fe7f974db49b809b2d7fc26197a2c80e7900c7dee8ff1b729b49b2686488",
   "toolbar": "2ae4730a5623e7f3d7db37e22545c304a05fac90a86f0b0be652388a38f8f496",
-  "catalog": "a1417cf25766cd2c5608f9a326fcd70b3abcbf80f0da24f7da83e13b015f42f5",
+  "catalog": "10f1c6a69a52a3f1b948ee55d28d39f0fe1fc8a0511a269b8188b591dcb80e76",
   "widgets": "c08dcbb0766aca98303761b47222d5cbf4a4f272b5e502f5b6f0f0a171043ad9",
   "library": "370bde7cdf8853465370f4ab5d78059f7ecad158d78153d1fb28de9b7a2f2e42",
   "search": "0f499759efb157a665eb1b4da3e9b3c406dc713c017cd49411e53f85c19a74d6",
@@ -158,7 +158,7 @@ test("catalog localizes only known module display fields and never mutates Chine
   assert.equal(catalogData.localizedItem(userItem), userItem);
   assert.deepEqual([catalogData.modules, catalogData.widgets], raw);
   const html = pages.catalog(initialState(), false) + pages.catalog(initialState(), true);
-  for (const label of ["Taskbar appearance", "Icon hiding", "Desktop widgets",
+  for (const label of ["Taskbar appearance", "Icon hiding", "Stage Manager", "Desktop widgets",
     "Clock", "Calendar", "Weather", "Almanac", "Performance", "Music", "Icon organizer"]) assert.ok(html.includes(label), label);
   // The minimize animation is temporarily hidden from the catalog.
   assert.ok(!html.includes("macOS minimize animation"), "minimize animation hidden");

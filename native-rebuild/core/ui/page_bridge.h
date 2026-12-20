@@ -223,6 +223,17 @@ enum class PageCommand {
     MomentsScaleFirst, MomentsScaleLast = MomentsScaleFirst + 250,
     PomodoroScaleFirst, PomodoroScaleLast = PomodoroScaleFirst + 250,
     CountdownScaleFirst, CountdownScaleLast = CountdownScaleFirst + 250,
+    // Stage Manager side strip commands (appended to preserve existing values).
+    StageManagerEnable, StageManagerDisable,
+    StageManagerSideLeft, StageManagerSideRight,
+    StageManagerGroupByApp, StageManagerGroupByWindow,
+    StageManagerMinimizeInactiveOn, StageManagerMinimizeInactiveOff,
+    StageManagerAutoHideOn, StageManagerAutoHideOff,
+    StageManagerLivePreviewOn, StageManagerLivePreviewOff,
+    StageManagerReset,
+    StageManagerWidthFirst, StageManagerWidthLast = StageManagerWidthFirst + 180,
+    StageManagerMaxCardsFirst, StageManagerMaxCardsLast = StageManagerMaxCardsFirst + 5,
+    StageManagerScreenFirst, StageManagerScreenLast = StageManagerScreenFirst + 64,
 };
 
 // Only the exact, versioned page protocol is accepted; no normalization.

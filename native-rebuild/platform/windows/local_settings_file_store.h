@@ -28,6 +28,7 @@ std::string GetTodayTodoPreferencesPath();
 std::string GetWeatherPreferencesPath();
 std::string GetOrganizerPreferencesPath();
 std::string GetRadialPreferencesPath();
+std::string GetStageManagerPreferencesPath();
 std::string GetDockPreferencesPath();
 std::string GetDynamicIslandPreferencesPath();
 std::string GetDesktopIconsPreferencesPath();

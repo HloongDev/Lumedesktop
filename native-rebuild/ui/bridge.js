@@ -18,6 +18,7 @@ import {validMusicLibraryCommand,validMusicLibraryMessage} from './music-library
 import {validMusicDesktopCommand,validMusicDesktopMessage} from './music-desktop.js';
 import {validNotesCommand,validNotesMessage} from './notes.js';
 import {validRadialShortcut,validRadialState} from './radial.js';
+import {validStageManagerState} from './stage-manager.js';
 import {validDockState,validDockSummonMode,validDockSummonShortcut} from './dock.js';
 import {validIslandState,validIslandPreview} from './dynamic-island.js';
 import {validIslandNotificationCommand,validIslandNotificationState} from './island-notifications-protocol.js';
@@ -368,6 +369,7 @@ export function validHostMessage(m) {
   if (!m || m.version !== 1) return false;
   if (m.type === "todo-board-state") return validTodoBoardState(m);
   if (m.type === 'radial-state') return validRadialState(m);
+  if (m.type === 'stage-manager-state') return validStageManagerState(m);
   if (m.type === 'dock-state') return validDockState(m);
   if (m.type === 'dynamicIsland-state') return validIslandState(m);
   if (m.type === 'dynamicIsland-preview') return validIslandPreview(m);
@@ -414,7 +416,7 @@ export function validHostMessage(m) {
     : m.page==='radial'?exactKeys(m,['version','type','page'],['section'])&&
       (!Object.hasOwn(m,'section')||m.section==='shortcut')
     : m.page==="music"&&m.section==="desktop"?exactKeys(m,["version","type","page","section"])
-    : exactKeys(m,["version","type","page"]) && ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","music","dock"].includes(m.page);
+    : exactKeys(m,["version","type","page"]) && ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","music","dock","stageManager"].includes(m.page);
   if(m.type==='taskbar-state') {
     return exactKeys(m,['version','type','enabled','running','transparentTaskbar','autoHideTaskbar','hideBehavior',
       'applying','pendingRecovery','taskbars','mode','error','loadStatus','revision'],
@@ -723,6 +725,13 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
           (parts.length===3 && ((['enabled','capture'].includes(action) && typeof value==='boolean') ||
             (action==='material' && materials.includes(value)) ||
             (action==='shortcut' && validRadialShortcut(value)))))) ||
+        (kind === 'stageManager' && ((parts.length===2 && action==='reset') ||
+          (parts.length===3 && ((['enabled','minimizeInactive','autoHideOnOverlap','livePreview'].includes(action) && typeof value==='boolean') ||
+            (action==='side' && ['left','right'].includes(value)) ||
+            (action==='grouping' && ['app','window'].includes(value)) ||
+            (action==='width' && integerIn(value,140,320)) ||
+            (action==='maxCards' && integerIn(value,3,8)) ||
+            (action==='screen' && integerIn(value,0,64)))))) ||
         (kind === 'dock' && ((parts.length===2 && action==='reset') ||
           (parts.length===3 && ((['enabled','reflection','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','showStartMenu','launchpadEnabled','systemTray','showNotificationArea','summonEnabled','summonCapture'].includes(action) && typeof value==='boolean') ||
             (action==='screen' && integerIn(value,0,64)) ||

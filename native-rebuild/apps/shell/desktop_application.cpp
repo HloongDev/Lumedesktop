@@ -499,6 +499,9 @@ struct DesktopApplication::State {
         radial(instance,[this]{auto value=this->options.radial;value.verification=this->options.verification;return value;}(),
             Notifier(ManagerPage::Radial),
             [this](bool shortcut){radialShortcutSettings=shortcut;Open(ManagerPage::Radial);}),
+        stageManager(instance,[this]{auto value=this->options.stageManager;value.verification=this->options.verification;return value;}(),
+            Notifier(ManagerPage::StageManager),
+            [this]{Open(ManagerPage::StageManager);}),
         dock(instance,[this]{auto value=this->options.dock;value.verification=this->options.verification;
                 value.animationScope=AnimationScope(this->options);
                 value.managerWindow=[this]{return window.Handle();};
@@ -974,6 +977,7 @@ struct DesktopApplication::State {
         lifecycle.Add({"minimize",300,[this]{if(options.minimizeVisible)minimize.Restore();},stop(minimize),[this]{return minimize.Running();}});
         lifecycle.Add({"radial",30,[this]{if(options.radialVisible)radial.Restore();},stop(radial),[this]{return radial.Running();}});
         lifecycle.Add({"dock",40,start(dock),stop(dock),[this]{return dock.Running()||dock.Snapshot().enabled;}});
+        lifecycle.Add({"stageManager",45,start(stageManager),stop(stageManager),[this]{return stageManager.Running()||stageManager.Snapshot().enabled;}});
         lifecycle.Add({"island",50,[this]{
             const bool english=applicationSettings.Preferences().language=="en";
             dynamicIsland.SetEnglish(english);TodoSheetWindow::SetEnglish(english);ControlCenterWindow::SetEnglish(english);dynamicIsland.Restore();
@@ -1058,7 +1062,7 @@ struct DesktopApplication::State {
     nlohmann::json ModuleStates() {
         auto modules=nlohmann::json::object();
         for(const auto& snapshot:{clock.State(),calendar.State(),performance.State(),spectrum.State(),pomodoro.State(),countdown.State(),moments.State(),
-            almanac.State(),todayTodo.State(),weather.State(),organizer.State(),dock.State(),desktopIcons.State(),
+            almanac.State(),todayTodo.State(),weather.State(),organizer.State(),stageManager.State(),dock.State(),desktopIcons.State(),
             taskbar.State(),minimize.State(),wallpaper.State(),applicationSettings.State()}) {
             const auto value=nlohmann::json::parse(Utf8(snapshot),nullptr,false);
             if(value.is_object())modules[value.value("type",std::string("unknown"))]=value;
@@ -1233,7 +1237,7 @@ struct DesktopApplication::State {
             Post(std::wstring(L"{\"version\":1,\"type\":\"navigate\",\"page\":\"applicationSettings\",\"section\":\"")+
                 section+L"\"}");return;
         }
-        const wchar_t* name=page==ManagerPage::TodayTodo?L"todayTodo":page==ManagerPage::Calendar?L"calendar":page==ManagerPage::Performance?L"performance":page==ManagerPage::Pomodoro?L"pomodoro":page==ManagerPage::Countdown?L"countdown":page==ManagerPage::Moments?L"moments":page==ManagerPage::Spectrum?L"spectrum":page==ManagerPage::Almanac?L"almanac":page==ManagerPage::Weather?L"weather":page==ManagerPage::Organizer?L"organizer":page==ManagerPage::Icons?L"icons":page==ManagerPage::Taskbar?L"taskbar":page==ManagerPage::MinimizeAnimation?L"minimize":page==ManagerPage::Music?L"music":page==ManagerPage::Dock?L"dock":L"clock";
+        const wchar_t* name=page==ManagerPage::TodayTodo?L"todayTodo":page==ManagerPage::Calendar?L"calendar":page==ManagerPage::Performance?L"performance":page==ManagerPage::Pomodoro?L"pomodoro":page==ManagerPage::Countdown?L"countdown":page==ManagerPage::Moments?L"moments":page==ManagerPage::Spectrum?L"spectrum":page==ManagerPage::Almanac?L"almanac":page==ManagerPage::Weather?L"weather":page==ManagerPage::Organizer?L"organizer":page==ManagerPage::Icons?L"icons":page==ManagerPage::Taskbar?L"taskbar":page==ManagerPage::MinimizeAnimation?L"minimize":page==ManagerPage::Music?L"music":page==ManagerPage::StageManager?L"stageManager":page==ManagerPage::Dock?L"dock":L"clock";
         Post(std::wstring(L"{\"version\":1,\"type\":\"navigate\",\"page\":\"")+name+L"\"}");
     }
     void SetGamePreferences(const application_settings::Preferences& prefs) {
@@ -1298,6 +1302,7 @@ struct DesktopApplication::State {
         Post(weather.State());
         Post(organizer.State());
         if(options.radialVisible)Post(radial.State());
+        Post(stageManager.State());
         Post(dock.State());
         Post(dynamicIsland.State());
         Post(dynamicIsland.NotificationsState());
@@ -1379,6 +1384,7 @@ struct DesktopApplication::State {
         else if(const auto weatherMessage=weather.HandlePage(command,source)){Post(*weatherMessage);dynamicIsland.RefreshWeather();RefreshCalendarWeather();Wake();}
         else if(const auto organizerMessage=organizer.HandlePage(command)){Post(*organizerMessage);Wake();}
         else if(const auto radialMessage=RadialReply(command)){Post(*radialMessage);Wake();}
+        else if(const auto stageMessage=stageManager.HandlePage(command)){Post(*stageMessage);Wake();}
         else if(const auto dockMessage=dock.HandlePage(command)){Post(*dockMessage);Wake();}
         else if(const auto islandMessage=dynamicIsland.HandlePage(command)){
             Post(*islandMessage);
@@ -1421,7 +1427,7 @@ struct DesktopApplication::State {
         lifecycle.Restore();
         // Capture initial state only when the diagnostics feature is enabled.
         if constexpr(diagnostics::FeatureEnabled)for(const auto& snapshot:{clock.State(),calendar.State(),performance.State(),spectrum.State(),
-            almanac.State(),todayTodo.State(),weather.State(),organizer.State(),dock.State(),desktopIcons.State(),
+            almanac.State(),todayTodo.State(),weather.State(),organizer.State(),stageManager.State(),dock.State(),desktopIcons.State(),
             taskbar.State(),minimize.State(),wallpaper.State(),applicationSettings.State()})
             RecordDiagnosticMessage(Utf8(snapshot));
         updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");updateNotifications.Start();
@@ -1502,6 +1508,7 @@ struct DesktopApplication::State {
     WidgetInstances<WeatherSession> weather;
     OrganizerSession organizer;
     RadialSession radial;
+    StageManagerSession stageManager;
     DockSession dock;
     platform::windows::SystemMediaSession systemMedia;
     ExternalLyrics externalLyrics;
@@ -1654,6 +1661,7 @@ int RunDesktopApplication(HINSTANCE instance){
     options.weatherPreferencesPath=lume::platform::windows::GetWeatherPreferencesPath();
     options.organizerPreferencesPath=lume::platform::windows::GetOrganizerPreferencesPath();
     options.radial.preferencesPath=lume::platform::windows::GetRadialPreferencesPath();
+    options.stageManager.preferencesPath=lume::platform::windows::GetStageManagerPreferencesPath();
     options.dock.preferencesPath=lume::platform::windows::GetDockPreferencesPath();
     options.dynamicIslandPreferencesPath=lume::platform::windows::GetDynamicIslandPreferencesPath();
     options.desktopIconsPreferencesPath=lume::platform::windows::GetDesktopIconsPreferencesPath();

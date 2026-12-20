@@ -82,12 +82,12 @@ export function home(state) {
 }
 export function card(item, state, isWidget = false) {
   const display=localizedItem(item);
-  const supported = ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","radial","dock","dynamicIsland","music","notes"].includes(item.id);
+  const supported = ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","radial","stageManager","dock","dynamicIsland","music","notes"].includes(item.id);
   const preferences = item.id==='music'?state.musicDesktop:item.id==='notes'?state.notes:item.id==='taskbar'?taskbarDisplayedPreferences(state):state[item.id];
   const enabled = item.id==='organizer'?organizerDisplayedEnabled(state):supported && !!preferences?.enabled;
   const status = item.id === "clock" ? state.status : state[`${item.id}Status`];
   const pending = item.id==='music'||item.id==='notes'?!!preferences?.pending:
-    status === "saving" || (["taskbar","minimize","radial","dock","dynamicIsland"].includes(item.id) && status === "loading");
+    status === "saving" || (["taskbar","minimize","radial","stageManager","dock","dynamicIsland"].includes(item.id) && status === "loading");
   const action = item.id === "clock" ? "toggle" : supported ? `${item.id}-toggle` : "unsupported";
   const busyLabel=item.id==='organizer'?`<span class="organizer-pending" data-organizer-pending role="status" ${pending?'':'hidden'}>${pending?h(organizerStatus(state)):''}</span>`:'';
   const control=toggle(enabled, display.title, action, supported ? pending : true);

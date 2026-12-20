@@ -12,6 +12,7 @@
 #include "apps/shell/music_desktop_session.h"
 #include "apps/shell/music_font_asset_session.h"
 #include "apps/shell/radial_session.h"
+#include "apps/shell/stage_manager_session.h"
 #include "apps/shell/dock_session.h"
 #include "apps/shell/dynamic_island_session.h"
 #include "platform/windows/dynamic_island/system_media_session.h"
@@ -24,7 +25,7 @@
 #include <string>
 
 namespace lume::shell {
-enum class ManagerPage { Home,Clock,Calendar,Performance,Almanac,Weather,Organizer,Icons,Taskbar,MinimizeAnimation,ApplicationSettings,Account,Music,MusicDesktop,Radial,Dock,TodayTodo,DynamicIsland,Spectrum,Pomodoro,Countdown,Moments,About };
+enum class ManagerPage { Home,Clock,Calendar,Performance,Almanac,Weather,Organizer,Icons,Taskbar,MinimizeAnimation,ApplicationSettings,Account,Music,MusicDesktop,Radial,StageManager,Dock,TodayTodo,DynamicIsland,Spectrum,Pomodoro,Countdown,Moments,About };
 struct DesktopApplicationOptions {
     // Explicit paths are required. Production resolves them in RunDesktopApplication;
     // same-process verification supplies paths below its own build-artifacts folder.
@@ -43,6 +44,7 @@ struct DesktopApplicationOptions {
     std::string glassSettingsPath;
     std::string organizerPreferencesPath;
     RadialSessionOptions radial;
+    StageManagerSessionOptions stageManager;
     DockSessionOptions dock;
     std::string desktopIconsPreferencesPath;
     platform::windows::TaskbarPaths taskbarPaths;
