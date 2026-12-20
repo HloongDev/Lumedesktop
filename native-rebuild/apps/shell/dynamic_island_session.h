@@ -66,6 +66,9 @@ struct DynamicIslandSessionOptions {
     std::function<std::wstring()> previewWallpaper;
     // Optional display inventory port; production reads the connected Windows monitors.
     std::function<std::vector<platform::windows::IslandMonitor>()> monitors;
+    // Physical pixels occupied at the top of a monitor by the shell top bar;
+    // keeps the island capsule clear of the bar without reserving work area.
+    std::function<int(const RECT&)> topInset;
     // Optional isolated voice ports. Production uses a dedicated WAV device;
     // verification can observe synchronized presentation without audible output.
     std::function<void(bool)> reminderVoice;

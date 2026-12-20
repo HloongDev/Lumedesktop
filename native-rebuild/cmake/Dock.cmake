@@ -25,3 +25,13 @@ target_link_libraries(lume-control-center PRIVATE lume-core lume-window-surface 
   lume-platform-windows user32 ole32 oleaut32 shell32 dwmapi wlanapi dxva2 wbemuuid iphlpapi runtimeobject uuid)
 lume_enable_native_warnings(lume-control-center)
 target_link_libraries(lume-dock-session PRIVATE lume-control-center)
+
+# Thin top bar shown with the Dock while it replaces the Windows taskbar.
+add_library(lume-top-bar STATIC
+  platform/windows/dock/top_bar_window.cpp)
+target_include_directories(lume-top-bar PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(lume-top-bar PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(lume-top-bar PUBLIC lume-core lume-widget-ui lume-widget-material lume-performance-runtime lume-control-center
+  PRIVATE user32 gdi32 shell32 ole32 oleaut32 uuid dwmapi runtimeobject shcore)
+lume_enable_native_warnings(lume-top-bar)
+target_link_libraries(lume-dock-session PRIVATE lume-top-bar)

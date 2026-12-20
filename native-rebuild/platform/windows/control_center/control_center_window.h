@@ -17,7 +17,8 @@ class ControlCenterWindow final {
     enum class Material { Liquid, Frosted, None, Acrylic };
     ControlCenterWindow();
     explicit ControlCenterWindow(std::shared_ptr<control_center::PanelWorker> worker, std::function<bool(HWND,const wchar_t*)> openSettings = {},
-                                 std::shared_ptr<control_center::PanelWorker> bluetoothWorker = {});
+                                 std::shared_ptr<control_center::PanelWorker> bluetoothWorker = {},
+                                 std::function<bool(HWND)> openTaskManager = {});
     ~ControlCenterWindow();
     ControlCenterWindow(const ControlCenterWindow &) = delete;
     ControlCenterWindow &operator=(const ControlCenterWindow &) = delete;
@@ -39,5 +40,6 @@ class ControlCenterWindow final {
     std::shared_ptr<control_center::PanelWorker> worker_;
     std::shared_ptr<control_center::PanelWorker> bluetoothWorker_;
     std::function<bool(HWND,const wchar_t*)> openSettings_;
+    std::function<bool(HWND)> openTaskManager_;
 };
 }  // namespace lume::platform::windows

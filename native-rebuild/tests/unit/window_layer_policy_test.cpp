@@ -312,6 +312,12 @@ void MaximizedWorkAreaTransitionScenario(){
         Check(IsWindowVisible(primary)&&IsWindowVisible(bar)&&IsWindowVisible(island),
               "leaving genuine borderless fullscreen restores the desktop family");
     }
+    const RECT reservedWork{monitor.left,monitor.top+32,monitor.right,monitor.bottom-60};
+    const RECT shiftedGame{monitor.left,reservedWork.top,monitor.right,reservedWork.top+(monitor.bottom-monitor.top)};
+    Check(ForegroundCoversMonitor(shiftedGame,monitor,false,WS_POPUP|WS_VISIBLE,QUNS_BUSY,&reservedWork),
+          "borderless fullscreen pushed down by a reserved top strip still protects its monitor");
+    Check(!ForegroundCoversMonitor(shiftedGame,monitor,true,observedStyle,QUNS_BUSY,&reservedWork),
+          "ordinary maximized window shifted with the work area never becomes fullscreen protection");
     for(const auto notification:{QUNS_RUNNING_D3D_FULL_SCREEN,QUNS_PRESENTATION_MODE}){
         apply(monitor,true,observedStyle,notification);
         Check(!IsWindowVisible(primary)&&!IsWindowVisible(bar)&&!IsWindowVisible(island)&&IsWindowVisible(secondary)&&

@@ -170,6 +170,9 @@ public:
     bool Start(const widget::Preferences&, const IslandDisplay& = {});
     // Bind this window to one screen; the session owns the all-screen group.
     void SetMonitor(const IslandMonitor&);
+    // Physical pixels occupied along the top of a monitor by the shell top bar.
+    // When present, the floating and tucked capsule positions start below it.
+    void SetTopInsetProvider(std::function<int(const RECT&)>);
     void Stop();
     // Applies new display options; recreates the window when layering changes.
     bool SetDisplay(const IslandDisplay&);

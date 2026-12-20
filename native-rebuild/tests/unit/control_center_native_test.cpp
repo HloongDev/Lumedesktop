@@ -182,7 +182,7 @@ int main(int argc,char** argv){
     Apartment apartment;
     if(firstFrame){WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpfnWndProc=BackdropProc;wc.lpszClassName=L"LumeControlCenterFirstFrameBackdrop";RegisterClassW(&wc);}
     const auto owner=CreateWindowExW(firstFrame?WS_EX_TOPMOST|WS_EX_TOOLWINDOW:0,firstFrame?L"LumeControlCenterFirstFrameBackdrop":L"STATIC",L"Control center test owner",WS_POPUP|WS_VISIBLE,20,20,firstFrame?800:400,firstFrame?1040:100,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);Check(owner!=nullptr,"owner window");
-    std::atomic<int> refreshes{0},wifiChanges{0},volume{-1},connections{0},outputs{0},pairings{0},bluetoothRetries{0},wifiRetries{0};
+    std::atomic<int> refreshes{0},wifiChanges{0},volume{-1},connections{0},outputs{0},pairings{0},bluetoothRetries{0},wifiRetries{0},taskManager{0};
     std::atomic<bool> wifiOn{true},muted{false},slow{false},deviceReadFailed{false},wifiRadioMissing{false};
     auto queue=std::make_shared<cc::PanelWorker>([&](auto,const cc::PanelWorker::Job& job){
         if(job.key=="refresh"){++refreshes;if(slow)std::this_thread::sleep_for(std::chrono::milliseconds(700));}
@@ -213,7 +213,7 @@ int main(int argc,char** argv){
     if(!interaction&&!firstFrame&&!fallback){PrewarmVisibilityRegression(owner);BluetoothIsolationRegression(owner);}
     {
         std::vector<std::wstring> opened;bool allowLaunch=false;
-        ControlCenterWindow center(queue,[&](HWND,const wchar_t* uri){opened.emplace_back(uri);return allowLaunch;});const auto warming=GetTickCount64();Check(center.Prewarm(GetModuleHandleW(nullptr),owner,look),"snapshot prewarm starts asynchronously");
+        ControlCenterWindow center(queue,[&](HWND,const wchar_t* uri){opened.emplace_back(uri);return allowLaunch;},{},[&](HWND){++taskManager;return true;});const auto warming=GetTickCount64();Check(center.Prewarm(GetModuleHandleW(nullptr),owner,look),"snapshot prewarm starts asynchronously");
         Check(GetTickCount64()-warming<200&&center.Handle()&&!IsWindowVisible(center.Handle()),"prewarm keeps only a hidden lightweight host");
         Wait([&]{return refreshes.load()>0&&!queue->Running();},"one-shot snapshot completes and its worker retires");
         const auto prewarmed=refreshes.load();Pump(80);Check(refreshes.load()==prewarmed,"prewarming does not leave hidden polling");
@@ -241,6 +241,7 @@ int main(int argc,char** argv){
         }
         if(fallback){DestroyWindow(owner);Pump();apartment.Close();SetThreadDesktop(previous);CloseDesktop(desktop);return 0;}
         Wait([&]{return refreshes.load()>0;},"background state arrives");Pump(100);const auto window=center.Handle();
+        Click(window,186,389);Check(taskManager.load()==1&&center.IsOpen(),"Task Manager button launches the quick action through its callback");
         const auto detailsAt=[&](int x){
             RECT before{},after{};GetWindowRect(window,&before);
             Click(window,x,95);GetWindowRect(window,&after);

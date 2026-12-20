@@ -48,6 +48,9 @@ public:
     // Re-reads running programs and the manager state (Lume's dot).
     void Refresh();
     void SetGameIdle(bool idle);
+    // Physical pixels covered by the visible top bar on this monitor, or zero
+    // when the bar is absent/hidden there. Lets peer surfaces clear the bar.
+    int TopBarInset(const RECT& monitorBounds) const;
     // Opens or closes the launchpad; false when the Dock is not running.
     bool ToggleLaunchpad();
     const dock::Preferences& Snapshot() const;

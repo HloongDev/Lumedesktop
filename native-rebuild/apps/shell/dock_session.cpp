@@ -10,6 +10,7 @@
 #include "platform/windows/shell_location.h"
 #include "platform/windows/dock/dock_window.h"
 #include "platform/windows/dock/launchpad_window.h"
+#include "platform/windows/dock/top_bar_window.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/organizer/organizer_icon_client.h"
 #include "platform/windows/organizer/organizer_icons.h"
@@ -232,6 +233,50 @@ struct DockSession::Impl {
         using M = lume::platform::windows::ControlCenterWindow::Material;
         return prefs.transparent ? M::None : prefs.acrylic ? M::Acrylic : prefs.frosted ? M::Frosted : M::Liquid;
     }
+    std::vector<std::unique_ptr<lume::platform::windows::TopBarWindow>> topBars;
+    lume::platform::windows::TopBarWindow::Ports TopBarPorts(std::size_t slot) {
+        return {[this, slot](const RECT& anchor) {
+            if (!ready || stopped || gameIdle || !prefs.enabled || !prefs.replaceTaskbar) return;
+            if (slot >= projected.size() || slot >= docks.size()) return;
+            activeSlot = slot;
+            launchpad.Hide();
+            collectionPopup.Hide();
+            controlCenter.Toggle(instance, docks[slot]->Handle(), anchor, ControlCenterLook(), dock::Edge::Top);
+        }};
+    }
+    void StopTopBars() {
+        for (auto& bar : topBars)
+            if (bar) bar->Stop();
+        topBars.clear();
+    }
+    // The top bar belongs to the Dock's screen and exists only while the Dock
+    // replaces the Windows taskbar (and is not suspended for a game).
+    void SyncTopBars() {
+        if (!ready || stopped || gameIdle || !prefs.enabled || !prefs.replaceTaskbar) { StopTopBars(); return; }
+        while (topBars.size() < projected.size())
+            topBars.push_back(std::make_unique<lume::platform::windows::TopBarWindow>(instance, TopBarPorts(topBars.size())));
+        while (topBars.size() > projected.size()) {
+            if (topBars.back()) topBars.back()->Stop();
+            topBars.pop_back();
+        }
+        for (std::size_t slot = 0; slot < topBars.size(); ++slot) {
+            if (!topBars[slot]) topBars[slot] = std::make_unique<lume::platform::windows::TopBarWindow>(instance, TopBarPorts(slot));
+            if (!topBars[slot]->Show(projected[slot], prefs.frosted, prefs.acrylic, prefs.transparent))
+                diag::Log("dock", "top bar show failed, slot=" + std::to_string(slot));
+        }
+    }
+    int TopBarInset(const RECT& monitorBounds) const {
+        if (!ready || stopped || gameIdle || !prefs.enabled || !prefs.replaceTaskbar) return 0;
+        for (std::size_t slot = 0; slot < topBars.size() && slot < projected.size(); ++slot) {
+            const auto& bar = topBars[slot];
+            if (!bar || !bar->Visible() || !EqualRect(&projected[slot].bounds, &monitorBounds)) continue;
+            const RECT bounds = bar->ScreenBounds();
+            const LONG top = std::max(bounds.top, monitorBounds.top);
+            const LONG bottom = std::min(bounds.bottom, monitorBounds.bottom);
+            if (bottom > top) return static_cast<int>(bottom - top);
+        }
+        return 0;
+    }
     unsigned iconPixels = 0;
     OrganizerIconCache icons;
     enum class Artwork { Launchpad, RecycleBin, ControlCenter, SystemTray, Count };
@@ -319,6 +364,7 @@ struct DockSession::Impl {
     }
     void StopDocks() {
         EndSummon();
+        StopTopBars();
         for (auto& window : docks) window->Stop();
         projected.clear();
         activeSlot = 0;
@@ -760,10 +806,12 @@ struct DockSession::Impl {
             look.monitor = projected[slot];
             if (!docks[slot]->Show(items, look)) {
                 diag::Log("dock", "window show or paint failed, slot=" + std::to_string(slot));
+                StopTopBars();
                 error = "runtime"; return false;
             }
         }
         UpdateIcons();
+        SyncTopBars();
         if (prefs.controlCenter) controlCenter.Prewarm(instance, ActiveDock().Handle(), ControlCenterLook());
         if (inventoryChanged && !applying && notify) notify(State(), false);
         return true;
@@ -1160,6 +1208,7 @@ struct DockSession::Impl {
             KillTimer(helper,PrepareTimer);
             launchpad.Hide();
             collectionPopup.Hide();
+            StopTopBars();
             playing.reset(); playingCheckedAt=0;
         } else {
             SetTimer(helper,PollTimer,3000,nullptr);
@@ -2069,6 +2118,7 @@ std::wstring DockSession::State() const { return impl_->State(); }
 bool DockSession::Running() const { return impl_->Running(); }
 HWND DockSession::Handle() const { return impl_->ActiveDock().Handle(); }
 void DockSession::SetGameIdle(bool idle) { impl_->SetGameIdle(idle); }
+int DockSession::TopBarInset(const RECT& monitorBounds) const { return impl_->TopBarInset(monitorBounds); }
 void DockSession::Refresh() { impl_->Refresh(); }
 bool DockSession::ToggleLaunchpad() { return impl_->ToggleLaunchpad(); }
 const dock::Preferences& DockSession::Snapshot() const { return impl_->prefs; }

@@ -43,17 +43,39 @@ using shell_surface::ShellSurface;
 inline bool ExclusiveNotificationState(QUERY_USER_NOTIFICATION_STATE state) {
     return state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE;
 }
+inline bool OrdinaryFrameStyle(DWORD style) {
+    // Chromium custom frames may retain THICKFRAME without CAPTION, so account for both.
+    return !(style & WS_POPUP) &&
+        ((style & WS_THICKFRAME) || (style & WS_CAPTION) == WS_CAPTION);
+}
+// A borderless game that sizes itself to the monitor work area can be pushed
+// down by a reserved top strip while keeping the full monitor height. It still
+// covers everything except the strip our own AppBar took, so treat it as
+// fullscreen instead of leaving the bar above a shifted game.
+inline bool PopupFullscreenOverWorkArea(const RECT& bounds, const RECT& monitor, const RECT& work, DWORD style) {
+    if (!(style & WS_POPUP) || OrdinaryFrameStyle(style) || work.top <= monitor.top) return false;
+    const LONG monitorWidth = monitor.right - monitor.left, monitorHeight = monitor.bottom - monitor.top;
+    const LONG windowWidth = bounds.right - bounds.left, windowHeight = bounds.bottom - bounds.top;
+    const LONG workHeight = work.bottom - work.top;
+    if (monitorWidth <= 0 || monitorHeight <= 0 || workHeight <= 0) return false;
+    const bool coversWork = bounds.left <= work.left && bounds.top <= work.top &&
+                            bounds.right >= work.right && bounds.bottom >= work.bottom;
+    const bool spansWidth = windowWidth >= monitorWidth - std::max<LONG>(2, monitorWidth / 50);
+    const bool spansHeight = windowHeight >= workHeight - std::max<LONG>(2, monitorHeight / 50);
+    const bool shiftedDown = bounds.top > monitor.top && bounds.top <= work.top;
+    return coversWork && spansWidth && spansHeight && shiftedDown;
+}
 inline bool ForegroundCoversMonitor(const RECT& bounds, const RECT& monitor, bool maximized, DWORD style,
-                                   QUERY_USER_NOTIFICATION_STATE notification) {
+                                   QUERY_USER_NOTIFICATION_STATE notification, const RECT* work = nullptr) {
     // Changing taskbar/work-area visibility can give an ordinary maximized
     // window the full monitor rectangle for a few frames. Chromium custom
     // frames may retain THICKFRAME without CAPTION, so account for both.
     // A borderless/POPUP fullscreen can also report IsZoomed: its geometry,
     // and genuine exclusive/presentation state, must continue to protect.
-    const bool ordinaryFrame = !(style & WS_POPUP) &&
-        ((style & WS_THICKFRAME) || (style & WS_CAPTION) == WS_CAPTION);
-    return Covers(bounds, monitor) &&
-        (!maximized || !ordinaryFrame || ExclusiveNotificationState(notification));
+    const bool ordinaryFrame = OrdinaryFrameStyle(style);
+    const bool covers = Covers(bounds, monitor) ||
+        (work && PopupFullscreenOverWorkArea(bounds, monitor, *work, style));
+    return covers && (!maximized || !ordinaryFrame || ExclusiveNotificationState(notification));
 }
 inline bool ForegroundCanOccludeContent(DWORD exStyle) {
     return !(exStyle & (WS_EX_LAYERED | WS_EX_TRANSPARENT));
@@ -100,7 +122,7 @@ inline Context Capture() {
             EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM data) -> BOOL {
                 auto& value = *reinterpret_cast<Scan*>(data); MONITORINFO info{sizeof(info)};
                 if (GetMonitorInfoW(monitor, &info) && ForegroundCoversMonitor(value.bounds, info.rcMonitor,
-                    value.maximized, value.style, value.notification)) value.displays->push_back(info.rcMonitor);
+                    value.maximized, value.style, value.notification, &info.rcWork)) value.displays->push_back(info.rcMonitor);
                 return TRUE;
             }, reinterpret_cast<LPARAM>(&scan));
         }

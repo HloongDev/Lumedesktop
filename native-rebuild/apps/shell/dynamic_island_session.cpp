@@ -202,6 +202,7 @@ struct DynamicIslandSession::Impl {
         LoadHistory();
         LoadRemoteMessageState();
         SyncHistory();
+        window.SetTopInsetProvider(options.topInset);
         window.SetToolsData(tools);
         window.SetTodoSource(options.todos);
         const auto loaded=store.Load(options.preferencesPath);prefs=loaded.value;load=loaded.state;
@@ -434,6 +435,7 @@ struct DynamicIslandSession::Impl {
                 // Only the first window polls media and the display inventory.
                 if(action!=dynamic_island::Action::Tick)Action(action,mirrorIndex<mirrors.size()?mirrors[mirrorIndex]->Handle():nullptr);
             },options.notificationAllowed,options.editWidget);
+            mirror->SetTopInsetProvider(options.topInset);
             mirror->SetToolsData(tools);
             AttachHistory(*mirror);
             mirror->SetTodoSource(options.todos);mirrors.push_back(std::move(mirror));

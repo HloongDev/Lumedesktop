@@ -249,6 +249,7 @@ struct IslandWindow::Impl {
     widget::Preferences prefs;
     IslandDisplay display;
     std::optional<IslandMonitor> targetMonitor;
+    std::function<int(const RECT&)> topInset;
     IslandPresentation view;
     std::unique_ptr<WidgetCanvas> canvas;
     LayeredSurface surface;
@@ -408,6 +409,13 @@ struct IslandWindow::Impl {
     bool HasMedia() const { return view.media.available; }
     bool HasCompactWidgets() const {
         return display.leftWidget!=dynamic_island::CompactWidget::None||display.rightWidget!=dynamic_island::CompactWidget::None;
+    }
+    float TopEdge(const RECT& monitorBounds, const RECT& workBounds) const {
+        const int inset = topInset ? std::max(0, topInset(monitorBounds)) : 0;
+        return static_cast<float>(std::max(workBounds.top, monitorBounds.top + inset));
+    }
+    float TopEdge(const MONITORINFO& info) const {
+        return TopEdge(info.rcMonitor, info.rcWork);
     }
     bool ReadMonitor(MONITORINFO& info) const {
         if(targetMonitor){info.rcMonitor=targetMonitor->bounds;info.rcWork=targetMonitor->work;info.dwFlags=targetMonitor->primary?MONITORINFOF_PRIMARY:0;return true;}
@@ -740,14 +748,17 @@ struct IslandWindow::Impl {
         if (!ReadMonitor(info)) return false;
         // Centre on the composed bitmap so every animation frame stays symmetric.
         const int center = info.rcWork.left + (info.rcWork.right - info.rcWork.left) / 2;
-        // Tucked, the capsule slides up past the very top of the screen, leaving a
-        // sliver that the pointer can reach to bring it back.
+        // Tucked, the capsule slides up to the top edge of the usable strip,
+        // leaving a sliver that the pointer can reach to bring it back. With a
+        // shell top bar the strip begins below the bar so neither the capsule
+        // nor its hover sliver is hidden underneath it.
         const float mix=std::clamp(shape.x,0.f,1.f);
-        const float floating=static_cast<float>(info.rcWork.top+Px(TopMargin));
-        const float shown=floating+(static_cast<float>(info.rcMonitor.top)-floating)*mix;
+        const float edge=TopEdge(info);
+        const float floating=edge+Px(TopMargin);
+        const float shown=floating+(edge-floating)*mix;
         const int liveWidth = std::max(1, Px(std::clamp(width.x, 1.f, CanvasWidth)));
         const int liveHeight = std::max(1, Px(std::clamp(height.x, 1.f, CanvasHeight)));
-        const float tucked = static_cast<float>(info.rcMonitor.top + Px(TuckedSliver) - liveHeight);
+        const float tucked = edge + Px(TuckedSliver) - liveHeight;
         POINT at{center - liveWidth / 2,
                  static_cast<LONG>(std::lround(shown + (tucked - shown) * std::clamp(tuck.x, 0.f, 1.2f)))};
         if (!Draw(&at)) return false;
@@ -772,15 +783,16 @@ struct IslandWindow::Impl {
         if (!ReadMonitor(info) || !GetWindowRect(hwnd, &window)) return false;
         const float px = static_cast<float>(CanvasDpi()) / 96, dipScale = static_cast<float>(dpi) / 96, scale = ScaleFactor();
         const float center = static_cast<float>(info.rcWork.left + (info.rcWork.right - info.rcWork.left) / 2);
-        const float floating=static_cast<float>(info.rcWork.top+Px(TopMargin));
+        const float edge=TopEdge(info);
+        const float floating=edge+Px(TopMargin);
         keyframes.clear();
         keyframes.reserve(trajectory.size());
         shapeFrames.clear();shapeFrames.reserve(trajectory.size());
         for (const auto& m : trajectory) {
             const float mix=std::clamp(m.x[5],0.f,1.f);
-            const float shown=floating+(static_cast<float>(info.rcMonitor.top)-floating)*mix;
+            const float shown=floating+(edge-floating)*mix;
             const float w = std::clamp(m.x[0], 1.f, CanvasWidth), h = std::clamp(m.x[1], 1.f, CanvasHeight);
-            const float tucked = static_cast<float>(info.rcMonitor.top + Px(TuckedSliver)) - h * px;
+            const float tucked = edge + Px(TuckedSliver) - h * px;
             const float y = shown + (tucked - shown) * std::clamp(m.x[3], 0.f, 1.2f);
             LumeMaterialKeyframe k{};
             k.lensX = (center - w * px / 2 - static_cast<float>(window.left)) / dipScale;
@@ -2745,7 +2757,8 @@ struct IslandWindow::Impl {
         MONITORINFO target{sizeof(target)};
         ReadMonitor(target);
         hwnd = CreateWindowExW(style, ClassName, L"Lume", WS_POPUP,
-            target.rcWork.left+(target.rcWork.right-target.rcWork.left)/2,target.rcWork.top,1,1,nullptr,nullptr,instance,this);
+            target.rcWork.left+(target.rcWork.right-target.rcWork.left)/2,
+            static_cast<int>(std::lround(TopEdge(target))),1,1,nullptr,nullptr,instance,this);
         if (!hwnd) return false;
         if(!window_layer::Register(hwnd,window_layer::Kind::Island,nullptr,display.topmost,display.hideFullscreen)){Stop();return false;}
         lastClipboardSequence=GetClipboardSequenceNumber();
@@ -3601,6 +3614,12 @@ void IslandWindow::SetToolsData(std::shared_ptr<IslandToolsData> value){
 void IslandWindow::RefreshTools(){impl_->RefreshTools();}
 std::optional<performance::Snapshot> IslandWindow::PerformanceReading() const { return impl_->performanceSample; }
 bool IslandWindow::Start(const widget::Preferences& p, const IslandDisplay& d) { return impl_->Start(p, d); }
+void IslandWindow::SetTopInsetProvider(std::function<int(const RECT&)> provider) {
+    impl_->topInset = std::move(provider);
+    if (!impl_->hwnd) return;
+    impl_->keyframes.clear();
+    if (impl_->visible && !impl_->animating) impl_->Place();
+}
 void IslandWindow::SetMonitor(const IslandMonitor& monitor) {
     if(impl_->targetMonitor&&*impl_->targetMonitor==monitor)return;
     impl_->targetMonitor=monitor;
@@ -3610,7 +3629,7 @@ void IslandWindow::SetMonitor(const IslandMonitor& monitor) {
     impl_->StopClock();
     RECT current{};GetWindowRect(impl_->hwnd,&current);
     SetWindowPos(impl_->hwnd,nullptr,monitor.work.left+(monitor.work.right-monitor.work.left-(current.right-current.left))/2,
-        monitor.work.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        static_cast<int>(std::lround(impl_->TopEdge(monitor.bounds,monitor.work))),0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     impl_->dpi=GetDpiForWindow(impl_->hwnd);if(!impl_->dpi)impl_->dpi=96;
     impl_->SyncFileIcons();
     impl_->CheckForeground();impl_->Activity();impl_->Place();impl_->Animate();

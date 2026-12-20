@@ -30,7 +30,7 @@ constexpr wchar_t kClass[]=L"LumeControlCenter", kPasswordClass[]=L"LumeControlC
 constexpr UINT kState=WM_APP+0x6f6, kAction=WM_APP+0x6f8,kDismiss=WM_APP+0x6f9;
 constexpr UINT kBluetoothState=WM_APP+0x6fb;
 constexpr UINT_PTR kRefreshTimer=1,kContactTimer=2,kMaterialStartTimer=3;
-constexpr int kWidth=372,kHeight=380,kGap=12;
+constexpr int kWidth=372,kHeight=418,kGap=12;
 constexpr float kCornerRadius=22.f;
 std::atomic<bool> english{false};
 std::atomic<ULONGLONG> lastDismiss{0};
@@ -57,6 +57,17 @@ nlohmann::json Encode(const cc::State& s) {
 bool LaunchSettings(HWND owner,const wchar_t* uri){
     SHELLEXECUTEINFOW info{sizeof(info)};info.fMask=SEE_MASK_FLAG_NO_UI;info.hwnd=owner;
     info.lpVerb=L"open";info.lpFile=uri;info.nShow=SW_SHOWNORMAL;
+    return ShellExecuteExW(&info)!=FALSE;
+}
+// Task Manager's manifest asks for elevation itself; ShellExecute lets Windows
+// show the usual consent prompt when the shell is not elevated.
+bool LaunchTaskManager(HWND owner){
+    wchar_t path[MAX_PATH]{};
+    const UINT length=GetSystemDirectoryW(path,MAX_PATH);
+    if(!length||length+12>=MAX_PATH)return false;
+    wcscat_s(path,L"\\Taskmgr.exe");
+    SHELLEXECUTEINFOW info{sizeof(info)};info.fMask=SEE_MASK_FLAG_NO_UI;info.hwnd=owner;
+    info.lpVerb=L"open";info.lpFile=path;info.nShow=SW_SHOWNORMAL;
     return ShellExecuteExW(&info)!=FALSE;
 }
 const wchar_t* SettingsUri(const std::string& page) {
@@ -190,7 +201,8 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     std::shared_ptr<cc::PanelWorker> worker;
     std::shared_ptr<cc::PanelWorker> bluetoothWorker;
     std::function<bool(HWND,const wchar_t*)> openSettings;
-    bool settingsFailed=false;
+    std::function<bool(HWND)> openTaskManager;
+    bool settingsFailed=false,taskFailed=false;
     cc::PanelWorker::Generation workerGeneration=0;
     cc::PanelWorker::Generation bluetoothGeneration=0;
     std::unique_ptr<WidgetCanvas> canvas;
@@ -405,6 +417,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
             const auto choices=group.value(list,Json::array());std::wstring name;
             for(const auto& item:choices)if(item.value("id",std::string{})==group.value(key,std::string{}))name=Wide(item.value("name",std::string{}));
             Button({16+i*175.f,330,165,34},name.empty()?(i?T(L"显示器",L"Display"):T(L"音频输出",L"Audio output")):name,"picker",key,!choices.empty()&&fresh);}
+        Button({16,372,340,34},taskFailed?T(L"无法打开任务管理器",L"Couldn't open Task Manager"):T(L"任务管理器",L"Task Manager"),"taskmgr");
         if(!picker.empty()){
             const auto group=Group(picker=="output"?"audio":"brightness");const auto choices=group.value(picker=="output"?"outputs":"displays",Json::array());
             const auto count=std::min<std::size_t>(choices.size(),8);pickerScroll=std::clamp(pickerScroll,0,std::max(0,static_cast<int>(choices.size())-8));const float y=326-static_cast<float>(count)*36;
@@ -549,6 +562,11 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         if(key=="page")ChangePage(hit.value.get<std::string>());
         else if(key=="back")ChangePage({});
         else if(key=="picker"){const auto next=hit.value.get<std::string>();picker=picker==next?"":next;pickerScroll=0;}
+        else if(key=="taskmgr"){
+            taskFailed=false;
+            const auto launch=openTaskManager?openTaskManager:LaunchTaskManager;
+            if(!launch(window))taskFailed=true;
+        }
         else if(key=="settings"){
             const auto target=hit.value.get<std::string>();const auto uri=SettingsUri(target);if(!uri)return;
             const bool noWifi=(target=="wifi"||target=="wifi-more")&&fresh&&!Available("wifi")&&state.value("wifiAdapter",true)==false;
@@ -573,7 +591,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         material.Detach();canvas.reset();surface.Release();lastFrame={};inputMask={};hits.clear();pending.clear();fresh=haveState;
     }
     bool Show(){
-        settingsFailed=false;
+        settingsFailed=false;taskFailed=false;
         if(!window||closing)return false;shown=true;solidFallback=false;en=english.load();page.clear();picker.clear();scroll=0;pressed=focus=-1;fresh=haveState;
         BindWorker();canvas=std::make_unique<WidgetCanvas>();opacity=1.f;Place();
         if(!Render()){Close();return false;}
@@ -647,8 +665,8 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
 };
 
 ControlCenterWindow::ControlCenterWindow()=default;
-ControlCenterWindow::ControlCenterWindow(std::shared_ptr<cc::PanelWorker> worker,std::function<bool(HWND,const wchar_t*)> openSettings,std::shared_ptr<cc::PanelWorker> bluetoothWorker)
-    :worker_(std::move(worker)),bluetoothWorker_(std::move(bluetoothWorker)),openSettings_(std::move(openSettings)){}
+ControlCenterWindow::ControlCenterWindow(std::shared_ptr<cc::PanelWorker> worker,std::function<bool(HWND,const wchar_t*)> openSettings,std::shared_ptr<cc::PanelWorker> bluetoothWorker,std::function<bool(HWND)> openTaskManager)
+    :worker_(std::move(worker)),bluetoothWorker_(std::move(bluetoothWorker)),openSettings_(std::move(openSettings)),openTaskManager_(std::move(openTaskManager)){}
 ControlCenterWindow::~ControlCenterWindow(){if(impl_)impl_->Destroy();}
 void ControlCenterWindow::SetEnglish(bool value){english=value;}
 bool ControlCenterWindow::Create(HINSTANCE instance,HWND owner,RECT anchor,Material look,bool show,dock::Edge edge){
@@ -657,6 +675,7 @@ bool ControlCenterWindow::Create(HINSTANCE instance,HWND owner,RECT anchor,Mater
     state->bluetoothWorker=worker_?bluetoothWorker_:SharedBluetoothWorker();
     WNDCLASSEXW wc{sizeof(wc)};wc.hInstance=instance;wc.lpfnWndProc=Impl::Proc;wc.lpszClassName=kClass;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     state->openSettings=openSettings_;
+    state->openTaskManager=openTaskManager_;
     if(!RegisterClassExW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
     const auto window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,kClass,english?L"Lume control center":L"Lume 控制中心",WS_POPUP,0,0,1,1,owner,nullptr,instance,state.get());
     if(!window)return false;impl_=state;window_layer::Register(window,window_layer::Kind::ExplicitTool,owner);
