@@ -1,7 +1,11 @@
 #include "platform/windows/control_center/tray_overflow_window.h"
 #include "platform/windows/control_center/tray_icon_proxy.h"
+#include "platform/windows/dock/frame_clock.h"
+#include "platform/windows/material/acrylic_background.h"
+#include "platform/windows/material/liquid_glass_fallback.h"
 #include "platform/windows/material/glass_scope.h"
 #include "platform/windows/material/material_api.h"
+#include "platform/windows/material/popup_transition.h"
 #include "platform/windows/material/widget_material_runtime.h"
 #include "platform/windows/rounded_window_surface.h"
 #include "platform/windows/widget_ui/layered_surface.h"
@@ -29,7 +33,39 @@ constexpr float kTrayIconSize = 24.f;
 constexpr int kTrayMaxCols = 5;
 constexpr UINT_PTR kTrayContactTimer = 1;
 constexpr UINT_PTR kTrayMaterialStartTimer = 2;
+constexpr UINT_PTR kTrayCloseGuardTimer = 3;
 constexpr UINT kTrayDismissMsg = WM_APP + 0x731;
+constexpr UINT kTrayAnimFrameMsg = WM_APP + 0x732;
+
+enum TrayMenuCommand : UINT {
+    kCmdFollowDock = 1001,
+    kCmdLiquid = 1002,
+    kCmdFrosted = 1003,
+    kCmdAcrylic = 1004,
+    kCmdNone = 1005,
+    kCmdRefresh = 1010,
+    kCmdNativeFallback = 1011,
+};
+
+SurfaceMaterialMode ToSurfaceMode(ControlCenterWindow::Material m) noexcept {
+    switch (m) {
+    case ControlCenterWindow::Material::Frosted: return SurfaceMaterialMode::Frosted;
+    case ControlCenterWindow::Material::Acrylic: return SurfaceMaterialMode::Acrylic;
+    case ControlCenterWindow::Material::None: return SurfaceMaterialMode::None;
+    case ControlCenterWindow::Material::Liquid:
+    default: return SurfaceMaterialMode::Liquid;
+    }
+}
+
+ControlCenterWindow::Material FromSurfaceMode(SurfaceMaterialMode m) noexcept {
+    switch (m) {
+    case SurfaceMaterialMode::Frosted: return ControlCenterWindow::Material::Frosted;
+    case SurfaceMaterialMode::Acrylic: return ControlCenterWindow::Material::Acrylic;
+    case SurfaceMaterialMode::None: return ControlCenterWindow::Material::None;
+    case SurfaceMaterialMode::Liquid:
+    default: return ControlCenterWindow::Material::Liquid;
+    }
+}
 }  // namespace
 
 struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
@@ -38,10 +74,14 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
     HINSTANCE instance = nullptr;
     POINT anchor{};
     ControlCenterWindow::Material look = ControlCenterWindow::Material::Liquid;
+    Options options{};
     bool english = false;
     bool shown = false;
+    bool animatingClose = false;
     bool closing = false;
     bool solidFallback = false;
+    bool waitingForGlassReady = false;
+    bool inContextMenu = false;
     std::vector<cc::TrayOverflowItem> items;
     std::vector<WidgetRect> cellRects;
     int hoveredIndex = -1;
@@ -51,22 +91,33 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
     float widthDip = 120.f;
     float heightDip = 90.f;
     POINT cursor{};
+    RECT finalRect{};
     std::unique_ptr<WidgetCanvas> canvas;
+    std::unique_ptr<WidgetCanvas> animCanvas;
     LayeredSurface surface;
+    LayeredSurface animSurface;
     WidgetMaterialRuntime material;
     WidgetBitmap lastFrame;
+    WidgetBitmap animFrame;
     WidgetBitmap inputMask;
+    std::shared_ptr<const WidgetBitmap> frozenFrame;
     std::uint32_t contentGeneration = 0;
+    PopupTransition transition;
+    FrameClock clock;
 
     struct OutsideState {
         std::atomic<HWND> window{nullptr};
         std::atomic<DWORD> thread{0};
         std::atomic<bool> stopped{false};
+        std::atomic<bool> paused{false};
     };
     std::shared_ptr<OutsideState> outside;
     inline static thread_local OutsideState* hookState = nullptr;
 
-    bool UseGlass() const { return look != ControlCenterWindow::Material::None && !solidFallback; }
+    bool UseGlass() const {
+        return (look == ControlCenterWindow::Material::Liquid ||
+                look == ControlCenterWindow::Material::Frosted) && !solidFallback;
+    }
     unsigned Dpi() const { return window ? GetDpiForWindow(window) : GetDpiForSystem(); }
 
     static bool Contains(HWND hwnd, POINT pt) {
@@ -76,7 +127,7 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
     static LRESULT CALLBACK OutsideMouse(int code, WPARAM message, LPARAM data) {
         if (code >= 0 && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN || message == WM_XBUTTONDOWN)) {
             const auto pt = reinterpret_cast<const MSLLHOOKSTRUCT*>(data)->pt;
-            if (const auto state = hookState; state && !state->stopped.load()) {
+            if (const auto state = hookState; state && !state->stopped.load() && !state->paused.load()) {
                 const auto hwnd = state->window.load();
                 if (hwnd && !Contains(hwnd, pt)) PostMessageW(hwnd, kTrayDismissMsg, 0, 0);
             }
@@ -149,21 +200,60 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         RECT work = monitor.rcWork;
         const LONG margin = MulDiv(8, dpi, 96);
         InflateRect(&work, -margin, -margin);
-        const LONG left = std::clamp<LONG>(anchor.x - widthPx / 2, work.left, std::max<LONG>(work.left, work.right - widthPx));
-        const LONG top = std::clamp<LONG>(anchor.y - heightPx, work.top, std::max<LONG>(work.top, work.bottom - heightPx));
+        LONG left = anchor.x - widthPx / 2;
+        LONG top = anchor.y - heightPx;
+        switch (options.edge) {
+        case dock::Edge::Top:
+            left = anchor.x - widthPx / 2;
+            top = anchor.y;
+            break;
+        case dock::Edge::Left:
+            left = anchor.x;
+            top = anchor.y - heightPx / 2;
+            break;
+        case dock::Edge::Right:
+            left = anchor.x - widthPx;
+            top = anchor.y - heightPx / 2;
+            break;
+        case dock::Edge::Bottom:
+        default:
+            left = anchor.x - widthPx / 2;
+            top = anchor.y - heightPx;
+            break;
+        }
+        left = std::clamp<LONG>(left, work.left, std::max<LONG>(work.left, work.right - widthPx));
+        top = std::clamp<LONG>(top, work.top, std::max<LONG>(work.top, work.bottom - heightPx));
+        finalRect = {left, top, left + widthPx, top + heightPx};
         SetWindowPos(window, HWND_TOPMOST, left, top, widthPx, heightPx, SWP_NOACTIVATE);
     }
 
+    void ApplyMaterialMode(ControlCenterWindow::Material nextLook) {
+        if (look == nextLook && !solidFallback) return;
+        look = nextLook;
+        solidFallback = false;
+        inputMask = {};
+        if (!window || !shown || closing) return;
+        if (!UseGlass()) {
+            KillTimer(window, kTrayContactTimer);
+            KillTimer(window, kTrayMaterialStartTimer);
+            material.Detach();
+        }
+        Render();
+        if (UseGlass()) {
+            SetTimer(window, kTrayContactTimer, 33, nullptr);
+            if (!SetTimer(window, kTrayMaterialStartTimer, 1200, nullptr)) Fallback();
+            else CheckMaterial();
+        }
+    }
+
     bool UpdateMaterial() {
-        if (!window || closing || !shown || !UseGlass() || lastFrame.pixels.empty()) return false;
+        if (!window || closing || (!shown && !animatingClose) || !UseGlass() || lastFrame.pixels.empty()) return false;
         LumeMaterialParameters parameters{};
         parameters.size = sizeof(parameters);
         parameters.owner = window;
         parameters.frosted = look == ControlCenterWindow::Material::Frosted;
         parameters.opticalProfile = look == ControlCenterWindow::Material::Frosted ? 1u : 3u;
         parameters.studioScope = lume::platform::windows::glass_scope::Dock;
-        parameters.opacityEnabled = 1;
-        parameters.opacity = 1.f;
         parameters.lightForeground = 1;
         parameters.cornerRadius = kTrayCornerRadius;
         RECT rect{};
@@ -177,11 +267,59 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         parameters.contentPixelWidth = lastFrame.width;
         parameters.contentPixelHeight = lastFrame.height;
         parameters.contentGeneration = contentGeneration;
+        if (waitingForGlassReady && !animatingClose) {
+            transition.ApplyHoldStartToMaterial(parameters);
+        } else {
+            transition.ApplyToMaterial(parameters);
+        }
         MaterialContact(window, wDip, hDip, Dpi(), parameters.contactX, parameters.contactY);
-        BOOL animations = TRUE;
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
-        parameters.reducedMotion = !animations;
+        parameters.reducedMotion = PopupTransition::SystemReducedMotion() ? 1u : 0u;
         return material.State() == WidgetMaterialState::Detached ? material.Attach(parameters) : material.Update(parameters);
+    }
+
+    bool ComposeNonGlassFrame(const PopupTransitionSample& s) {
+        if (!window || lastFrame.pixels.empty()) return false;
+        const BYTE alphaByte = static_cast<BYTE>(std::clamp(std::lround(s.opacity * 255.f), 0L, 255L));
+        const bool identity = std::abs(s.spreadX - 1.f) < 0.002f && std::abs(s.spreadY - 1.f) < 0.002f &&
+                              std::abs(s.offsetX) < 0.25f && std::abs(s.offsetY) < 0.25f;
+        if (identity) {
+            return surface.Present(window, lastFrame, nullptr, alphaByte);
+        }
+        if (!frozenFrame) frozenFrame = std::make_shared<const WidgetBitmap>(lastFrame);
+        if (!animCanvas) animCanvas = std::make_unique<WidgetCanvas>();
+        RECT client{};
+        GetClientRect(window, &client);
+        const unsigned dpi = Dpi();
+        const float w = client.right * 96.f / static_cast<float>(dpi);
+        const float h = client.bottom * 96.f / static_cast<float>(dpi);
+        if (!animCanvas->Begin(w, h, dpi)) return false;
+        const float drawW = w * s.scale;
+        const float drawH = h * s.scale;
+        const float drawX = (w - drawW) * 0.5f + s.offsetX;
+        const float drawY = (h - drawH) * 0.5f + s.offsetY;
+        animCanvas->ImageFrame(frozenFrame, {drawX, drawY, drawW, drawH}, 1.f, true);
+        if (!animCanvas->Finish(animFrame)) return false;
+        return animSurface.Present(window, animFrame, nullptr, alphaByte);
+    }
+
+    void OnAnimFrame() {
+        clock.Consumed();
+        if (!window || closing) {
+            clock.Pause();
+            return;
+        }
+        const auto sample = transition.SampleNow();
+        if (!UseGlass()) {
+            ComposeNonGlassFrame(sample);
+        }
+        if (sample.finished) {
+            clock.Pause();
+            if (animatingClose) {
+                Close();
+            } else if (UseGlass() && shown) {
+                UpdateMaterial();
+            }
+        }
     }
 
     void DrawTextFit(const std::wstring& value, WidgetRect rect, float size, float alpha) {
@@ -214,6 +352,13 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         if (!canvas->Begin(width, height, Dpi())) return false;
         if (UseGlass()) {
             canvas->Rounded({0, 0, width, height}, kTrayCornerRadius, 0x000000, .004f);
+        } else if (look == ControlCenterWindow::Material::Acrylic) {
+            PaintAcrylic(*canvas, window, glass_scope::Dock, {0, 0, width, height},
+                         kTrayCornerRadius, nullptr, 0, Dpi());
+            canvas->Rounded({0.5f, 0.5f, width - 1.f, height - 1.f}, kTrayCornerRadius - 0.5f, 0xffffff, .06f);
+        } else if (look != ControlCenterWindow::Material::None) {
+            DrawLiquidGlassFallback(*canvas, window, glass_scope::Dock, {0, 0, width, height},
+                                    kTrayCornerRadius, true, nullptr, Dpi());
         } else {
             canvas->Rounded({0, 0, width, height}, kTrayCornerRadius, 0x32343b, 1.f);
             canvas->Rounded({1.f, 1.f, width - 2.f, height - 2.f}, kTrayCornerRadius - 1.f, 0x1a1b1f, 1.f);
@@ -228,27 +373,28 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
                 if (liquid) {
                     canvas->Rounded(cell, 12.f, 0x121418, pressed ? .56f : .38f);
                 } else {
-                    canvas->Rounded(cell, 12.f, 0xffffff, pressed ? .18f : .11f);
+                    canvas->Rounded(cell, 12.f, 0xffffff, pressed ? .20f : .12f);
                 }
             } else if (liquid) {
                 canvas->Rounded(cell, 12.f, 0x121418, .16f);
             }
             if (items[i].icon) {
                 const float iconSize = pressed ? kTrayIconSize - 1.5f : kTrayIconSize;
+                const float lift = (hovered && !pressed) ? -1.5f : 0.f;
                 const WidgetRect dst{
                     cell.x + (cell.width - iconSize) * .5f,
-                    cell.y + (cell.height - iconSize) * .5f,
+                    cell.y + (cell.height - iconSize) * .5f + lift,
                     iconSize,
                     iconSize};
                 canvas->ImageBitmap(items[i].icon, dst, 1.f);
             }
         }
 
-        // Subtle separator & footer caption showing hovered app name.
         const float footerY = height - kTrayPadBottom - kTrayFooterHeight;
         canvas->Line(kTrayPadX, footerY - 3.f, width - kTrayPadX, footerY - 3.f, 0xffffff, .09f, 1.f);
         std::wstring label;
-        if (hoveredIndex >= 0 && static_cast<std::size_t>(hoveredIndex) < items.size() && !items[static_cast<std::size_t>(hoveredIndex)].name.empty()) {
+        if (hoveredIndex >= 0 && static_cast<std::size_t>(hoveredIndex) < items.size() &&
+            !items[static_cast<std::size_t>(hoveredIndex)].name.empty()) {
             label = items[static_cast<std::size_t>(hoveredIndex)].name;
         } else {
             label = english ? L"System tray icons" : L"系统托盘图标";
@@ -259,6 +405,7 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         WidgetBitmap bitmap;
         if (!canvas->Finish(bitmap)) return false;
         lastFrame = std::move(bitmap);
+        frozenFrame.reset();
         if (UseGlass()) {
             if (inputMask.width != lastFrame.width || inputMask.height != lastFrame.height) {
                 inputMask.width = lastFrame.width;
@@ -272,7 +419,7 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
             if (!UpdateMaterial()) return Fallback();
             return true;
         }
-        return surface.Present(window, lastFrame, nullptr, 255);
+        return ComposeNonGlassFrame(transition.SampleNow());
     }
 
     bool Fallback() {
@@ -287,8 +434,22 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         if (!shown || !UseGlass()) return;
         const auto status = material.Status();
         const bool ready = status.frameReady && status.frames;
-        if (status.failed || (expired && !ready)) Fallback();
-        else if (ready) KillTimer(window, kTrayMaterialStartTimer);
+        if (status.failed || (expired && !ready)) {
+            waitingForGlassReady = false;
+            Fallback();
+        } else if (ready) {
+            KillTimer(window, kTrayMaterialStartTimer);
+            if (waitingForGlassReady) {
+                waitingForGlassReady = false;
+                if (transition.Active()) {
+                    transition.RebaseStartNow();
+                    UpdateMaterial();
+                    clock.Start(window, kTrayAnimFrameMsg);
+                } else {
+                    UpdateMaterial();
+                }
+            }
+        }
     }
 
     int HitAt(LPARAM lp) const {
@@ -302,17 +463,117 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         return -1;
     }
 
-    void Close() {
-        if (!window || closing) return;
+    void ShowBackgroundMenu(POINT screenPt) {
+        if (!window || !shown || closing) return;
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+
+        auto addChoice = [&](UINT id, const wchar_t* zh, const wchar_t* en, SurfaceMaterialChoice c) {
+            UINT flags = MF_STRING;
+            if (options.materialChoice == c) flags |= MF_CHECKED;
+            AppendMenuW(menu, flags, id, english ? en : zh);
+        };
+        addChoice(kCmdFollowDock, L"跟随 Dock 材质", L"Follow Dock material", SurfaceMaterialChoice::FollowDock);
+        addChoice(kCmdLiquid, L"液态玻璃", L"Liquid glass", SurfaceMaterialChoice::Liquid);
+        addChoice(kCmdFrosted, L"磨砂玻璃", L"Frosted glass", SurfaceMaterialChoice::Frosted);
+        addChoice(kCmdAcrylic, L"亚克力", L"Acrylic", SurfaceMaterialChoice::Acrylic);
+        addChoice(kCmdNone, L"无材质", L"None", SurfaceMaterialChoice::None);
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, kCmdRefresh, english ? L"Refresh tray icons" : L"刷新托盘图标");
+        AppendMenuW(menu, MF_STRING, kCmdNativeFallback, english ? L"Open Windows tray" : L"打开系统原生托盘");
+
+        inContextMenu = true;
+        if (outside) outside->paused = true;
+        SetForegroundWindow(window);
+        const UINT cmd = static_cast<UINT>(TrackPopupMenuEx(
+            menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+            screenPt.x, screenPt.y, window, nullptr));
+        DestroyMenu(menu);
+        inContextMenu = false;
+        if (outside) outside->paused = false;
+
+        if (!cmd || !shown || closing) return;
+        auto selectChoice = [&](SurfaceMaterialChoice nextChoice) {
+            options.materialChoice = nextChoice;
+            const auto resolved = FromSurfaceMode(ResolveSurfaceMaterial(nextChoice, ToSurfaceMode(options.dockMaterial)));
+            ApplyMaterialMode(resolved);
+            if (options.onMaterialChanged) options.onMaterialChanged(nextChoice);
+        };
+        switch (cmd) {
+        case kCmdFollowDock: selectChoice(SurfaceMaterialChoice::FollowDock); break;
+        case kCmdLiquid: selectChoice(SurfaceMaterialChoice::Liquid); break;
+        case kCmdFrosted: selectChoice(SurfaceMaterialChoice::Frosted); break;
+        case kCmdAcrylic: selectChoice(SurfaceMaterialChoice::Acrylic); break;
+        case kCmdNone: selectChoice(SurfaceMaterialChoice::None); break;
+        case kCmdRefresh: {
+            auto refreshed = options.onRefreshItems ? options.onRefreshItems() : cc::SnapshotTrayProxyItems();
+            if (!refreshed.empty()) {
+                items = std::move(refreshed);
+                hoveredIndex = pressedIndex = -1;
+                ComputeLayout();
+                Place();
+                inputMask = {};
+                Render();
+            }
+            break;
+        }
+        case kCmdNativeFallback: {
+            auto fallbackCb = options.onOpenNativeFallback;
+            const POINT pt = anchor;
+            Close();
+            if (fallbackCb) fallbackCb();
+            else cc::OpenTrayOverflow(pt);
+            break;
+        }
+        default: break;
+        }
+    }
+
+    void BeginDismiss() {
+        if (!window || closing || (!shown && !animatingClose)) return;
+        if (animatingClose) return;
+        if (PopupTransition::SystemReducedMotion() || lastFrame.pixels.empty()) {
+            Close();
+            return;
+        }
         shown = false;
+        animatingClose = true;
         StopWatchingOutside();
         KillTimer(window, kTrayContactTimer);
         KillTimer(window, kTrayMaterialStartTimer);
+        transition.BeginClose(PopupMotionPreset::TrayOverflow, options.edge,
+                              widthDip, heightDip, kTrayCornerRadius, false);
+        if (UseGlass()) {
+            surface.Compose(window, {finalRect.left, finalRect.top},
+                            {finalRect.right - finalRect.left, finalRect.bottom - finalRect.top}, {}, 1);
+            UpdateMaterial();
+        }
+        SetTimer(window, kTrayCloseGuardTimer, 550, nullptr);
+        clock.Start(window, kTrayAnimFrameMsg);
+    }
+
+    void Close() {
+        if (!window || closing) return;
+        shown = false;
+        animatingClose = false;
+        waitingForGlassReady = false;
+        inContextMenu = false;
+        clock.Pause();
+        transition.Reset();
+        StopWatchingOutside();
+        KillTimer(window, kTrayContactTimer);
+        KillTimer(window, kTrayMaterialStartTimer);
+        KillTimer(window, kTrayCloseGuardTimer);
         ShowWindow(window, SW_HIDE);
         material.Detach();
+        ForgetAcrylicWindow(window);
         canvas.reset();
+        animCanvas.reset();
         surface.Release();
+        animSurface.Release();
         lastFrame = {};
+        animFrame = {};
+        frozenFrame.reset();
         inputMask = {};
         hoveredIndex = pressedIndex = -1;
     }
@@ -350,6 +611,9 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         }
         case WM_ERASEBKGND:
             return 1;
+        case kTrayAnimFrameMsg:
+            self->OnAnimFrame();
+            return 0;
         case WM_MOUSEMOVE: {
             const int hit = self->HitAt(lp);
             if (hit != self->hoveredIndex) {
@@ -375,6 +639,17 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
             }
             return 0;
         }
+        case WM_LBUTTONDBLCLK: {
+            const int hit = self->HitAt(lp);
+            if (hit >= 0 && static_cast<std::size_t>(hit) < self->items.size()) {
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ClientToScreen(hwnd, &pt);
+                const auto item = self->items[static_cast<std::size_t>(hit)];
+                self->Close();
+                cc::DispatchTrayItemClick(item, false, pt, true);
+            }
+            return 0;
+        }
         case WM_LBUTTONUP: {
             const int target = self->pressedIndex;
             const int hit = self->HitAt(lp);
@@ -385,7 +660,7 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
                 ClientToScreen(hwnd, &pt);
                 const auto item = self->items[static_cast<std::size_t>(target)];
                 self->Close();
-                cc::DispatchTrayItemClick(item, false, pt);
+                cc::DispatchTrayItemClick(item, false, pt, false);
                 return 0;
             }
             if (self->shown) self->Render();
@@ -393,28 +668,35 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         }
         case WM_RBUTTONUP: {
             const int hit = self->HitAt(lp);
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(hwnd, &pt);
             if (hit >= 0 && static_cast<std::size_t>(hit) < self->items.size()) {
-                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-                ClientToScreen(hwnd, &pt);
                 const auto item = self->items[static_cast<std::size_t>(hit)];
                 self->Close();
-                cc::DispatchTrayItemClick(item, true, pt);
+                cc::DispatchTrayItemClick(item, true, pt, false);
+            } else {
+                self->ShowBackgroundMenu(pt);
             }
             return 0;
         }
         case WM_KEYDOWN:
-            if (wp == VK_ESCAPE) { self->Close(); return 0; }
+            if (wp == VK_ESCAPE) { self->BeginDismiss(); return 0; }
             return 0;
         case WM_ACTIVATE:
-            if (LOWORD(wp) == WA_INACTIVE && self->shown) self->Close();
+            if (LOWORD(wp) == WA_INACTIVE && self->shown && !self->inContextMenu) self->BeginDismiss();
             return 0;
         case WM_ACTIVATEAPP:
-            if (!wp && self->shown) self->Close();
+            if (!wp && self->shown && !self->inContextMenu) self->BeginDismiss();
             return 0;
         case kTrayDismissMsg:
-            if (self->shown) self->Close();
+            if (self->shown && !self->inContextMenu) self->BeginDismiss();
             return 0;
         case WM_TIMER:
+            if (wp == kTrayCloseGuardTimer) {
+                KillTimer(hwnd, kTrayCloseGuardTimer);
+                if (self->animatingClose) self->Close();
+                return 0;
+            }
             if (wp == kTrayContactTimer && self->shown) {
                 POINT c{};
                 GetCursorPos(&c);
@@ -428,6 +710,9 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
             return 0;
         case LumeMaterialStatusChangedMessage:
             self->CheckMaterial();
+            return 0;
+        case LumeAcrylicChangedMessage:
+            if (self->shown && !self->UseGlass()) self->Render();
             return 0;
         case WM_DPICHANGED:
             self->Place();
@@ -459,6 +744,16 @@ bool TrayOverflowWindow::Show(HINSTANCE instance, HWND owner, POINT anchor,
                               ControlCenterWindow::Material material,
                               std::vector<cc::TrayOverflowItem> items,
                               bool english) {
+    Options defaults{};
+    defaults.dockMaterial = material;
+    defaults.materialChoice = SurfaceMaterialChoice::FollowDock;
+    return Show(instance, owner, anchor, material, std::move(items), english, std::move(defaults));
+}
+
+bool TrayOverflowWindow::Show(HINSTANCE instance, HWND owner, POINT anchor,
+                              ControlCenterWindow::Material material,
+                              std::vector<cc::TrayOverflowItem> items,
+                              bool english, Options options) {
     if (items.empty()) return false;
     if (impl_) { impl_->Destroy(); impl_.reset(); }
     auto state = std::make_shared<Impl>();
@@ -466,12 +761,14 @@ bool TrayOverflowWindow::Show(HINSTANCE instance, HWND owner, POINT anchor,
     state->owner = owner;
     state->anchor = anchor;
     state->look = material;
+    state->options = std::move(options);
     state->english = english;
     state->items = std::move(items);
     state->ComputeLayout();
 
     WNDCLASSEXW wc{sizeof(wc)};
     wc.hInstance = instance;
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = Impl::Proc;
     wc.lpszClassName = kTrayClass;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -486,21 +783,38 @@ bool TrayOverflowWindow::Show(HINSTANCE instance, HWND owner, POINT anchor,
     ConfigureRoundedWindow(hwnd, kTrayCornerRadius * state->Dpi() / 96.f, true);
 
     state->shown = true;
+    state->animatingClose = false;
     state->solidFallback = false;
     state->canvas = std::make_unique<WidgetCanvas>();
     state->Place();
+    state->transition.BeginOpen(PopupMotionPreset::TrayOverflow, state->options.edge,
+                                state->widthDip, state->heightDip, kTrayCornerRadius,
+                                PopupTransition::SystemReducedMotion());
+    state->waitingForGlassReady = state->UseGlass() && state->transition.Active() &&
+                                  state->material.State() != WidgetMaterialState::Ready;
     if (!state->Render()) { state->Close(); return false; }
     ShowWindow(hwnd, SW_SHOW);
     if (state->closing || !IsWindow(hwnd)) return false;
     SetForegroundWindow(hwnd);
     if (!state->shown) return true;
     state->WatchOutside();
+    if (state->transition.Active() && !state->waitingForGlassReady) {
+        state->clock.Start(hwnd, kTrayAnimFrameMsg);
+    }
     if (state->UseGlass()) {
         SetTimer(hwnd, kTrayContactTimer, 33, nullptr);
         if (!SetTimer(hwnd, kTrayMaterialStartTimer, 1200, nullptr)) state->Fallback();
         else state->CheckMaterial();
     }
     return true;
+}
+
+void TrayOverflowWindow::UpdateDockMaterial(ControlCenterWindow::Material dockMaterial) {
+    if (!impl_) return;
+    impl_->options.dockMaterial = dockMaterial;
+    if (impl_->options.materialChoice == SurfaceMaterialChoice::FollowDock) {
+        impl_->ApplyMaterialMode(dockMaterial);
+    }
 }
 
 void TrayOverflowWindow::Close() {

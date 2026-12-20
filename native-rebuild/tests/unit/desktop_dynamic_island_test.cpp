@@ -67,7 +67,7 @@ struct Probe {
         }
         if(ready==1&&countdownStyleConfirmed)countdownStyleReopened=true;
         if(state.value("saved",false)&&state.value("calendarStyle",std::string{})=="chinese-almanac")almanacStyleSaved=true;
-        animationConfirmed=state.value("hoverDelayMs",0)==1000&&state.value("animationSpeed",std::string{})=="fast"&&state.value("bounce",std::string{})=="bouncy";
+        animationConfirmed=state.value("hoverDelayMs",0)==500&&state.value("animationSpeed",std::string{})=="fast"&&state.value("bounce",std::string{})=="bouncy";
         visibilityConfirmed=state.value("hover",false)&&state.value("topmost",false);
         ++snapshots;
         if(state.value("saved",false)&&state.contains("screens")){
@@ -181,8 +181,8 @@ int main(){
         const delay=section.querySelector('[data-island-hover-delay]');
         if(delay){
           if(delay.disabled||delay.getAttribute('aria-disabled')==='true')return;
-          if(delay.value!=='1000'){
-            delay.value='1000';delay.dispatchEvent(new Event('input',{bubbles:true}));delay.dispatchEvent(new Event('change',{bubbles:true}));return;
+          if(delay.value!=='500'){
+            delay.value='500';delay.dispatchEvent(new Event('input',{bubbles:true}));delay.dispatchEvent(new Event('change',{bubbles:true}));return;
           }
         }
         for(const [key,value] of [['animationSpeed','fast'],['bounce','bouncy']]){

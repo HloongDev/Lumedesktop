@@ -20,6 +20,7 @@
 #include "core/calendar/calendar_date.h"
 #include "core/calendar/lunar_calendar.h"
 #include "platform/windows/diagnostics/runtime_log.h"
+#include "platform/windows/perf_state.h"
 #include "platform/windows/text_util.h"
 #include "platform/windows/performance/performance_monitor.h"
 #include "platform/windows/lume_window_ids.h"
@@ -56,7 +57,7 @@ constexpr wchar_t ClassName[] = L"LumeWindowsDynamicIsland";
 constexpr UINT_PTR TickTimer = 1, AnimationTimer = 2, HoverTimer = 3, CollapseTimer = 4, BarsTimer = 5, IdleTimer = 6, NoticeTimer = 7,
     CalendarTimer = 8, ClockFlipTimer = 9, PullDragTimer = 10, CopyFeedbackTimer = 11,
     ClipboardRetryTimer=12,ToolMotionTimer=13,StageFeedbackTimer=14,ToolReorderTimer=15,TuckWakeTimer=16;
-constexpr UINT TuckWakeDelayMs = 180;
+constexpr UINT TuckWakeDelayMs = 80;
 constexpr int WakeHotkeyId = 0x4C49;
 constexpr UINT ForegroundMessage = WM_APP + 0x6e2, OutsideMessage = WM_APP + 0x6e3, FrameMessage = WM_APP + 0x6e4,
                PerformanceMessage = WM_APP + 0x6e5, FileIconMessage = WM_APP + 0x6e6,ToolsChangedMessage=WM_APP+0x6e7;
@@ -390,6 +391,7 @@ struct IslandWindow::Impl {
     HWINEVENTHOOK foregroundHook = nullptr;
     bool watchingOutside=false;
     bool menuOpen = false, animating = false;
+    perf::ScopedUiAnimation perfAnimGuard;
     WidgetMaterialRuntime glass;
     LumeMaterialParameters lastGlass{};
     std::vector<std::uint32_t> glassContent;
@@ -596,7 +598,7 @@ struct IslandWindow::Impl {
         if (suppressed || !Animations()) { Settle(); return; }
         // Step once per composed display frame (DwmFlush) with a precise clock;
         // a 15 ms timer drifts against the 15.6 ms tick and visibly judders.
-        if (!animating) { animating = true; lastSeconds = Seconds(); clock.Start(hwnd, FrameMessage); }
+        if (!animating) { animating = true; perfAnimGuard.SetActive(true); lastSeconds = Seconds(); clock.Start(hwnd, FrameMessage); }
         Frame();
     }
     void Settle() {
@@ -614,7 +616,7 @@ struct IslandWindow::Impl {
         Place();
     }
     void StopClock() {
-        if (animating) { animating = false; clock.Pause(); }
+        if (animating) { animating = false; perfAnimGuard.SetActive(false); clock.Pause(); }
         if (hwnd) KillTimer(hwnd, AnimationTimer);
         trajectory.clear();
         keyframes.clear();
@@ -755,8 +757,10 @@ struct IslandWindow::Impl {
     }
     void Pulse() {
         if (!hwnd) return;
-        if (BarsShown()) SetTimer(hwnd, BarsTimer, notice && notice->voiceCaption ? 30 : 80, nullptr);
-        else KillTimer(hwnd, BarsTimer);
+        if (BarsShown()) {
+            const UINT interval = notice && notice->voiceCaption ? 33 : (perf::IsPowerSaverActive() ? 120 : 80);
+            SetTimer(hwnd, BarsTimer, interval, nullptr);
+        } else KillTimer(hwnd, BarsTimer);
     }
     void Show(bool show) {
         if (!hwnd || visible == show) return;
@@ -3109,7 +3113,7 @@ struct IslandWindow::Impl {
     void SyncPerformance() {
         const bool want = preview != nullptr || (hwnd && (CompactPerformance()||ExpandedPerformance()));
         if (want) {
-            performance.SetActive(preview!=nullptr||(window_layer::ContentVisible(hwnd)&&
+            performance.SetActive(preview!=nullptr||(!perf::ShouldSkipHeavyTelemetry()&&window_layer::ContentVisible(hwnd)&&
                 (expanded?(!notificationDetail&&page==IslandPage::Music&&ExpandedPerformance()):(!notice&&CompactPerformance()))));
             // A preview may have started sampling before the HWND existed.
             performanceTarget = hwnd;
@@ -3810,8 +3814,11 @@ struct IslandWindow::Impl {
     void SyncHoverExpansion() {
         if(!hwnd)return;
         KillTimer(hwnd,HoverTimer);
-        if(display.hoverExpand&&hovered&&!tuckWakePending&&!expanded&&!suppressed&&!menuOpen&&(!notice||!notice->transient))
-            SetTimer(hwnd,HoverTimer,SnapIslandHoverDelay(display.hoverDelayMs),nullptr);
+        if(display.hoverExpand&&hovered&&!tuckWakePending&&!expanded&&!suppressed&&!menuOpen&&(!notice||!notice->transient)){
+            const UINT delay=SnapIslandHoverDelay(display.hoverDelayMs);
+            if(delay==0)Expand(true,true);
+            else SetTimer(hwnd,HoverTimer,delay,nullptr);
+        }
     }
     void Hover(bool inside) {
         if(!inside&&(draggingFile||toolInteraction.Dragging()||reorderDragIndex>=0))return;
@@ -3957,9 +3964,9 @@ struct IslandWindow::Impl {
                 else if(!self->expanded||!self->ToolPage())KillTimer(hwnd,ToolReorderTimer);
                 return 0;
             case TickTimer:
-                if (window_layer::balancedIdle) {
+                if (window_layer::balancedIdle || perf::IsFrozen()) {
                     self->SyncPerformance();
-                    if (self->act) self->act(dynamic_island::Action::Tick);
+                    if (self->act && !perf::IsFrozen()) self->act(dynamic_island::Action::Tick);
                     return 0;
                 }
                 self->SyncPerformance();
@@ -3985,6 +3992,7 @@ struct IslandWindow::Impl {
                 if(!self->animating)self->Place();
                 return 0;
             case BarsTimer:
+                if (perf::IsFrozen()) return 0;
                 if (!self->BarsShown()) {
                     // Commit the final caption even when audio could not start.
                     if (self->notice && self->notice->voiceCaption && !self->animating) self->Place();
@@ -4009,7 +4017,11 @@ struct IslandWindow::Impl {
                     self->tuckWakePending = false;
                     if (self->hovered && !self->suppressed) {
                         self->Activity(IdleDelay, true);
-                        self->SyncHoverExpansion();
+                        if (self->display.hoverExpand && !self->expanded && !self->menuOpen && (!self->notice || !self->notice->transient)) {
+                            self->Expand(true, true);
+                        } else {
+                            self->SyncHoverExpansion();
+                        }
                         self->PrewarmPullStage();
                     }
                 }

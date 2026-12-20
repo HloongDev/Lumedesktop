@@ -831,7 +831,7 @@ content.addEventListener("change", (event) => {
   if(event.target.matches('[data-island-hover-delay]')){
     const slider=event.target,value=slider.valueAsNumber;
     if(slider.disabled||slider.getAttribute('aria-disabled')==='true'||!validIslandHoverDelay(value)){syncIslandControls(content,state);return;}
-    if(value!==(state.dynamicIsland.hoverDelayMs??300)){
+    if(value!==(state.dynamicIsland.hoverDelayMs??150)){
       slider.dataset.submitted=String(value);request('dynamicIsland','hoverDelayMs',value);
     }
     return;

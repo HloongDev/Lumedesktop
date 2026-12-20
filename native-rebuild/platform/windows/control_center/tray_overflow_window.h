@@ -1,15 +1,28 @@
 #pragma once
+#include "core/dock/dock_model.h"
 #include "platform/windows/control_center/control_center_window.h"
 #include "platform/windows/control_center/system_controls.h"
+#include "platform/windows/material/surface_material_prefs.h"
 #include <windows.h>
+#include <functional>
 #include <memory>
 #include <vector>
 
 namespace lume::platform::windows {
-// Native 3-material (None / Liquid / Frosted) system tray icon overflow popup,
-// styled to match ControlCenterWindow and backed by real Windows tray items.
+// Native 4-material (Liquid / Frosted / Acrylic / None) system tray icon
+// overflow popup, styled to match Launchpad / ControlCenterWindow and backed
+// by real Windows tray items with live material switching.
 class TrayOverflowWindow final {
 public:
+    struct Options {
+        dock::Edge edge = dock::Edge::Bottom;
+        ControlCenterWindow::Material dockMaterial = ControlCenterWindow::Material::Liquid;
+        SurfaceMaterialChoice materialChoice = SurfaceMaterialChoice::FollowDock;
+        std::function<void(SurfaceMaterialChoice)> onMaterialChanged;
+        std::function<void()> onOpenNativeFallback;
+        std::function<std::vector<control_center::TrayOverflowItem>()> onRefreshItems;
+    };
+
     TrayOverflowWindow();
     ~TrayOverflowWindow();
     TrayOverflowWindow(const TrayOverflowWindow&) = delete;
@@ -19,6 +32,11 @@ public:
               ControlCenterWindow::Material material,
               std::vector<control_center::TrayOverflowItem> items,
               bool english = false);
+    bool Show(HINSTANCE instance, HWND owner, POINT anchor,
+              ControlCenterWindow::Material material,
+              std::vector<control_center::TrayOverflowItem> items,
+              bool english, Options options);
+    void UpdateDockMaterial(ControlCenterWindow::Material dockMaterial);
     void Close();
     bool IsOpen() const noexcept;
     HWND Handle() const noexcept;

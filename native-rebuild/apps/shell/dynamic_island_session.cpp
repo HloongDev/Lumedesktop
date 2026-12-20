@@ -205,11 +205,13 @@ struct DynamicIslandSession::Impl {
         window.SetToolsData(tools);
         window.SetTodoSource(options.todos);
         window.SetReorderWidgets([this](std::vector<dynamic_island::ExpandedWidget> order){ReorderExpandedWidgets(std::move(order));});
-        window.SetWakeHotkeyEnabled(true,[this]{EachWindow([](auto& target){target.WakeFromTuck();});});
         const auto loaded=store.Load(options.preferencesPath);prefs=loaded.value;load=loaded.state;
         prefs.locked = true;
         screens=ReadScreens();
         LoadDisplay();
+        // Opt-in global hotkey: only register Alt+Shift+I when auto-hide is active
+        // so default out-of-the-box usage occupies zero global hotkeys.
+        window.SetWakeHotkeyEnabled(display.autoHide,[this]{EachWindow([](auto& target){target.WakeFromTuck();});});
         BindLegacyScreen();
     }
     std::vector<IslandMonitor> ReadScreens() const {
@@ -524,7 +526,11 @@ struct DynamicIslandSession::Impl {
         if(layout!=json.end()&&layout->is_number_integer()&&*layout>=0&&*layout<=dynamic_island::ExpandedLayoutMaximum)
             dynamic_island::DecodeExpandedLayout(layout->get<unsigned>(),display.expandedWidgets);
         const auto delay=json.find("hoverDelayMs");
-        if(delay!=json.end()&&delay->is_number_integer()&&*delay>=100&&*delay<=1000)display.hoverDelayMs=SnapIslandHoverDelay(delay->get<unsigned>());
+        if(delay!=json.end()&&delay->is_number_integer()){
+            const int raw=delay->get<int>();
+            if(raw>=0&&raw<=500)display.hoverDelayMs=SnapIslandHoverDelay(static_cast<unsigned>(raw));
+            else if(raw>500)display.hoverDelayMs=150;
+        }
         const auto speed=json.find("animationSpeed");
         if(speed!=json.end()&&speed->is_string()){
             if(*speed=="slow")display.animationSpeed=IslandAnimationSpeed::Slow;
@@ -628,7 +634,7 @@ struct DynamicIslandSession::Impl {
         const auto previous=display;
         if(prefs.enabled&&!ProjectDisplay(prefs,next)){error=ProjectDisplay(prefs,previous)?"runtime":"rollback";Paint();return false;}
         if(!SaveDisplay(next)){error=!prefs.enabled||ProjectDisplay(prefs,previous)?"save":"rollback";Paint();return false;}
-        display=next;SyncWeatherConsumer(prefs.enabled);RefreshWeather();error.clear();return true;
+        display=next;window.SetWakeHotkeyEnabled(display.autoHide,[this]{EachWindow([](auto& target){target.WakeFromTuck();});});SyncWeatherConsumer(prefs.enabled);RefreshWeather();error.clear();return true;
     }
     void SyncWeatherConsumer(bool enabled) {
         const auto& notifications=notificationPreferences.Snapshot();
@@ -1179,7 +1185,7 @@ struct DynamicIslandSession::Impl {
             return State(true,saved);
         }
         if(number>=static_cast<int>(PageCommand::IslandHoverDelayFirst)&&number<=static_cast<int>(PageCommand::IslandHoverDelayLast)){
-            auto value=display;value.hoverDelayMs=SnapIslandHoverDelay(100+number-static_cast<int>(PageCommand::IslandHoverDelayFirst));
+            auto value=display;value.hoverDelayMs=SnapIslandHoverDelay(static_cast<unsigned>(number-static_cast<int>(PageCommand::IslandHoverDelayFirst)));
             const bool saved=CommitDisplay(value);if(saved){load=widget::LoadState::Loaded;Paint();}
             return State(true,saved);
         }

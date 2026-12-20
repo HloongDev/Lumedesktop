@@ -32,6 +32,13 @@ void WidgetMaterialRuntime::SetStudioSettings(uint32_t scope,const LumeStudioSet
     if(const auto set=Resolve<LumeMaterialSetStudioSettingsFn>(module,"LumeMaterialSetStudioSettings"))set(scope,settings);
     FreeLibrary(module);
 }
+void WidgetMaterialRuntime::SetPowerState(bool frozen,bool trimNow) {
+    HMODULE module=nullptr;
+    if(!GetModuleHandleExW(0,L"LumeGlass.dll",&module))return;
+    if(const auto set=Resolve<LumeMaterialSetPowerStateFn>(module,"LumeMaterialSetPowerState"))
+        set(frozen?1u:0u,trimNow?1u:0u);
+    FreeLibrary(module);
+}
 bool WidgetMaterialRuntime::Attach(const LumeMaterialParameters& p) {
     Detach();attempted_=true;
     struct NotifyOnReturn {HWND owner;~NotifyOnReturn(){if(IsWindow(owner))PostMessageW(owner,LumeMaterialStatusChangedMessage,0,0);}} notify{p.owner};

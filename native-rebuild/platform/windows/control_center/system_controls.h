@@ -9,6 +9,7 @@
 namespace lume::platform::windows::control_center {
 struct TrayOverflowItem {
     std::wstring name;
+    std::wstring exePath;
     HWND hwnd = nullptr;
     UINT uID = 0;
     UINT callbackMessage = 0;

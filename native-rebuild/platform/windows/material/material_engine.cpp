@@ -3,6 +3,7 @@
 #include "material_diagnostics.h"
 #include "context_mutex.h"
 #include "../lume_window_ids.h"
+#include "../perf_state.h"
 #include "../widget_ui/desktop_peek.h"
 #include "annular_region.h"
 #include "capture_compatibility.h"
@@ -201,13 +202,20 @@ LumeStudioSettings StudioSettings(const GlassInstance* glass) {
   return found == g_studioSettings.end() ? LumeStudioSettingsDefaults : found->second;
 }
 
+// Process-wide GPU profile & power state (set by DXGI adapter detection and
+// LumeMaterialSetPowerState).
+std::atomic<bool> g_integratedGpu{false};
+std::atomic<bool> g_powerFrozen{false};
+std::atomic<uint32_t> g_powerTrimGeneration{0};
+
 // Physical px drawn around the lens: as far as the shadow of liquid glass
 // reaches (lume_studio_shape::ShadowReach), 24 px for everything else. The
 // window region, swap chain, scissor and capture all follow it.
+// On integrated GPUs, cap the outer shadow reach to 48 CSS px so swap-chain
+// fill-rate and shared-RAM bandwidth stay fast during Dynamic Island motion.
 int SurfaceExtent(const GlassInstance* glass) {
   if (!HasWideSurface(glass)) return 24;
-  const float reach = lume_studio_shape::ShadowReach(StudioSettings(glass));
-  return (std::max)(24, static_cast<int>(std::ceil(reach * GetDpiForWindow(glass->owner) / 96.0f)) + 2);
+  return (std::max)(24, static_cast<int>(std::ceil(lume_studio_shape::ShadowReach(StudioSettings(glass)) * GetDpiForWindow(glass->owner) / 96.0f)) + 2);
 }
 
 std::mutex g_mutex;
@@ -601,6 +609,7 @@ bool DrawLens(GlassInstance* glass, ID3D11DeviceContext* context, const OutputCa
     values.motion[3] = state.lightY.value;
   values.readability[0] = glass->readabilityEnabled ? 1.0f : 0.0f;
     values.readability[1] = glass->lightForeground ? 1.0f : 0.0f;
+    values.readability[2] = g_integratedGpu.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
   }
   if (glass->frosted && !glass->panelSurface) {
     // 磨砂玻璃 has no motion; its shader reads its three controls here. The
@@ -844,9 +853,16 @@ bool InitializeAndRun(GlassInstance* glass) {
   LogNative("FactoryAndAdapter");
   DXGI_ADAPTER_DESC adapterDescription{};
   if(SUCCEEDED(adapter->GetDesc(&adapterDescription))) {
-    char details[128]{};
-    std::snprintf(details,sizeof(details),"vendor=0x%04x device=0x%04x luid=%08lx:%08lx",
+    const bool integrated = lume::platform::windows::perf::IsIntegratedGpuAdapter(
+        adapterDescription.VendorId,
+        static_cast<std::uint64_t>(adapterDescription.DedicatedVideoMemory),
+        adapterDescription.Description);
+    g_integratedGpu.store(integrated, std::memory_order_relaxed);
+    char details[160]{};
+    std::snprintf(details,sizeof(details),"vendor=0x%04x device=0x%04x vramMB=%llu integrated=%u luid=%08lx:%08lx",
         adapterDescription.VendorId,adapterDescription.DeviceId,
+        static_cast<unsigned long long>(adapterDescription.DedicatedVideoMemory / (1024 * 1024)),
+        integrated ? 1u : 0u,
         static_cast<unsigned long>(adapterDescription.AdapterLuid.HighPart),adapterDescription.AdapterLuid.LowPart);
     lume::platform::windows::material_diagnostics::Write("GraphicsAdapter",S_OK,details);
   }
@@ -871,6 +887,16 @@ bool InitializeAndRun(GlassInstance* glass) {
   HRESULT dxgiResult = device.As(&dxgiDevice);
   HRESULT factory2Result = factory.As(&factory2);
   if (FAILED(dxgiResult) || FAILED(factory2Result)) { LogNative("QueryDCompInterfaces", FAILED(dxgiResult) ? dxgiResult : factory2Result); SignalInitialization(glass, false); return false; }
+  struct DxgiTrimGuard {
+    IDXGIDevice* dev;
+    ~DxgiTrimGuard() {
+      if (!dev) return;
+      ComPtr<IDXGIDevice3> dxgi3;
+      if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(dxgi3.GetAddressOf()))) && dxgi3) {
+        dxgi3->Trim();
+      }
+    }
+  } dxgiTrimGuard{dxgiDevice.Get()};
   RefreshLiveLens(glass);
   int surfaceExtent = SurfaceExtent(glass);
   const auto bufferSize = [&surfaceExtent](int lens, int canvas = 0) {
@@ -968,6 +994,7 @@ bool InitializeAndRun(GlassInstance* glass) {
   unsigned presentedFrames = 0;
   unsigned resizeWaitFrames = 0;
   unsigned renderedRevision = 0;
+  uint32_t seenTrimGeneration = g_powerTrimGeneration.load(std::memory_order_relaxed);
   bool wasVisible = false;
   const ULONGLONG hiddenWarmupUntil = GetTickCount64() + 2000;
   ULONGLONG motionUntil = 0;
@@ -1017,6 +1044,22 @@ bool InitializeAndRun(GlassInstance* glass) {
     if(GetPropW(glass->owner,lume::window_ids::ContentOccludedProp)) {
       MsgWaitForMultipleObjectsEx(0,nullptr,kHiddenResumeWaitMs,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
       interactionTime=std::chrono::steady_clock::now();syncPending=false;continue;
+    }
+    const uint32_t trimGen = g_powerTrimGeneration.load(std::memory_order_relaxed);
+    if (trimGen != seenTrimGeneration) {
+      seenTrimGeneration = trimGen;
+      std::unique_lock<lume::material::ContextMutex> trimLock(graphics->contextMutex, std::try_to_lock);
+      if (trimLock.owns_lock()) {
+        ComPtr<IDXGIDevice3> dxgi3;
+        if (SUCCEEDED(dxgiDevice.As(&dxgi3)) && dxgi3) dxgi3->Trim();
+      }
+    }
+    if (g_powerFrozen.load(std::memory_order_relaxed) && presentedFrames >= 1) {
+      const HANDLE wakeEvent = glass->wake->Handle();
+      MsgWaitForMultipleObjectsEx(1, &wakeEvent, 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+      interactionTime = std::chrono::steady_clock::now();
+      syncPending = false;
+      continue;
     }
     // A launchpad is prepared with a hidden owner and opacity zero. Keep its
     // first two frames warm and await a captured scene, then retain the
@@ -1971,4 +2014,21 @@ extern "C" __declspec(dllexport) int __cdecl LumeMaterialSetStudioSettings(uint3
     for(auto& entry:g_glasses)if(entry.second->studioScope==scope){++entry.second->revision;entry.second->wake->Notify();}
     return 1;
   }catch(...){return 0;}
+}
+extern "C" __declspec(dllexport) int __cdecl LumeMaterialSetPowerState(uint32_t frozen,uint32_t trimNow) {
+  try {
+    const bool wasFrozen = g_powerFrozen.exchange(frozen != 0, std::memory_order_relaxed);
+    if (trimNow != 0) {
+      g_powerTrimGeneration.fetch_add(1, std::memory_order_relaxed);
+      g_glassCaptureRegistry.Prune(true);
+    }
+    if (wasFrozen != (frozen != 0) || trimNow != 0) {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      for (auto& entry : g_glasses) {
+        if (wasFrozen && frozen == 0) ++entry.second->revision;
+        entry.second->wake->Notify();
+      }
+    }
+    return 1;
+  } catch (...) { return 0; }
 }

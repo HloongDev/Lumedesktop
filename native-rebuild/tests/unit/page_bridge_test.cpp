@@ -149,9 +149,9 @@ void TestExactVersionedCommands() {
         {L"v1|dynamicIsland|screen|0", PageCommand::IslandScreenFirst},
         {L"v1|dynamicIsland|screen|1", static_cast<PageCommand>(static_cast<int>(PageCommand::IslandScreenFirst)+1)},
         {L"v1|dynamicIsland|screen|64", PageCommand::IslandScreenLast},
-        {L"v1|dynamicIsland|hoverDelayMs|100", PageCommand::IslandHoverDelayFirst},
-        {L"v1|dynamicIsland|hoverDelayMs|320", static_cast<PageCommand>(static_cast<int>(PageCommand::IslandHoverDelayFirst)+220)},
-        {L"v1|dynamicIsland|hoverDelayMs|1000", PageCommand::IslandHoverDelayLast},
+        {L"v1|dynamicIsland|hoverDelayMs|0", PageCommand::IslandHoverDelayFirst},
+        {L"v1|dynamicIsland|hoverDelayMs|150", static_cast<PageCommand>(static_cast<int>(PageCommand::IslandHoverDelayFirst)+150)},
+        {L"v1|dynamicIsland|hoverDelayMs|500", PageCommand::IslandHoverDelayLast},
         {L"v1|dynamicIsland|animationSpeed|slow", PageCommand::IslandAnimationSlow},
         {L"v1|dynamicIsland|animationSpeed|normal", PageCommand::IslandAnimationNormal},
         {L"v1|dynamicIsland|animationSpeed|fast", PageCommand::IslandAnimationFast},
@@ -166,7 +166,7 @@ void TestExactVersionedCommands() {
         Expect(ParsePageCommand(std::wstring(item.first) + L"|extra") == PageCommand::Invalid,
                "dynamic island material command still rejects trailing fields");
     }
-    for(const auto* message:{L"v1|dynamicIsland|hoverDelayMs|99",L"v1|dynamicIsland|hoverDelayMs|1001",
+    for(const auto* message:{L"v1|dynamicIsland|hoverDelayMs|-1",L"v1|dynamicIsland|hoverDelayMs|501",
         L"v1|dynamicIsland|hoverDelayMs|0100",L"v1|dynamicIsland|hoverDelayMs|100.0",L"v1|dynamicIsland|hoverDelayMs|+100",
         L"v1|dynamicIsland|hoverDelayMs|-100",L"v1|dynamicIsland|animationSpeed|Slow",L"v1|dynamicIsland|bounce|large"})
         Expect(ParsePageCommand(message)==PageCommand::Invalid,"invalid island animation preferences rejected");

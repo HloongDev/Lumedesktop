@@ -19,6 +19,9 @@ public:
     // The liquid glass settings of one scope (LumeMaterialParameters::studioScope),
     // for the surfaces attached now and later. Null restores the defaults. Any thread.
     static void SetStudioSettings(uint32_t scope,const LumeStudioSettings*);
+    // Process-wide power state hint: freeze glass workers during lock/fullscreen game
+    // and optionally trim shared DXGI/VRAM buffers when idle.
+    static void SetPowerState(bool frozen,bool trimNow=false);
 private:
     HMODULE module_=nullptr;
     LumeMaterialHandle handle_=0;

@@ -13,7 +13,12 @@ void EnsureTrayProxyStarted();
 // Prunes destroyed windows automatically; zero Explorer UI interaction.
 std::vector<TrayOverflowItem> SnapshotTrayProxyItems();
 
-// Dispatches a native left-click or right-click directly to the tray app's
-// owner HWND without ever opening Explorer's native overflow popup.
-bool DispatchTrayItemClick(const TrayOverflowItem& item, bool rightClick, POINT screenPos);
+// Dismisses any lingering third-party native tray popup menu (#32768 or Qt
+// popup windows) so switching icons never leaves overlapping menus behind.
+void DismissActiveNativeTrayPopup();
+
+// Dispatches a native left-click, double-click, or right-click directly to the
+// tray app's owner HWND without ever opening Explorer's native overflow popup.
+bool DispatchTrayItemClick(const TrayOverflowItem& item, bool rightClick, POINT screenPos,
+                           bool doubleClick = false);
 }  // namespace lume::platform::windows::control_center

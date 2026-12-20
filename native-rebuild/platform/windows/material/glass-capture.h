@@ -409,9 +409,9 @@ public:
   // therefore leak on each use, so idle streams are kept for reuse: up to
   // kIdleKeepMs and kIdleKeepMax streams, oldest closed first. An idle stream
   // costs its two pool buffers until closed; that cost is bounded.
-  bool Prune() {
-    constexpr ULONGLONG kIdleKeepMs = 60000;
-    constexpr size_t kIdleKeepMax = 4;
+  bool Prune(bool aggressive = false) {
+    const ULONGLONG kIdleKeepMs = aggressive ? 0 : 15000;
+    const size_t kIdleKeepMax = aggressive ? 0 : 2;
     std::lock_guard<std::mutex> lock(mutex_);
     const auto now = GetTickCount64();
     bool closed = false;

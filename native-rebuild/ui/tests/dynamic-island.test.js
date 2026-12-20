@@ -318,27 +318,27 @@ test('Island keeps screen model hints in sync when two connected monitors swap i
 
 test('animation commands and snapshots validate their bounds and preserve older hosts',()=>{
   const sent=[],bridge=createBridge({postMessage:message=>sent.push(message)});
-  for(const value of [100,320,1000])assert.ok(bridge.send('dynamicIsland','hoverDelayMs',value));
-  for(const value of [99,1001,NaN,Infinity,300.5,'320',null])assert.equal(bridge.send('dynamicIsland','hoverDelayMs',value),false);
+  for(const value of [0,150,500])assert.ok(bridge.send('dynamicIsland','hoverDelayMs',value));
+  for(const value of [-1,501,NaN,Infinity,150.5,'150',null])assert.equal(bridge.send('dynamicIsland','hoverDelayMs',value),false);
   for(const value of ['slow','normal','fast'])assert.ok(bridge.send('dynamicIsland','animationSpeed',value));
   for(const value of ['subtle','normal','bouncy'])assert.ok(bridge.send('dynamicIsland','bounce',value));
   for(const [key,value] of [['animationSpeed','Slow'],['animationSpeed',1],['bounce','large'],['bounce',true]])assert.equal(bridge.send('dynamicIsland',key,value),false);
   assert.equal(sent.length,9);
-  const animation={hoverDelayMs:320,animationSpeed:'normal',bounce:'normal'};
+  const animation={hoverDelayMs:150,animationSpeed:'normal',bounce:'normal'};
   assert.ok(validHostMessage(snapshot(animation)));
-  assert.ok(validHostMessage(snapshot({...animation,hoverDelayMs:100,animationSpeed:'slow',bounce:'bouncy'})));
-  assert.ok(validHostMessage(snapshot({...animation,hoverDelayMs:1000,animationSpeed:'fast',bounce:'subtle'})));
-  for(const patch of [{hoverDelayMs:99},{hoverDelayMs:1001},{hoverDelayMs:100.1},{hoverDelayMs:'320'},
+  assert.ok(validHostMessage(snapshot({...animation,hoverDelayMs:0,animationSpeed:'slow',bounce:'bouncy'})));
+  assert.ok(validHostMessage(snapshot({...animation,hoverDelayMs:500,animationSpeed:'fast',bounce:'subtle'})));
+  for(const patch of [{hoverDelayMs:-1},{hoverDelayMs:501},{hoverDelayMs:100.1},{hoverDelayMs:'150'},
     {animationSpeed:'quick'},{animationSpeed:1},{bounce:'large'},{bounce:false}])assert.equal(validHostMessage(snapshot({...animation,...patch})),false);
   for(const field of Object.keys(animation)){
     const partial={...animation};delete partial[field];assert.equal(validHostMessage(snapshot(partial)),false);
   }
   const older=reduce(initialState(),{type:'host',message:snapshot()}).dynamicIsland;
-  assert.equal(older.hoverDelayMs,300);assert.equal(older.animationSpeed,'normal');assert.equal(older.bounce,'normal');
+  assert.equal(older.hoverDelayMs,150);assert.equal(older.animationSpeed,'normal');assert.equal(older.bounce,'normal');
 });
 
 test('animation settings follow confirmed saves, retain preferences on failure and render in both languages',()=>{
-  const animation={hoverDelayMs:1000,animationSpeed:'slow',bounce:'bouncy'};
+  const animation={hoverDelayMs:500,animationSpeed:'slow',bounce:'bouncy'};
   let state=reduce(initialState(),{type:'host',message:snapshot()});
   for(const [key,value] of Object.entries(animation)){
     state=reduce(state,{type:'request',scope:'dynamicIsland',key,value});
@@ -351,8 +351,8 @@ test('animation settings follow confirmed saves, retain preferences on failure a
   for(const language of ['zh-CN','en']){
     setLanguage(language);const html=islandPage(state,'home');
     assert.ok(html.indexOf('class="island-animation"')>html.indexOf('class="island-expansion"'));
-    assert.match(html,/data-island-hover-delay type="range" min="100" max="1000" step="50" value="1000"/);
-    assert.match(html,/output for="island-hover-delay">1s/);
+    assert.match(html,/data-island-hover-delay type="range" min="0" max="500" step="50" value="500"/);
+    assert.match(html,/output for="island-hover-delay">0\.5s/);
     assert.match(html,/data-island-preference="animationSpeed" data-value="slow" aria-pressed="true"/);
     assert.match(html,/data-island-preference="bounce" data-value="bouncy" aria-pressed="true"/);
     for(const label of language==='en'?['Animation settings','Hover delay','Expand / collapse speed','Bounce amount','Very slow','Very fast','Subtle','Bouncy']:['动画设置','悬停延迟','展开 / 收缩速度','弹动幅度','非常慢','非常快','轻微','常规','弹动'])assert.ok(html.includes(label));

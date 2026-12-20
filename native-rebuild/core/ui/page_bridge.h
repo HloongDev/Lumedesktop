@@ -132,7 +132,7 @@ enum class PageCommand {
     IslandScreenFirst,
     IslandScreenLast=IslandScreenFirst+64,
     IslandHoverDelayFirst,
-    IslandHoverDelayLast=IslandHoverDelayFirst+900,
+    IslandHoverDelayLast=IslandHoverDelayFirst+500,
     IslandExpandedLayoutFirst,
     IslandExpandedLayoutLast=IslandExpandedLayoutFirst+dynamic_island::ExpandedLayoutMaximum,
     SpectrumEnable, SpectrumDisable, SpectrumReset, SpectrumStylePulse, SpectrumStyleBlocks, SpectrumStyleWaves,

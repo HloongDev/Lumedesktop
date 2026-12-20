@@ -3,7 +3,10 @@
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/lume_resource.h"
 #include "platform/windows/shell_activation.h"
+#include "platform/windows/perf_state.h"
+#include "platform/windows/material/widget_material_runtime.h"
 #include <shellapi.h>
+#include <wtsapi32.h>
 #include <utility>
 namespace lume::platform::windows {
 namespace {
@@ -11,6 +14,23 @@ constexpr UINT kTrayMessage = WM_APP + 41;
 constexpr UINT kLoginMessage = WM_APP + 44;
 constexpr UINT_PTR kHeartbeatTimer = 0x7b5;
 constexpr const wchar_t* kTrayClass = lume::window_ids::TrayClass;
+void RegisterSessionWatch(HWND hwnd, bool enable) noexcept {
+    if (!hwnd) return;
+    HMODULE wts = LoadLibraryExW(L"wtsapi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!wts) return;
+    if (enable) {
+        using RegFn = BOOL(WINAPI*)(HWND, DWORD);
+        if (auto fn = reinterpret_cast<RegFn>(GetProcAddress(wts, "WTSRegisterSessionNotification"))) {
+            fn(hwnd, NOTIFY_FOR_THIS_SESSION);
+        }
+    } else {
+        using UnregFn = BOOL(WINAPI*)(HWND);
+        if (auto fn = reinterpret_cast<UnregFn>(GetProcAddress(wts, "WTSUnRegisterSessionNotification"))) {
+            fn(hwnd);
+        }
+    }
+    FreeLibrary(wts);
+}
 }
 std::optional<TrayAction> MapTrayCommand(UINT command) {
     if (command == 1) return TrayAction::Open;
@@ -57,11 +77,15 @@ bool ApplicationTray::Create(HINSTANCE instance, std::function<void(TrayAction)>
     if (!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return false;
     window_=CreateWindowExW(WS_EX_TOOLWINDOW,kTrayClass,L"Lume background",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,this);
     if (!window_) return false;
+    RegisterSessionWatch(window_, true);
+    perf::RefreshSystemPowerSaver();
+    perf::TouchActivity();
     if(heartbeat_)SetTimer(window_,kHeartbeatTimer,5000,nullptr);
     return AddIcon();
 }
 ApplicationTray::~ApplicationTray() {
     if (!window_) return;
+    RegisterSessionWatch(window_, false);
     NOTIFYICONDATAW icon{}; icon.cbSize=sizeof(icon); icon.hWnd=window_; icon.uID=1;
     Shell_NotifyIconW(NIM_DELETE,&icon); DestroyWindow(window_);
 }
@@ -87,7 +111,36 @@ LRESULT CALLBACK ApplicationTray::WindowProc(HWND hwnd,UINT message,WPARAM wpara
         }
         return 0;
     }
+    if (message == WM_WTSSESSION_CHANGE) {
+        if (wparam == WTS_SESSION_LOCK) {
+            perf::SetSessionLocked(true);
+            WidgetMaterialRuntime::SetPowerState(perf::IsFrozen(), true);
+            perf::TrimProcessWorkingSet();
+        } else if (wparam == WTS_SESSION_UNLOCK) {
+            perf::SetSessionLocked(false);
+            WidgetMaterialRuntime::SetPowerState(perf::IsFrozen(), false);
+        }
+        return 0;
+    }
+    if (message == WM_POWERBROADCAST) {
+        if (wparam == PBT_APMSUSPEND) {
+            perf::SetSessionLocked(true);
+            WidgetMaterialRuntime::SetPowerState(true, true);
+            perf::TrimProcessWorkingSet();
+        } else if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+            perf::SetSessionLocked(false);
+            perf::RefreshSystemPowerSaver();
+            WidgetMaterialRuntime::SetPowerState(perf::IsFrozen(), false);
+        } else if (wparam == PBT_APMPOWERSTATUSCHANGE) {
+            perf::RefreshSystemPowerSaver();
+        }
+        return TRUE;
+    }
     if(message==WM_TIMER&&wparam==kHeartbeatTimer) {
+        if (perf::ConsumeIdleTrimDue(GetTickCount64())) {
+            WidgetMaterialRuntime::SetPowerState(perf::IsFrozen(), true);
+            perf::TrimProcessWorkingSet();
+        }
         if(self->heartbeat_)self->heartbeat_();
         return 0;
     }
