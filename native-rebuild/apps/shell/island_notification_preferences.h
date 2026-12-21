@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace lume::shell {
 struct IslandNotificationSettings {
@@ -24,7 +25,11 @@ struct IslandNotificationSettings {
     int temperatureDropDegrees = 5;
     bool messagesQQ = false;
     bool messagesWeChat = false;
+    bool messagesAllApps = false;
     bool messagePreview = false;
+    int notificationDurationSeconds = 5;
+    std::string notificationSize = "standard";
+    std::vector<std::string> mutedApps{};
     bool updateEnabled = true;
 };
 
@@ -36,6 +41,9 @@ public:
     std::optional<std::wstring> Handle(std::wstring_view);
     std::wstring State() const;
     const IslandNotificationSettings& Snapshot() const { return preferences_; }
+    bool MuteApp(std::string_view app);
+    bool UnmuteApp(std::string_view app);
+    bool ClearMutedApps();
 private:
     void Load();
     bool Commit(const IslandNotificationSettings&);

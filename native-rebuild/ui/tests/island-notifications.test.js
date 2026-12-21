@@ -15,10 +15,14 @@ const legacyPreferences=(values={},offWork=true)=>{
     waterEnabled:true,standEnabled:true,weatherSevere:true,weatherRain:true,weatherTemperatureDrop:true,...values};
   delete p.offWorkStyle;
   delete p.updateEnabled;
+  delete p.messagesAllApps;
+  delete p.notificationDurationSeconds;
+  delete p.notificationSize;
+  delete p.mutedApps;
   if(!offWork){delete p.offWorkEnabled;delete p.offWorkTime;}
   return p;
 };
-const runtime=(values={})=>({islandEnabled:true,care:'off',weather:'off',qq:'disabled',wechat:'disabled',qqRealtime:false,...values});
+const runtime=(values={})=>({islandEnabled:true,care:'off',weather:'off',qq:'disabled',wechat:'disabled',apps:'disabled',qqRealtime:false,...values});
 const connected=(preferences={},fields={})=>snapshot({messagesQQ:true,...preferences},
   {runtime:runtime({qq:'connected',qqRealtime:true}),receiving:true,availability:'ready',...fields});
 
@@ -26,7 +30,9 @@ test('update reminders default on while other notifications remain opt-in',()=>{
   const p=initialState().islandNotifications.preferences;
   for(const [key,value] of Object.entries(p))if(typeof value==='boolean')assert.equal(value,key==='updateEnabled',key);
   assert.equal(p.offWorkTime,'18:00');assert.equal(p.offWorkStyle,'default');
-  assert.equal(Object.keys(p).length,19);
+  assert.equal(p.notificationDurationSeconds,5);assert.equal(p.notificationSize,'standard');
+  assert.deepEqual(p.mutedApps,[]);
+  assert.equal(Object.keys(p).length,23);
   for(const key of ['careEnabled','weatherEnabled','messagesEnabled'])assert.equal(Object.hasOwn(p,key),false);
   assert.ok(validHostMessage(snapshot()));
   assert.equal(validIslandNotificationState(snapshot({}, {receiving:true})),false);
@@ -39,8 +45,10 @@ test('legacy eighteen and twenty-field snapshots migrate only effective enabled 
     const source=snapshot({}, {preferences:p});
     assert.equal(Object.keys(p).length,offWork?20:18);assert.ok(validHostMessage(source));
     const state=reduce(initialState(),{type:'host',message:source}),migrated=state.islandNotifications.preferences;
-    assert.equal(state.islandNotificationsStatus,'ready');assert.equal(Object.keys(migrated).length,19);
-    assert.equal(migrated.updateEnabled,true);
+    assert.equal(state.islandNotificationsStatus,'ready');assert.equal(Object.keys(migrated).length,23);
+    assert.equal(migrated.updateEnabled,true);assert.equal(migrated.messagesAllApps,false);
+    assert.equal(migrated.notificationDurationSeconds,5);assert.equal(migrated.notificationSize,'standard');
+    assert.deepEqual(migrated.mutedApps,[]);
     for(const key of ['waterEnabled','standEnabled','sleepEnabled'])assert.equal(migrated[key],careEnabled,key);
     assert.equal(migrated.offWorkEnabled,offWork&&careEnabled);
     assert.equal(migrated.offWorkTime,offWork?'19:15':'18:00');assert.equal(migrated.offWorkStyle,'default');
@@ -99,7 +107,7 @@ test('off-work enable, time and style wait for confirmation and restore confirme
 });
 test('real island route keeps three sections with no title master switches',()=>{
   const page=islandPage(reduce(initialState(),{type:'host',message:snapshot()}),'notifications');
-  for(const text of ['日常关怀','天气','消息通知','喝水','久坐','睡眠','下班','下班时间','QQ','微信','Lume 更新提醒','每 6 小时'])assert.ok(page.includes(text),text);
+  for(const text of ['日常关怀','天气','消息通知','喝水','久坐','睡眠','下班','下班时间','所有应用消息提醒','QQ','微信','Lume 更新提醒','每 6 小时'])assert.ok(page.includes(text),text);
   assert.match(page,/notifications-selected-24.png/);assert.doesNotMatch(page,/data-island-notification-key="(?:careEnabled|weatherEnabled|messagesEnabled)"/);
   assert.doesNotMatch(page,/in-module is-disabled|island-editor__empty|data-island-notifications-reset|in-module-note|in-footnote/);
 });
@@ -167,4 +175,51 @@ test('notification pages omit permission controls and ignore stale access clicks
   state=reduce(state,{type:'host',message:connected({}, {revision:1})});handlers.get('click')(event);
   state=reduce(state,{type:'host',message:snapshot({}, {runtime:runtime(),revision:2})});handlers.get('click')(event);
   assert.equal(sent.length,0);unmount();assert.equal(handlers.size,0);
+});
+test('all-app notifications switch validates, migrates 19-field state, and localizes cleanly',()=>{
+  const prior22={...defaultIslandNotificationPreferences()};
+  delete prior22.mutedApps;
+  assert.ok(validHostMessage(snapshot({}, {preferences:prior22})));
+  const prior20={...prior22};
+  delete prior20.notificationDurationSeconds;delete prior20.notificationSize;
+  assert.ok(validHostMessage(snapshot({}, {preferences:prior20})));
+  const prior19={...prior20};
+  delete prior19.messagesAllApps;
+  assert.ok(validHostMessage(snapshot({}, {preferences:prior19})));
+  const appsListening=snapshot({messagesAllApps:true,notificationDurationSeconds:4,notificationSize:'small',mutedApps:['feishu','discord']},{runtime:runtime({apps:'listening'}),receiving:true,availability:'ready'});
+  assert.ok(validIslandNotificationState(appsListening));
+  assert.equal(validIslandNotificationState(snapshot({messagesAllApps:false},{runtime:runtime({apps:'listening'}),receiving:true,availability:'ready'})),false);
+  const sent=[],bridge=createBridge({postMessage:m=>sent.push(m)});
+  assert.ok(bridge.islandNotifications('set',{key:'messagesAllApps',value:true}));
+  assert.ok(bridge.islandNotifications('set',{key:'notificationDurationSeconds',value:3}));
+  assert.ok(bridge.islandNotifications('set',{key:'notificationSize',value:'large'}));
+  assert.ok(bridge.islandNotifications('preview-banner'));
+  assert.ok(bridge.islandNotifications('unmute-app',{app:'feishu'}));
+  assert.ok(bridge.islandNotifications('clear-muted-apps'));
+  assert.equal(bridge.islandNotifications('preview-banner',{extra:1}),false);
+  assert.equal(bridge.islandNotifications('unmute-app',{app:'BAD APP!'}),false);
+  assert.equal(bridge.islandNotifications('set',{key:'messagesAllApps',value:'yes'}),false);
+  assert.equal(bridge.islandNotifications('set',{key:'notificationDurationSeconds',value:1}),false);
+  assert.equal(bridge.islandNotifications('set',{key:'notificationDurationSeconds',value:16}),false);
+  assert.equal(bridge.islandNotifications('set',{key:'notificationSize',value:'huge'}),false);
+  assert.equal(sent.length,6);
+  const zhPage=islandPage(reduce(initialState(),{type:'host',message:appsListening}),'notifications');
+  assert.ok(zhPage.includes('悬浮时长'));
+  assert.ok(zhPage.includes('弹窗大小'));
+  assert.ok(zhPage.includes('顶部预览一下'));
+  assert.ok(zhPage.includes('已屏蔽的应用'));
+  assert.ok(zhPage.includes('飞书'));
+  assert.ok(zhPage.includes('data-island-notification-unmute="feishu"'));
+  assert.ok(zhPage.includes('data-banner-size="small"'));
+  try{
+    setLanguage('en');
+    const enPage=islandPage(reduce(initialState(),{type:'host',message:appsListening}),'notifications');
+    assert.ok(enPage.includes('All app notifications'));
+    assert.ok(enPage.includes('Display duration'));
+    assert.ok(enPage.includes('Banner size'));
+    assert.ok(enPage.includes('Test on island'));
+    assert.ok(enPage.includes('Muted apps'));
+    assert.ok(enPage.includes('Restore all'));
+    assert.ok(enPage.includes('Listening'));
+  }finally{setLanguage('zh-CN');}
 });

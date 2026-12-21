@@ -9,6 +9,7 @@
 #include "platform/windows/dynamic_island/island_tools_data.h"
 #include "platform/windows/dynamic_island/island_preview.h"
 #include "platform/windows/dynamic_island/notification_receiver.h"
+#include "platform/windows/dynamic_island/notification_icon.h"
 #include "platform/windows/dynamic_island/remote_message_receiver.h"
 #include "platform/windows/dynamic_island/notification_audio.h"
 #include "platform/windows/diagnostics/runtime_log.h"
@@ -35,6 +36,8 @@ struct SavedReminder {
     std::int64_t displayedAt = 0;
     std::string taskId;
     std::uint64_t id = 0;
+    std::string appSource;
+    std::wstring executablePath, appUserModelId;
 };
 struct HistorySourceName {
     std::string_view kind;
@@ -56,6 +59,7 @@ constexpr HistorySourceName HistorySources[] = {
     {"temperature", L"降温", L"Temperature drop"},
     {"qq", L"QQ 通知", L"QQ"},
     {"wechat", L"微信提醒", L"WeChat"},
+    {"app", L"应用通知", L"App"},
 };
 const HistorySourceName* FindHistorySource(std::string_view kind) {
     const auto found = std::find_if(std::begin(HistorySources), std::end(HistorySources),
@@ -129,7 +133,13 @@ struct DynamicIslandSession::Impl {
     IslandReminderScheduler reminderScheduler;
     IslandNotificationReceiver notificationReceiver;
     RemoteIslandMessageReceiver remoteMessageReceiver;
-    struct PendingNotification { IslandNotification notice; std::uint64_t expires=0; bool deferredLogged=false; };
+    struct PendingNotification {
+        IslandNotification notice;
+        std::uint64_t expires = 0;
+        bool deferredLogged = false;
+        std::string appSource;
+        std::wstring executablePath, appUserModelId;
+    };
     std::deque<PendingNotification> pendingNotifications;
     std::optional<RemoteIslandMessage> pendingRemoteMessage;
     std::string lastNotificationRuntime;
@@ -295,7 +305,18 @@ struct DynamicIslandSession::Impl {
             std::string taskId;
             if (const auto target = row.find("taskId"); kind == "todo" && target != row.end() && target->is_string())
                 taskId = BoundedTaskId(target->get_ref<const std::string&>());
-            reminderHistory.push_back({kind, title, body, timestamp, std::move(taskId), ++nextReminderId});
+            std::string appSource;
+            std::wstring exePath, aumid;
+            if (kind == "app") {
+                if (const auto s = row.find("appSource"); s != row.end() && s->is_string() && s->get_ref<const std::string&>().size() <= 64)
+                    appSource = s->get_ref<const std::string&>();
+                if (const auto e = row.find("executablePath"); e != row.end() && e->is_string() && e->get_ref<const std::string&>().size() <= 512)
+                    exePath = lume::text::Wide(e->get_ref<const std::string&>());
+                if (const auto a = row.find("appUserModelId"); a != row.end() && a->is_string() && a->get_ref<const std::string&>().size() <= 256)
+                    aumid = lume::text::Wide(a->get_ref<const std::string&>());
+            }
+            reminderHistory.push_back({kind, title, body, timestamp, std::move(taskId), ++nextReminderId,
+                std::move(appSource), std::move(exePath), std::move(aumid)});
         }
         if (overLimit) SaveHistory();
     }
@@ -310,6 +331,11 @@ struct DynamicIslandSession::Impl {
             entries.push_back({{"kind", row.kind}, {"title", lume::text::Utf8(row.title)},
                 {"body", lume::text::Utf8(row.body)}, {"displayedAt", row.displayedAt}});
             if (!row.taskId.empty()) entries.back()["taskId"] = row.taskId;
+            if (row.kind == "app") {
+                if (!row.appSource.empty()) entries.back()["appSource"] = row.appSource;
+                if (!row.executablePath.empty()) entries.back()["executablePath"] = lume::text::Utf8(row.executablePath);
+                if (!row.appUserModelId.empty()) entries.back()["appUserModelId"] = lume::text::Utf8(row.appUserModelId);
+            }
         }
         const auto bytes = nlohmann::json{{"version", 1}, {"entries", std::move(entries)}}.dump();
         const auto temporary = path + ".tmp";
@@ -327,7 +353,12 @@ struct DynamicIslandSession::Impl {
         const auto found = FindHistoryEntry(id);
         if (found == reminderHistory.end()) return false;
         const auto kind = found->kind;
-        if (kind == "qq" || kind == "wechat") return notificationReceiver.OpenApp(kind, NotificationOpenOrigin::History);
+        if (kind == "qq" || kind == "wechat") {
+            return notificationReceiver.OpenAppWindow(kind, found->executablePath, 0, found->appUserModelId, NotificationOpenOrigin::History);
+        }
+        if (kind == "app") {
+            return notificationReceiver.OpenAppWindow(found->appSource, found->executablePath, 0, found->appUserModelId, NotificationOpenOrigin::History);
+        }
         if (kind == "todo" && !found->taskId.empty() && options.todos.openTask) {
             const auto taskId = found->taskId;
             options.todos.openTask(taskId);
@@ -374,27 +405,56 @@ struct DynamicIslandSession::Impl {
         EachWindow([&](auto& target) { AttachHistory(target); });
     }
     std::function<void()> RecordWhenShown(std::string kind, std::wstring_view title, std::wstring_view body,
-                                         std::string_view taskId = {}) {
+                                         std::string_view taskId = {},
+                                         std::string appSource = {},
+                                         std::wstring executablePath = {},
+                                         std::wstring appUserModelId = {}) {
         const auto savedTitle = HistoryText(title, 128);
         if (!FindHistorySource(kind) || savedTitle.empty()) return {};
         auto first = std::make_shared<bool>(true);
         return [this, first, kind = std::move(kind), savedTitle, savedBody = HistoryText(body, 512),
-                savedTaskId = BoundedTaskId(taskId)] {
+                savedTaskId = BoundedTaskId(taskId), savedSource = std::move(appSource),
+                savedExe = std::move(executablePath), savedAumid = std::move(appUserModelId)] {
             if (stopped || !std::exchange(*first, false)) return;
             const auto shownAt = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            reminderHistory.push_front({kind, savedTitle, savedBody, shownAt, savedTaskId, ++nextReminderId});
+            reminderHistory.push_front({kind, savedTitle, savedBody, shownAt, savedTaskId, ++nextReminderId,
+                savedSource, savedExe, savedAumid});
             if (reminderHistory.size() > MaxHistoryEntries) reminderHistory.pop_back();
             SaveHistory();
             SyncHistory();
         };
     }
-    bool PresentNotification(IslandNotification notice) {
-        const auto body = notice.icon == "qq" || notice.icon == "wechat" ? std::wstring_view{} : std::wstring_view{notice.body};
-        notice.shown = RecordWhenShown(notice.icon, notice.title, body);
+    bool PresentNotification(IslandNotification notice,
+                             std::string appSource = {},
+                             std::wstring executablePath = {},
+                             std::wstring appUserModelId = {}) {
+        if (notice.coalesceKey != "preview-banner") {
+            const bool suppressBody = notice.icon == "qq" || notice.icon == "wechat" ||
+                (notice.icon == "app" && !notificationPreferences.Snapshot().messagePreview);
+            const auto body = suppressBody ? std::wstring_view{} : std::wstring_view{notice.body};
+            notice.shown = RecordWhenShown(notice.icon, notice.title, body, {},
+                std::move(appSource), std::move(executablePath), std::move(appUserModelId));
+        }
         bool accepted = false;
         EachWindow([&](auto& target) { accepted = target.ShowNotification(notice) || accepted; });
         return accepted;
+    }
+    bool ShowPreviewBanner(unsigned overrideDurationMs = 0) {
+        if (stopped || !prefs.enabled) return false;
+        const auto& p = notificationPreferences.Snapshot();
+        IslandNotification notice;
+        notice.id = "preview-banner:" + std::to_string(Now());
+        notice.title = english ? L"Dynamic Island preview" : L"\u7075\u52a8\u5c9b\u901a\u77e5\u9884\u89c8";
+        notice.body = english ? L"Matches current size, duration, and material"
+                              : L"\u5f53\u524d\u5c3a\u5bf8\u3001\u65f6\u957f\u4e0e\u7075\u52a8\u5c9b\u6750\u8d28\u5b9e\u65f6\u751f\u6548";
+        notice.icon = "lume";
+        notice.coalesceKey = "preview-banner";
+        notice.durationMs = overrideDurationMs
+            ? overrideDurationMs
+            : static_cast<unsigned>(std::clamp(p.notificationDurationSeconds, 2, 15)) * 1000u;
+        notice.activate = [] {};
+        return PresentNotification(std::move(notice));
     }
     bool Expanded() const {
         return window.Expanded()||std::any_of(mirrors.begin(),mirrors.end(),[](const auto& mirror){return mirror->Expanded();});
@@ -418,6 +478,15 @@ struct DynamicIslandSession::Impl {
             value==dynamic_island::ExpandedWidget::Todos||value==dynamic_island::ExpandedWidget::Clock||
             value==dynamic_island::ExpandedWidget::System||value==dynamic_island::ExpandedWidget::Countdown;
     }
+    static IslandNotificationSize ParseNotificationSize(const std::string& value) {
+        if (value == "small") return IslandNotificationSize::Small;
+        if (value == "large") return IslandNotificationSize::Large;
+        return IslandNotificationSize::Standard;
+    }
+    void SyncNotificationSize() {
+        const auto size = ParseNotificationSize(notificationPreferences.Snapshot().notificationSize);
+        EachWindow([size](auto& target) { target.SetNotificationSize(size); });
+    }
     void StopWindows() {analysisVisible=false;mirrors.clear();window.Stop();}
     bool ProjectDisplay(const widget::Preferences& next,const IslandDisplay& value) {
         if(!next.enabled){StopWindows();return true;}
@@ -439,9 +508,11 @@ struct DynamicIslandSession::Impl {
             mirror->SetTodoSource(options.todos);mirrors.push_back(std::move(mirror));
         }
         const auto released=ReleasedDisplay(value);
+        const auto noticeSize=ParseNotificationSize(notificationPreferences.Snapshot().notificationSize);
         for(std::size_t index=0;index<targets.size();++index){
             auto& target=index==0?window:*mirrors[index-1];
             target.SetMonitor(targets[index]);
+            target.SetNotificationSize(noticeSize);
             if(!target.SetDisplay(released)||!target.Start(next,released))return false;
         }
         mirrors.resize(targets.size()-1);
@@ -662,13 +733,13 @@ struct DynamicIslandSession::Impl {
         const bool weather=p.weatherSevere||p.weatherRain||p.weatherTemperatureDrop;
         return {{"islandEnabled",notificationsEnabled},{"care",!care?"off":notificationsEnabled?"active":"island-off"},
             {"weather",!weather?"off":!notificationsEnabled?"island-off":context.weather.available&&!context.weather.failed&&context.weatherAgeMs<=IslandReminderScheduler::MaxWeatherAgeMillis?"active":"waiting"},
-            {"qq",receiver.qq},{"wechat",receiver.wechat},{"qqRealtime",notificationsEnabled&&receiver.qqRealtime}};
+            {"qq",receiver.qq},{"wechat",receiver.wechat},{"apps",receiver.apps},{"qqRealtime",notificationsEnabled&&receiver.qqRealtime}};
     }
     std::wstring NotificationsState(std::wstring_view base={}) const {
         const auto text=base.empty()?notificationPreferences.State():std::wstring(base);
         auto state=nlohmann::json::parse(text);const auto runtime=NotificationRuntime();
         const auto& p=notificationPreferences.Snapshot();
-        const bool receiving=notificationsEnabled&&((p.messagesQQ&&(runtime["qq"]=="connected"||runtime["qq"]=="attention"))||(p.messagesWeChat&&runtime["wechat"]=="listening"));
+        const bool receiving=notificationsEnabled&&((p.messagesQQ&&(runtime["qq"]=="connected"||runtime["qq"]=="attention"))||(p.messagesWeChat&&runtime["wechat"]=="listening")||(p.messagesAllApps&&runtime["apps"]=="listening"));
         state["runtime"]=runtime;state["receiving"]=receiving;state["availability"]=receiving?"ready":"not-connected";
         const auto encoded=state.dump(-1,' ',true);return {encoded.begin(),encoded.end()};
     }
@@ -871,17 +942,19 @@ struct DynamicIslandSession::Impl {
     void SyncNotifications(bool enabled,bool clear=false){
         notificationsEnabled=enabled;
         const auto& p=notificationPreferences.Snapshot();
+        SyncNotificationSize();
         const bool remoteMessages=enabled&&options.remoteMessagesEnabled;
         remoteMessageReceiver.Configure(remoteMessages);
-        SyncNotificationWake(enabled&&(p.messagesQQ||p.messagesWeChat||(p.offWorkEnabled&&p.offWorkStyle=="squidward")||remoteMessages));
-        notificationReceiver.Configure({enabled,p.messagesQQ,p.messagesWeChat,p.messagePreview});
+        SyncNotificationWake(enabled&&(p.messagesQQ||p.messagesWeChat||p.messagesAllApps||(p.offWorkEnabled&&p.offWorkStyle=="squidward")||remoteMessages));
+        notificationReceiver.Configure({enabled,p.messagesQQ,p.messagesWeChat,p.messagePreview,p.messagesAllApps,p.mutedApps});
         if(clear||!enabled)ClearNotifications();
         if(!enabled){auto configured=p;configured.waterEnabled=configured.standEnabled=configured.sleepEnabled=configured.offWorkEnabled=false;
             configured.weatherSevere=configured.weatherRain=configured.weatherTemperatureDrop=false;reminderScheduler.Tick(configured,NotificationContext());}
         else PollNotifications();
         NotifyNotificationRuntime();
     }
-    void QueueNotification(IslandNotification notice,std::uint64_t lifetimeMs=120000){
+    void QueueNotification(IslandNotification notice,std::uint64_t lifetimeMs=120000,
+                           std::string appSource={},std::wstring executablePath={},std::wstring appUserModelId={}){
         pendingNotifications.erase(std::remove_if(pendingNotifications.begin(),pendingNotifications.end(),[&](const auto& entry){
             return entry.notice.id==notice.id||(!notice.coalesceKey.empty()&&entry.notice.coalesceKey==notice.coalesceKey);
         }),pendingNotifications.end());
@@ -891,8 +964,8 @@ struct DynamicIslandSession::Impl {
             else if(!notice.immediate)return;
             else pendingNotifications.pop_back();
         }
-        if(notice.immediate)pendingNotifications.push_front({std::move(notice),Now()+1000});
-        else pendingNotifications.push_back({std::move(notice),Now()+std::max<std::uint64_t>(1000,lifetimeMs)});
+        if(notice.immediate)pendingNotifications.push_front({std::move(notice),Now()+1000,false,std::move(appSource),std::move(executablePath),std::move(appUserModelId)});
+        else pendingNotifications.push_back({std::move(notice),Now()+std::max<std::uint64_t>(1000,lifetimeMs),false,std::move(appSource),std::move(executablePath),std::move(appUserModelId)});
     }
     void PollNotifications(){
         if(stopped)return;
@@ -902,11 +975,13 @@ struct DynamicIslandSession::Impl {
         auto tick=NotificationContext();
         const auto receiverState=notificationReceiver.Snapshot();
         if(((lastReceiverState.qq=="connected"||lastReceiverState.qq=="attention")&&receiverState.qq!="connected"&&receiverState.qq!="attention")||
-            (lastReceiverState.wechat=="listening"&&receiverState.wechat!="listening"))ClearNotifications();
+            (lastReceiverState.wechat=="listening"&&receiverState.wechat!="listening")||
+            (lastReceiverState.apps=="listening"&&receiverState.apps!="listening"))ClearNotifications();
         lastReceiverState=receiverState;
         for(auto& reminder:reminderScheduler.Tick(p,tick)){
             constexpr const char* reminderIcons[]={"water","stand","sleep","severe","rain","temperature","off-work"};
             IslandNotification notice{std::move(reminder.id),std::move(reminder.title),std::move(reminder.body),{},reminderIcons[static_cast<std::size_t>(reminder.kind)]};
+            notice.durationMs=static_cast<unsigned>(std::clamp(p.notificationDurationSeconds,2,15))*1000u;
             if(reminder.kind==IslandReminderKind::OffWork&&reminder.style=="squidward"){
                 auto voice=std::make_shared<ReminderVoice>();voice->playback=options.reminderVoice;voice->level=options.reminderVoiceLevel;
                 voice->position=options.reminderVoicePosition;
@@ -944,12 +1019,74 @@ struct DynamicIslandSession::Impl {
             }
         }
         for(auto& message:notificationReceiver.Drain()){
-            if(message.source=="qq"?!p.messagesQQ:!p.messagesWeChat)continue;
+            const bool isQQ=message.source=="qq";
+            const bool isWechat=message.source=="wechat";
+            if(isQQ?(!p.messagesQQ&&!p.messagesAllApps):isWechat?(!p.messagesWeChat&&!p.messagesAllApps):!p.messagesAllApps)continue;
+            if(IsMutedNotificationApp(message.source,message.executablePath,p.mutedApps))continue;
             const auto source=message.source;
+            const auto exePath=message.executablePath;
+            const auto aumid=message.appUserModelId;
+            const auto targetHwnd=message.hwnd;
+            const auto unreadCount=message.unreadCount;
             diag::Log("island-notifications","received source="+source);
-            if(message.title.empty())message.title=source=="qq"?(english?L"QQ notification":L"QQ 通知"):(english?L"WeChat alert":L"微信提醒");
-            if(message.body.empty())message.body=source=="qq"?(receiverState.qq=="attention"?(english?L"QQ needs your attention. Click to open.":L"QQ 请求你的注意，轻点打开应用"):(english?L"New notification. Click to open QQ.":L"有新通知，轻点打开 QQ")):(english?L"WeChat needs your attention. Click to open.":L"微信请求你的注意，轻点打开应用");
-            QueueNotification({std::move(message.id),std::move(message.title),std::move(message.body),[this,source]{notificationReceiver.OpenApp(source);},source,source});
+            auto unreadBody=[&](const wchar_t* zhAction,const wchar_t* enAction)->std::wstring{
+                if(unreadCount==0)return {};
+                const std::wstring countStr=unreadCount>=100?L"99+":std::to_wstring(unreadCount);
+                if(english){
+                    return countStr+(unreadCount==1?L" unread message. ":L" unread messages. ")+enAction;
+                }
+                return L"\u6709 "+countStr+L" \u6761\u672a\u8bfb\u6d88\u606f\uff0c"+zhAction;
+            };
+            std::wstring displayAppName;
+            if(isQQ){
+                displayAppName=L"QQ";
+                if(message.title.empty())message.title=english?L"QQ notification":L"QQ 通知";
+                if(message.body.empty()){
+                    message.body=unreadBody(L"\u8f7b\u70b9\u6253\u5f00 QQ",L"Click to open QQ.");
+                    if(message.body.empty())message.body=receiverState.qq=="attention"?(english?L"QQ needs your attention. Click to open.":L"QQ 请求你的注意，轻点打开应用"):(english?L"New notification. Click to open QQ.":L"有新通知，轻点打开 QQ");
+                }
+            }else if(isWechat){
+                displayAppName=english?L"WeChat":L"\u5fae\u4fe1";
+                if(message.title.empty())message.title=english?L"WeChat alert":L"微信提醒";
+                if(message.body.empty()){
+                    message.body=unreadBody(L"\u8f7b\u70b9\u6253\u5f00\u5fae\u4fe1",L"Click to open WeChat.");
+                    if(message.body.empty())message.body=english?L"WeChat needs your attention. Click to open.":L"微信请求你的注意，轻点打开应用";
+                }
+            }else{
+                displayAppName=FriendlyAppDisplayName(exePath,{},english);
+                if(message.title.empty())message.title=displayAppName;
+                if(message.title.empty())message.title=english?L"App notification":L"应用提醒";
+                if(message.body.empty()){
+                    message.body=unreadBody(L"\u8f7b\u70b9\u5207\u6362\u5e94\u7528",L"Click to switch.");
+                    if(message.body.empty())message.body=english?L"New message. Click to switch.":L"收到新消息，轻点切换应用";
+                }
+            }
+            if(displayAppName.empty())displayAppName=message.title;
+            IslandNotification notice;
+            notice.id=std::move(message.id);
+            notice.title=std::move(message.title);
+            notice.body=std::move(message.body);
+            notice.icon=(isQQ||isWechat)?source:std::string("app");
+            notice.durationMs=static_cast<unsigned>(std::clamp(p.notificationDurationSeconds,2,15))*1000u;
+            if(!isQQ&&!isWechat){
+                notice.iconBitmap=ExtractAppNotificationIcon(exePath,reinterpret_cast<HWND>(targetHwnd));
+            }
+            notice.coalesceKey=source.size()<=32?source:source.substr(0,32);
+            notice.activate=[this,source,exePath,targetHwnd,aumid]{
+                notificationReceiver.OpenAppWindow(source,exePath,targetHwnd,aumid,NotificationOpenOrigin::Popup);
+            };
+            const std::string muteKey=source.rfind("app:",0)==0?source.substr(4):source;
+            notice.muteAppLabel=english
+                ?(L"Mute alerts from "+displayAppName)
+                :(L"\u4e0d\u518d\u63d0\u9192\u300c"+displayAppName+L"\u300d");
+            notice.muteApp=[this,muteKey]{
+                if(stopped)return;
+                if(notificationPreferences.MuteApp(muteKey)){
+                    SyncNotifications(prefs.enabled,true);
+                    if(options.notify)options.notify(NotificationsState());
+                }
+            };
+            QueueNotification(std::move(notice),120000,source,exePath,aumid);
         }
         const auto now=Now();
         while(!pendingNotifications.empty()&&pendingNotifications.front().expires<=now){
@@ -958,7 +1095,8 @@ struct DynamicIslandSession::Impl {
         }
         if(tick.locked)ClearNotifications();
         else if(!pendingNotifications.empty()){
-            const bool shown=PresentNotification(pendingNotifications.front().notice);
+            auto& front=pendingNotifications.front();
+            const bool shown=PresentNotification(front.notice,front.appSource,front.executablePath,front.appUserModelId);
             if(shown){
                 const auto& notice=pendingNotifications.front().notice;
                 if(notice.icon=="lume"&&notice.id.rfind("lume-message:",0)==0){
@@ -999,10 +1137,21 @@ struct DynamicIslandSession::Impl {
                 auto reply=nlohmann::json::parse(NotificationsState());reply["result"]="applied";reply["saved"]=false;
                 const auto encoded=reply.dump(-1,' ',true);return std::wstring(encoded.begin(),encoded.end());
             }
+            if(action=="preview-banner"){
+                ShowPreviewBanner();
+                return NotificationsState();
+            }
         }
         auto reply=notificationPreferences.Handle(raw);if(!reply)return {};
         const auto result=nlohmann::json::parse(*reply);
-        if(result.value("saved",false)){SyncNotifications(prefs.enabled,true);SyncWeatherConsumer(prefs.enabled);}
+        if(result.value("saved",false)){
+            SyncNotifications(prefs.enabled,true);
+            SyncWeatherConsumer(prefs.enabled);
+            if(prefs.enabled&&command.is_object()&&command.value("action",std::string{})=="set"&&
+               command.value("key",std::string{})=="notificationSize"){
+                ShowPreviewBanner(2500u);
+            }
+        }
         return NotificationsState(*reply);
     }
     const char* LoadStatus()const {
@@ -1343,7 +1492,7 @@ struct DynamicIslandSession::Impl {
     }
     void Open() {if(stopped)return;auto next=prefs;next.enabled=true;if(Commit(next))EachWindow([](auto& target){target.Expand(true);});Notify();}
     void ReleasePreview(){previewRenderer.reset();window.ReleasePreview();previewActive=false;SyncWeatherConsumer(prefs.enabled);}
-    void Shutdown() {if(stopped)return;tools->onChanged={};SetToolsVisible(false);ClearNotifications();notificationReceiver.SetWakeTarget(nullptr,0,0);remoteMessageReceiver.SetWakeTarget(nullptr,0,0);notificationReceiver.Shutdown();remoteMessageReceiver.Shutdown();SyncNotificationWake(false);notificationsEnabled=false;ReleasePreview();EachWindow([](auto& target){target.SetTodoSource({});});StopWindows();SyncWeatherConsumer(false);stopped=true;model.CancelFocus();options.notify={};options.control={};options.openSettings={};options.editWidget={};options.weatherActive={};}
+    void Shutdown() {if(stopped)return;tools->onChanged={};SetToolsVisible(false);ClearNotifications();notificationReceiver.SetWakeTarget(nullptr,0,0);remoteMessageReceiver.SetWakeTarget(nullptr,0,0);notificationReceiver.Shutdown();remoteMessageReceiver.Shutdown();ClearAppNotificationIconCache();SyncNotificationWake(false);notificationsEnabled=false;ReleasePreview();EachWindow([](auto& target){target.SetTodoSource({});});StopWindows();SyncWeatherConsumer(false);stopped=true;model.CancelFocus();options.notify={};options.control={};options.openSettings={};options.editWidget={};options.weatherActive={};}
     ~Impl(){Shutdown();}
 };
 DynamicIslandSession::DynamicIslandSession(HINSTANCE instance,DynamicIslandSessionOptions options,settings::IFileStore* files)
