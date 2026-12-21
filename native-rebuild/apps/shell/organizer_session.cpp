@@ -82,6 +82,23 @@ struct EditorDib {
 };
 std::string PathKey(std::string_view text){return OrganizerPathKey(text);}
 std::wstring Wide(std::string_view text){return OrganizerWide(text);}
+bool IsLaunchableUtf8Path(std::string_view path){
+    const auto endsWith=[&](std::string_view suffix){
+        if(path.size()<=suffix.size())return false;
+        const auto tail=path.substr(path.size()-suffix.size());
+        for(std::size_t i=0;i<suffix.size();++i){
+            char c=tail[i];
+            if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
+            if(c!=suffix[i])return false;
+        }
+        return true;
+    };
+    return endsWith(".lnk")||endsWith(".exe")||endsWith(".url")||endsWith(".com")||
+        endsWith(".bat")||endsWith(".cmd")||endsWith(".appref-ms");
+}
+bool AllLaunchableUtf8Paths(const std::vector<std::string>& paths){
+    return !paths.empty()&&std::all_of(paths.begin(),paths.end(),[](const std::string& p){return IsLaunchableUtf8Path(p);});
+}
 bool ItemHit(OrganizerHit hit){return hit.kind==OrganizerHit::Kind::Item;}
 bool SameHit(OrganizerHit a,OrganizerHit b){return a.kind==b.kind&&a.index==b.index;}
 bool SameShellParent(const std::vector<std::string>& paths){
@@ -370,7 +387,7 @@ struct OrganizerSession::Impl {
             wasFolded=folded;
         }
         void PreviewDrag(OrganizerPoint point){
-            if(!interaction.Dragging()||!InViewport(point))return;
+            if(!interaction.Dragging()||view.filtered||!InViewport(point))return;
             auto natural=view;natural.order.clear();
             const auto b=window.Bounds();
             const auto layout=LayoutOrganizer(static_cast<float>(b.width),static_cast<float>(b.height),*Collection(),natural);
@@ -405,9 +422,42 @@ struct OrganizerSession::Impl {
                 if(found!=c->items.end())view.order.push_back(static_cast<std::size_t>(found-c->items.begin()));
             }
         }
+        bool CanOpenWithPath(const std::string& path){
+            if(path.empty()||IsManagedShellLocationShortcut(path))return false;
+            const auto found=openWithCache.find(path);
+            if(found!=openWithCache.end())return found->second;
+            if(openWithCache.size()>128)openWithCache.clear();
+            return openWithCache[path]=CanApplicationOpenPaths(Wide(path));
+        }
+        std::optional<std::size_t> OpenTargetHitAt(OrganizerPoint p,const std::vector<std::string>& excludedIds){
+            const auto* c=Collection();
+            if(!c||Collapsed()||!InViewport(p))return std::nullopt;
+            auto natural=view;natural.order.clear();
+            const auto b=window.Bounds();
+            const auto layout=LayoutOrganizer(static_cast<float>(b.width),static_cast<float>(b.height),*c,natural);
+            for(const auto& cell:layout.cells){
+                if(cell.index>=c->items.size())continue;
+                const auto& r=cell.bounds;
+                const float mx=r.width*.14f,my=r.height*.12f;
+                if(p.x<r.x+mx||p.x>r.x+r.width-mx||p.y<r.y+my||p.y>r.y+r.height-my)continue;
+                const auto& item=c->items[cell.index];
+                if(std::find(excludedIds.begin(),excludedIds.end(),item.id)!=excludedIds.end())return std::nullopt;
+                if(item.kind==organizer::ItemKind::Folder)return std::nullopt;
+                return CanOpenWithPath(item.path)?std::optional<std::size_t>(cell.index):std::nullopt;
+            }
+            return std::nullopt;
+        }
+        bool OpenDroppedWithTarget(std::size_t targetIndex,const std::vector<std::string>& paths){
+            const auto* c=Collection();
+            if(!c||targetIndex>=c->items.size()||paths.empty())return false;
+            std::vector<std::wstring> widePaths;widePaths.reserve(paths.size());
+            for(const auto& itemPath:paths)if(!itemPath.empty())widePaths.push_back(Wide(itemPath));
+            if(widePaths.empty())return false;
+            return OpenPathsWithApplication(Wide(c->items[targetIndex].path),widePaths);
+        }
         void CancelDrag(){
             HideRemoveGhost();
-            interaction.EndDrag();view.order.clear();dragPrimary.clear();dragOriginal.clear();marquee.reset();marqueeBase.clear();
+            interaction.EndDrag();view.order.clear();view.openTarget.reset();dragPrimary.clear();dragOriginal.clear();marquee.reset();marqueeBase.clear();
             pressed.reset();dragging=false;lastClick=0;
             if(GetCapture()==window.Handle())ReleaseCapture();
             window.Paint();
@@ -432,12 +482,21 @@ struct OrganizerSession::Impl {
             externalDrop=feedback.phase!=OrganizerDropFeedback::Phase::Leave&&feedback.supported;
             externalCount=externalDrop?feedback.count:0;
             view.dropTarget=externalDrop;
+            view.openTarget.reset();
             const auto dpi=GetDpiForWindow(window.Handle());const float scale=96.f/(dpi?dpi:96);
             if(externalDrop){
                 pointer=ContentPoint(feedback.point.x*scale,feedback.point.y*scale);
                 const auto b=window.Bounds();const auto* c=Collection();
                 const auto hit=c?HitOrganizer(static_cast<float>(b.width),static_cast<float>(b.height),*c,pointer->x,pointer->y,view):OrganizerHit{};
                 view.dropTab=hit.kind==OrganizerHit::Kind::Tab?std::optional<std::size_t>(hit.index):std::nullopt;
+                const bool forceAdd=(feedback.keyState&MK_SHIFT)!=0;
+                const bool forceOpen=(feedback.keyState&MK_ALT)!=0;
+                if(!Collapsed()&&!view.dropTab&&!feedback.hasShellLocations&&!forceAdd&&(forceOpen||!feedback.allLaunchables)){
+                    if(const auto openIdx=OpenTargetHitAt(*pointer,{})){
+                        view.openTarget=openIdx;
+                        view.dropTarget=false;
+                    }
+                }
                 const auto target=view.dropTab?TabId(*view.dropTab):ContentId();
                 if(Collapsed()||target!=ContentId()){
                     if(!dropHoverPending||dropHoverTarget!=target){
@@ -448,7 +507,7 @@ struct OrganizerSession::Impl {
                 }else{KillTimer(window.Handle(),DropHoverTimer);dropHoverPending=false;dropHoverTarget.clear();}
             }else{
                 KillTimer(window.Handle(),DropHoverTimer);dropHoverPending=false;dropHoverTarget.clear();
-                pointer.reset();view.dropTab.reset();
+                pointer.reset();view.dropTab.reset();view.openTarget.reset();
                 if(dropExpanded){dropExpanded=false;CollapseTemporary();}
             }
             window.Paint();
@@ -524,10 +583,20 @@ struct OrganizerSession::Impl {
                 // Retry registration on the next Configure if OLE refused it.
                 if(dropTarget.Attach(window.Handle(),[this](const auto& feedback){DropFeedback(feedback);},
                     [this](const auto& paths,POINT point){
+                        view.openTarget.reset();
                         const auto dpi=GetDpiForWindow(window.Handle());const float scale=96.f/(dpi?dpi:96);
                         const auto b=window.Bounds();const auto* c=Collection();
                         const auto client=ContentPoint(point.x*scale,point.y*scale);
                         const auto hit=c?HitOrganizer(static_cast<float>(b.width),static_cast<float>(b.height),*c,client.x,client.y,view):OrganizerHit{};
+                        const bool forceAdd=(GetKeyState(VK_SHIFT)&0x8000)!=0;
+                        const bool forceOpen=(GetKeyState(VK_MENU)&0x8000)!=0;
+                        if(hit.kind!=OrganizerHit::Kind::Tab&&!Collapsed()&&!paths.empty()&&!forceAdd&&
+                            (forceOpen||!AllLaunchableUtf8Paths(paths))&&
+                            std::none_of(paths.begin(),paths.end(),IsManagedShellLocationShortcut)){
+                            if(const auto openIdx=OpenTargetHitAt(client,{})){
+                                if(OpenDroppedWithTarget(*openIdx,paths)){window.Paint();return true;}
+                            }
+                        }
                         const auto target=hit.kind==OrganizerHit::Kind::Tab?TabId(hit.index):ContentId();
                         const bool ok=owner.AddPaths(target,paths);
                         if(ok&&owner.exporting)owner.exportDropCollection=target;
@@ -579,6 +648,7 @@ struct OrganizerSession::Impl {
             const auto old=editor;editor=nullptr;
             if(old&&IsWindow(old)){KillTimer(old,EditorCaretTimer);DestroyWindow(old);}
             if(font){DeleteObject(font);font=nullptr;}
+            editorBlack.reset();editorWhite.reset();editorDibWidth=editorDibHeight=0;
             view.titleEditing=false;view.searchEditing=false;composing=false;
             editorDpi=0;editorCaretInterval=0;editorPaintPending=false;editorPainting=false;editorCaretVisible=true;
         }
@@ -591,7 +661,13 @@ struct OrganizerSession::Impl {
             if(!editor||editorPainting)return false;
             RECT rect{};GetClientRect(editor,&rect);const int width=rect.right,height=rect.bottom;
             if(width<=0||height<=0)return false;
-            EditorDib black(width,height),white(width,height);if(!black.pixels||!white.pixels)return false;
+            if(!editorBlack||!editorWhite||editorDibWidth!=width||editorDibHeight!=height){
+                editorBlack=std::make_unique<EditorDib>(width,height);
+                editorWhite=std::make_unique<EditorDib>(width,height);
+                editorDibWidth=width;editorDibHeight=height;
+            }
+            auto& black=*editorBlack;auto& white=*editorWhite;
+            if(!black.pixels||!white.pixels){editorBlack.reset();editorWhite.reset();editorDibWidth=editorDibHeight=0;return false;}
             const bool focused=GetFocus()==editor&&!composing;
             const auto blink=GetCaretBlinkTime();
             const UINT interval=focused&&blink&&blink!=INFINITE?std::max(250u,blink):0;
@@ -1407,7 +1483,7 @@ struct OrganizerSession::Impl {
                         pressed->kind==OrganizerHit::Kind::Tab;
                     if(header&&!Locked()){MoveWindow(hwnd,l);return 0;}
                     if(header){KillTimer(hwnd,TabPressTimer);pressed.reset();ReleaseCapture();return 0;}
-                    if(pressed->kind==OrganizerHit::Kind::Item&&!view.filtered&&!interaction.Dragging()){
+                    if(pressed->kind==OrganizerHit::Kind::Item&&!interaction.Dragging()){
                         dragPrimary=Collection()->items[pressed->index].id;
                         dragOriginal=ItemIds();interaction.BeginDrag(dragOriginal,dragPrimary);SyncSelection();
                         const auto layout=Layout();
@@ -1432,10 +1508,12 @@ struct OrganizerSession::Impl {
                             for(const auto& dragId:ids)
                                 for(const auto& item:c->items)if(item.id==dragId){paths.push_back(Wide(item.path));break;}
                         const auto sourceContent=ContentId();
+                        const std::weak_ptr<bool> guard=alive;
                         PrepareExportImage();
                         CancelDrag();hover.reset();
                         owner.exportDropCollection.reset();owner.exporting=true;
                         const bool removed=owner.drag(hwnd,paths);
+                        if(guard.expired())return 0;
                         owner.exporting=false;
                         const bool returned=owner.exportDropCollection==sourceContent;
                         owner.exportDropCollection.reset();
@@ -1447,10 +1525,25 @@ struct OrganizerSession::Impl {
                         return 0;
                     }
                     HideRemoveGhost();
-                    PreviewDrag(*pointer);hover.reset();window.Paint();return 0;
+                    std::vector<std::string> dragPaths;
+                    const auto& draggedIds=interaction.Dragged();
+                    if(const auto* c=Collection())
+                        for(const auto& dragId:draggedIds)
+                            for(const auto& item:c->items)if(item.id==dragId){dragPaths.push_back(item.path);break;}
+                    const bool forceReorder=(GetKeyState(VK_SHIFT)&0x8000)!=0;
+                    const bool forceOpen=(GetKeyState(VK_MENU)&0x8000)!=0;
+                    std::optional<std::size_t> openIdx;
+                    if(!forceReorder&&!dragPaths.empty()&&(forceOpen||!AllLaunchableUtf8Paths(dragPaths)))
+                        openIdx=OpenTargetHitAt(*pointer,draggedIds);
+                    view.openTarget=openIdx;
+                    if(openIdx)view.order.clear();
+                    else PreviewDrag(*pointer);
+                    hover.reset();window.Paint();return 0;
                 }
                 const auto next=ItemHit(hit)?std::optional<std::size_t>(hit.index):std::nullopt;
-                hover=next;window.Paint();
+                const bool hoverChanged=hover!=next;
+                hover=next;
+                if(hoverChanged||(!Collapsed()&&!reducedMotion&&InViewport(*pointer))||motion.Active())window.Paint();
                 return {};
             }
             if(message==WM_CAPTURECHANGED){
@@ -1471,7 +1564,19 @@ struct OrganizerSession::Impl {
                     const auto ids=interaction.Dragged();CancelDrag();RemoveIds(ids);lastClick=0;return 0;
                 }
                 if(interaction.Dragging()){
-                    pointer=ClientPoint(hwnd,l);PreviewDrag(*pointer);CommitDrag(InViewport(*pointer));lastClick=0;return 0;
+                    pointer=ClientPoint(hwnd,l);
+                    if(view.openTarget){
+                        const auto targetIdx=*view.openTarget;
+                        std::vector<std::string> dragPaths;
+                        const auto ids=interaction.Dragged();
+                        if(const auto* c=Collection())
+                            for(const auto& dragId:ids)
+                                for(const auto& item:c->items)if(item.id==dragId){dragPaths.push_back(item.path);break;}
+                        CancelDrag();
+                        OpenDroppedWithTarget(targetIdx,dragPaths);
+                        lastClick=0;return 0;
+                    }
+                    PreviewDrag(*pointer);CommitDrag(InViewport(*pointer));lastClick=0;return 0;
                 }
                 const auto slot=view.tabInsert;
                 pressed.reset();dragging=false;if(GetCapture()==hwnd)ReleaseCapture();
@@ -1610,9 +1715,13 @@ struct OrganizerSession::Impl {
         float searchRestoreScroll=0;std::map<std::string,float> tabScrollPositions;
         ULONGLONG lastMotionTick=0,lastScrollTick=0;
         HWND editor=nullptr;UINT editorKind=0;WNDPROC editorProcedure=nullptr;HFONT font=nullptr;
+        std::unique_ptr<EditorDib> editorBlack,editorWhite;
+        int editorDibWidth=0,editorDibHeight=0;
+        std::shared_ptr<bool> alive=std::make_shared<bool>(true);
         unsigned editorDpi=0;UINT editorCaretInterval=0;COLORREF editorMatte=0;
         bool editorPaintPending=false,editorPainting=false,editorCaretVisible=true;
         OrganizerIconCache icons{OrganizerIconCache::Loader{},true,MaxOrganizerViewportIconPaths};
+        std::map<std::string,bool> openWithCache;
         bool missingIcons=false,iconRetryArmed=false;unsigned iconRetryChecks=0;
         std::atomic_bool iconUpdatePosted{false};NativeWidgetWindow window;
     };

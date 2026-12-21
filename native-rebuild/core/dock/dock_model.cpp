@@ -118,6 +118,22 @@ std::string FolderKey(const std::string& key) {
     const auto slash = key.find_last_of("\\/");
     return slash == std::string::npos ? std::string{} : key.substr(0, slash);
 }
+std::string FileStemKey(const std::string& key) {
+    const auto slash = key.find_last_of("\\/");
+    std::string name = slash == std::string::npos ? key : key.substr(slash + 1);
+    const auto dot = name.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) name.resize(dot);
+    return name;
+}
+bool GenericWrapperStem(const std::string& stem) {
+    return stem.empty() || stem == "cmd" || stem == "powershell" || stem == "pwsh" ||
+           stem == "wscript" || stem == "cscript" || stem == "conhost" ||
+           stem == "explorer" || stem == "rundll32" || stem == "applicationframehost" ||
+           stem == "msedge_proxy" || stem == "chrome_proxy";
+}
+bool ExecutableKey(const std::string& key) {
+    return EndsWith(key, ".exe") || EndsWith(key, ".com") || EndsWith(key, ".bat") || EndsWith(key, ".cmd");
+}
 // A launcher's UI often runs from a subfolder of its install folder under a
 // different executable name. Only a strictly deeper folder counts, and only
 // for a dedicated install folder: shared folders (a drive root, Program
@@ -498,6 +514,31 @@ std::vector<Item> DockItems(const std::vector<std::string>& pinned, const std::v
             item.running = true;
             item.runningProgram = app.executable;
             break;
+        }
+    }
+    // Secondary match for wrapper/MSIX launchers (e.g. a small launcher exe or
+    // cmd wrapper script whose display/executable stem uniquely matches a
+    // running app's executable stem, such as Claude / ChatGPT / Antigravity).
+    for (auto& item : items) {
+        if (item.kind != Kind::Pinned || item.running) continue;
+        const auto target = pathKey(item.target.empty() ? item.path : item.target);
+        if (!ExecutableKey(target)) continue;
+        std::string wanted = FileStemKey(target);
+        if (GenericWrapperStem(wanted)) wanted = pathKey(item.name);
+        if (GenericWrapperStem(wanted)) continue;
+        const RunningApp* matched = nullptr;
+        bool ambiguous = false;
+        for (const auto& app : running) {
+            const auto key = pathKey(app.executable);
+            if (key.empty() || claimed.count(key) || !ExecutableKey(key)) continue;
+            if (FileStemKey(key) != wanted) continue;
+            if (matched) { ambiguous = true; break; }
+            matched = &app;
+        }
+        if (matched && !ambiguous) {
+            claimed.insert(pathKey(matched->executable));
+            item.running = true;
+            item.runningProgram = matched->executable;
         }
     }
     if (lumeSlot == static_cast<int>(pinned.size())) addLume();

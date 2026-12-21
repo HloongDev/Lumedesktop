@@ -32,8 +32,9 @@ struct OrganizerViewState {
     // While a lifted tab is over its own strip: the slot (0..tabs) it would take.
     std::optional<std::size_t> tabInsert;
     float tabScroll=0;
-    // 另一个收纳正被拖到本标题栏上（合并），或图标正被拖入本收纳。
+    // 另一个收纳正被拖到本标题栏上（合并），或图标正被拖入本收纳，或准备用目标应用打开。
     bool mergeTarget=false,dropTarget=false;
+    std::optional<std::size_t> openTarget;
 };
 struct OrganizerCell {
     std::size_t index=0;

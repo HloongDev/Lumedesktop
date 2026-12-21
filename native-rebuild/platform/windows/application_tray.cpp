@@ -69,7 +69,8 @@ LRESULT CALLBACK ApplicationTray::WindowProc(HWND hwnd,UINT message,WPARAM wpara
     if(message==WM_NCCREATE) SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams));
     auto* self=reinterpret_cast<ApplicationTray*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if (!self) return DefWindowProcW(hwnd,message,wparam,lparam);
-    if (message == RegisterWindowMessageW(L"TaskbarCreated")) { self->AddIcon(); return 0; }
+    static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    if (taskbarCreated && message == taskbarCreated) { self->AddIcon(); return 0; }
     if (message == WM_COPYDATA) {
         if (!self->loginCallback_ || !lparam || self->pendingLogins_.size() >= 4) return 0;
         const auto value = DecodeLoginActivation(*reinterpret_cast<const COPYDATASTRUCT*>(lparam));

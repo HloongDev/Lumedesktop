@@ -283,6 +283,28 @@ bool OpenOrganizerTarget(const std::wstring& target) {
     return true;
 }
 
+bool CanApplicationOpenPaths(const std::wstring& appPath) {
+    return CanApplicationAcceptDroppedPaths(appPath);
+}
+
+bool OpenPathsWithApplication(const std::wstring& appPath, const std::vector<std::wstring>& paths) {
+    if (appPath.empty() || paths.empty()) return false;
+    AllowSetForegroundWindow(ASFW_ANY);
+    try {
+        std::thread([appPath, paths] {
+            try {
+                if (!OpenShellPathsWithApplication(appPath, paths))
+                    diag::Log("organizer", "open-with failed for " + Narrow(appPath));
+            } catch (...) {
+                diag::Log("organizer", "open-with worker threw for " + Narrow(appPath));
+            }
+        }).detach();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 void WarmOrganizerShellContextMenuHost(){shellContextMenuHost.Warm();}
 void StopOrganizerShellContextMenuHost(){shellContextMenuHost.Stop();}
 

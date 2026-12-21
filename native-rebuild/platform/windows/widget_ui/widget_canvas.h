@@ -52,6 +52,7 @@ public:
     // the scoped group; no extra raster surface is created.
     void Scale(float value);
     void Rounded(WidgetRect,float radius,std::uint32_t rgb,float alpha=1);
+    void StrokeRounded(WidgetRect,float radius,std::uint32_t rgb,float alpha=1,float thickness=1);
     void DashedRounded(WidgetRect,float radius,std::uint32_t rgb,float alpha=1,float thickness=1);
     // The ellipse inscribed in the rect.
     void Ellipse(WidgetRect,std::uint32_t rgb,float alpha=1);

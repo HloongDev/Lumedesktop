@@ -122,7 +122,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 			const auto font = id == IDCANCEL || id == IDOK || !state->numericFont ? state->font : state->numericFont;
 			SendMessage(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 			SetWindowTheme(child, L"Explorer", nullptr);
-			if (!lume::platform::windows::direct_write_edit::Attach(child)) return -1;
+			if (!lume::platform::windows::direct_write_edit::Attach(child))
+			{
+				if (state->font) { DeleteObject(state->font); state->font = nullptr; }
+				if (state->numericFont) { DeleteObject(state->numericFont); state->numericFont = nullptr; }
+				return -1;
+			}
 		}
 		SetInteger(state->editX, state->x);
 		SetInteger(state->editY, state->y);

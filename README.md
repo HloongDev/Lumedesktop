@@ -1,4 +1,13 @@
-# Lume Desktop
+# Lume Desktop（社区优化分支 / Unofficial Modified Fork）
+
+> **AGPL-3.0 修改与商标声明（Modified Version & Trademark Notice）**
+>
+> - 本仓库（`AbyssalQuill/Lumedesktop`）是基于上游 [`HloongDev/Lumedesktop`](https://github.com/HloongDev/Lumedesktop)（1.1.7 源码快照 `a0435a7`）创建的**非官方修改分支**，与原项目作者无从属、合作或官方背书关系。
+> - **修改者与修改日期：** `AbyssalQuill`，修改日期 `2026-12-20` 至 `2026-12-21`。完整修改清单与受影响源码文件见 [`MODIFICATIONS.md`](MODIFICATIONS.md) 与 [`CHANGELOG.md`](CHANGELOG.md)。
+> - **开源许可：** 本修改版整体及全部新增/修改代码继续严格按照 **GNU Affero General Public License 第 3 版（AGPL-3.0）** 发布（全文见 [`LICENSE`](LICENSE)），按“现状”提供，不附带任何明示或默示担保（AGPL-3.0 第 15、16 条）。所有原有版权声明及 [`THIRD-PARTY.md`](THIRD-PARTY.md) 第三方许可均完整保留。
+> - **商标条款（AGPL-3.0 第 7 条）：** 本授权不包含使用 “Lume” 名称、标志与图标的权利。本仓库仅用于开源源码托管、学习研究、向上游回馈补丁及个人自编译；如需对外再分发修改后的可执行程序或安装包，必须遵循 AGPL-3.0 第 7 条替换为你自己的名称、标志与图标，并按第 6 条提供对应源代码。
+
+---
 
 这是 Lume Windows 桌面客户端（壁纸、桌面组件、任务栏、Dock、灵动岛、音乐等）的源码。
 本次导出的版本和源码提交写在 [`SOURCE-REVISION.txt`](SOURCE-REVISION.txt)。

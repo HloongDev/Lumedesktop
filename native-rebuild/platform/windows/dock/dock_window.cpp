@@ -35,12 +35,33 @@ constexpr wchar_t GhostClass[] = L"LumeNativeDockDragIcon", PreviewClass[] = L"L
 constexpr UINT_PTR PreviewTimer = 0x7c3;
 constexpr UINT PreviewHoverDelayMs = 500;
 constexpr UINT_PTR PreviewLeaveTimer = 0x7c4;
+constexpr UINT_PTR SpringLoadTimer = 0x7c5;
+constexpr UINT SpringLoadDelayMs = 650;
 constexpr UINT FrameMessage = WM_APP + 0x7c1;
 constexpr UINT PaintMessage = WM_APP + 0x7c3;
-constexpr double MinFrameInterval = 1.0 / 90.0;
-constexpr float DragThreshold = 5, DragLift = 12, DragScale = 1.12f;
+constexpr double MinFrameInterval = 1.0 / 120.0;
+constexpr float DragThreshold = 7, DragLift = 12, DragScale = 1.12f;
 constexpr double RecycleAbsorbSeconds = .210, RecycleSettleSeconds = .200, RecycleStillSeconds = .150;
 constexpr std::uint32_t RecycleAccent = 0x9ee5ff;
+constexpr std::uint32_t OpenWithAccent = 0x6cb8ff;
+bool IsLaunchablePath(std::string_view path) {
+    const auto endsWith = [&](std::string_view suffix) {
+        if (path.size() <= suffix.size()) return false;
+        const auto tail = path.substr(path.size() - suffix.size());
+        for (std::size_t i = 0; i < suffix.size(); ++i) {
+            char c = tail[i];
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (c != suffix[i]) return false;
+        }
+        return true;
+    };
+    return endsWith(".lnk") || endsWith(".exe") || endsWith(".url") ||
+           endsWith(".com") || endsWith(".bat") || endsWith(".cmd") ||
+           endsWith(".appref-ms");
+}
+bool AllLaunchablePaths(const std::vector<std::string>& paths) {
+    return !paths.empty() && std::all_of(paths.begin(), paths.end(), [](const std::string& p) { return IsLaunchablePath(p); });
+}
 // A dragged icon this far (DIPs) beyond the glass is removed when released.
 constexpr float RemoveDistance = 36;
 // A minimized window's thumbnail: at most this share of the icon height, and
@@ -280,6 +301,11 @@ struct DockWindow::Impl {
     std::unique_ptr<WidgetCanvas> ghostCanvas;
     WidgetBitmap ghostBitmap;
     LayeredSurface ghostSurface;
+    std::size_t ghostIndex = None;
+    unsigned ghostDpi = 0;
+    bool ghostRemoving = false, ghostOrganizer = false, ghostPlaced = false;
+    std::shared_ptr<const WidgetBitmap> ghostIcon;
+    bool mouseTracking = false, previewMouseTracking = false;
     bool removing = false, pinningRunning = false;
     // Live DWM thumbnails of minimized windows, drawn on the bar window so the
     // icon layer above can put each program's badge over them.
@@ -288,11 +314,13 @@ struct DockWindow::Impl {
     std::vector<dock::Item> pending;
     bool hasPending = false;
     DockAppearance pendingLook;
-    // External drop: a spring-opened gap at a pinned slot.
+    // External drop: a spring-opened gap at a pinned slot, or an open-with app target.
     std::size_t gapSlot = None, lastGapSlot = 0;
     std::size_t collectTarget = None;
     std::size_t discardTarget = None;  // The Recycle Bin under a dragged Dock icon.
+    std::size_t openTarget = None, openCount = 0, springLoadIndex = None;
     std::string dropCollection;
+    std::string openTargetPath;
     std::string recycleHover;
     struct RecycleVisual {
         std::string target;
@@ -595,7 +623,9 @@ struct DockWindow::Impl {
         if (look.transparent || look.acrylic) { material.Detach(); lastMaterial = {}; }
         const float previousPointerX = pointerX, previousPointerY = pointerY;
         const bool hadPointer = hovering && previousPointerX > -1e8f && previousPointerY > -1e8f;
+        const std::string pressedKey = pressed < items.size() ? Key(items[pressed]) : std::string{};
         pressed = hover = None;
+        ClearOpenTarget();
         HidePreview();
         std::map<std::string, Motion> kept;
         for (const auto& item : items) {
@@ -609,6 +639,11 @@ struct DockWindow::Impl {
             }
         }
         motion = std::move(kept);
+        if (!pressedKey.empty()) {
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                if (Key(items[i]) == pressedKey) { pressed = i; break; }
+            }
+        }
         if (!Position()) {
             // Let the session retry if a monitor/D2D transition temporarily
             // prevents the new surface from being prepared.
@@ -653,6 +688,15 @@ struct DockWindow::Impl {
         recycleHover = std::move(target);
         RequestPaint();
     }
+    void ClearOpenTarget() {
+        if (icons && springLoadIndex != None) KillTimer(icons, SpringLoadTimer);
+        const bool changed = openTarget != None || !openTargetPath.empty();
+        openTarget = None;
+        openCount = 0;
+        springLoadIndex = None;
+        openTargetPath.clear();
+        if (changed) RequestPaint();
+    }
     void CompleteRecycle(const std::string& target, bool success) {
         if (target.empty() || pendingRecycle.target != target) return;
         auto visual = std::exchange(pendingRecycle, {});
@@ -669,21 +713,24 @@ struct DockWindow::Impl {
         const double now = AnimationSeconds();
         const float dt = std::clamp(static_cast<float>(now - lastFrame), .0005f, .05f);
         lastFrame = now;
-        std::vector<dock::Item> rest;
-        for (const auto i : order) rest.push_back(items[i]);
+        const float spacing = Spacing();
         const float pointerRest = layoutX.size() == items.size() ? RestOf(pointerX - barLeft) : -1e9f;
         bool moving = false;
+        float restX = Padding;
         for (std::size_t n = 0; n < order.size(); ++n) {
             const auto i = order[n];
+            const float restW = ItemWidth(items[i]);
+            const float slotCenter = restX + restW * .5f;
+            restX += restW + spacing;
             auto& m = motion[Key(items[i])];
-            const auto slot = Slot(rest, n, Spacing());
             float target = 1;
             if (i == dragged) target = removing ? 0.f : DragScale;
-            else if (hovering && dragged == None && gapSlot == None && items[i].kind != dock::Kind::Separator)
-                target = Magnification(std::abs(pointerRest - (slot.x + slot.width / 2)), Spacing());
+            else if (i == openTarget) target = 1.14f;
+            else if (hovering && dragged == None && gapSlot == None && openTarget == None && items[i].kind != dock::Kind::Separator)
+                target = Magnification(std::abs(pointerRest - slotCenter), spacing);
             moving |= m.scale.Step(target, dt, MagnifyOmega, MagnifyZeta, .0005f, reducedMotion);
             moving |= m.offset.Step(0, dt, SlideOmega, SlideZeta, .05f, reducedMotion);
-            moving |= m.lift.Step(i == dragged ? DragLift : 0.f, dt, SlideOmega, SlideZeta, .05f, reducedMotion);
+            moving |= m.lift.Step(i == dragged ? DragLift : (i == openTarget ? 4.f : 0.f), dt, SlideOmega, SlideZeta, .05f, reducedMotion);
         }
         moving |= gap.Step(gapSlot == None ? 0.f : 1.f, dt, SlideOmega, SlideZeta, .002f, reducedMotion);
         if (recycling.started) {
@@ -713,8 +760,9 @@ struct DockWindow::Impl {
         // headroom stays fully transparent and passes clicks through.
         const auto body = Physical({barLeft, Headroom, barWidth, BarHeight});
         if (look.acrylic) {
+            const double rasterCap = clock.Running() ? 384.0 : 640.0;
             const auto rasterLimit = static_cast<unsigned>(std::clamp(
-                std::ceil(static_cast<double>(Px(std::max(body.width, body.height)))), 1.0, 8192.0));
+                std::ceil(static_cast<double>(Px(std::max(body.width, body.height)))), 1.0, rasterCap));
             PaintAcrylic(*iconCanvas, icons, glass_scope::Dock, body, BarCornerRadius(), &overlayOrigin,
                 0, dpi, rasterLimit);
         } else {
@@ -730,11 +778,12 @@ struct DockWindow::Impl {
         for (const auto i : order) {
             if (i == dragged) continue;
             DrawItem(i);
-            if (i == hover && dragged == None && gapSlot == None && dropCollection.empty() &&
+            if (i == hover && dragged == None && gapSlot == None && dropCollection.empty() && openTarget == None &&
                 items[i].kind != dock::Kind::Separator) labelled = i;
         }
         DrawRecycleInFlight();
-        if (labelled != None && previewIndex == None) DrawLabel(labelled);
+        if (openTarget < items.size()) DrawOpenWithLabel(openTarget);
+        else if (labelled != None && previewIndex == None) DrawLabel(labelled);
         if (dragged != None) PaintGhost();
         if (!iconCanvas->Finish(iconBitmap) || !iconSurface.Present(icons, iconBitmap, &overlayOrigin)) {
             visible = false;
@@ -844,6 +893,10 @@ struct DockWindow::Impl {
                 const float compress = 4.5f * std::sin(settle * 6.2831853f) * (1 - settle);
                 r = RecycleTile(r, -compress);
             }
+        } else if (i == openTarget) {
+            const auto target = RecycleTile(r, 4.f);
+            iconCanvas->Rounded(target, 13, 0x102a46, .68f);
+            iconCanvas->DashedRounded(target, 13, OpenWithAccent, .98f, 1.8f);
         }
         if (item.window) {
             const auto cover = item.kind == dock::Kind::Window && ports.cover ? ports.cover(item) : nullptr;
@@ -1124,7 +1177,7 @@ struct DockWindow::Impl {
         const bool show = !desktopLayer.Covered();
         for (const auto i : order) {
             const auto& item = items[i];
-            if (!item.window || i == dragged) continue;
+            if (!item.window) continue;
             const auto source = reinterpret_cast<HWND>(item.window);
             if (!IsWindow(source)) continue;
             live[item.window] = true;
@@ -1141,7 +1194,7 @@ struct DockWindow::Impl {
             const RECT shown{static_cast<LONG>(std::lround(Px(box.x))) + dx, static_cast<LONG>(std::lround(Px(box.y))) + dy,
                              static_cast<LONG>(std::lround(Px(box.x + box.width))) + dx,
                              static_cast<LONG>(std::lround(Px(box.y + box.height))) + dy};
-            const bool visibleNow = show && !cover && !snapshot && shown.right > shown.left + 1 && shown.bottom > shown.top + 1;
+            const bool visibleNow = show && i != dragged && !cover && !snapshot && shown.right > shown.left + 1 && shown.bottom > shown.top + 1;
             if (visibleNow == t.visible && EqualRect(&shown, &t.shown)) continue;
             DWM_THUMBNAIL_PROPERTIES p{};
             p.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY;
@@ -1238,35 +1291,58 @@ struct DockWindow::Impl {
         return true;
     }
     // The dragged icon under the pointer, with "移除" above it once releasing
-    // would take it off the Dock.
+    // would take it off the Dock. Re-rasterize only when its visual state changes.
     void PaintGhost() {
         if (dragged >= items.size() || !EnsureGhost()) return;
         const auto& item = items[dragged];
         const float size = IconSize * DragScale, labelHeight = 26, labelGap = 8;
         const float width = std::max(size, 88.f), height = labelHeight + labelGap + size;
+        const auto bitmap = Icon(item);
+        const bool isOrganizer = organizerDrop != nullptr;
+        const bool needsRender = !ghostPlaced || ghostIndex != dragged || ghostDpi != dpi ||
+                                 ghostRemoving != removing || ghostOrganizer != isOrganizer || ghostIcon != bitmap;
+        const auto slot = Physical({dragX - grabOffset * DragScale, dragY - grabOffsetY * DragScale, size, size});
+        const float left = slot.x - (width - size) / 2;
+        const float top = slot.y - (labelHeight + labelGap);
+        const POINT origin{overlayOrigin.x + static_cast<LONG>(std::lround(Px(left))),
+                           overlayOrigin.y + static_cast<LONG>(std::lround(Px(top)))};
+        if (!needsRender) {
+            SetWindowPos(ghost, nullptr, origin.x, origin.y, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            return;
+        }
         if (!ghostCanvas->Begin(width, height, dpi)) return;
         const WidgetRect r{(width - size) / 2, labelHeight + labelGap, size, size};
-        if (const auto bitmap = Icon(item)) ghostCanvas->ImageBitmap(bitmap, r, removing ? .8f : 1.f);
+        if (bitmap) ghostCanvas->ImageBitmap(bitmap, r, removing ? .8f : 1.f);
         else ghostCanvas->Rounded(r, size * .22f, 0xffffff, .14f);
-        if (organizerDrop || removing) {
-            const std::wstring label = organizerDrop ? L"添加到收纳" :
+        if (isOrganizer || removing) {
+            const std::wstring label = isOrganizer ? L"添加到收纳" :
                 item.kind == dock::Kind::Running ? L"关闭窗口" : L"移除图标";
             SetWindowTextW(ghost, label.c_str());
             const float labelWidth = ghostCanvas->MeasureText(label, 12) + 22;
             const WidgetRect pill{(width - labelWidth) / 2, 0, labelWidth, labelHeight};
             ghostCanvas->Rounded(pill, 8, 0x1c1c1e, .78f);
             ghostCanvas->Text(label, pill, 12, 0xffffff, .95f, false, WidgetTextAlign::Center);
+        } else {
+            SetWindowTextW(ghost, L"Lume Dock");
         }
         if (!ghostCanvas->Finish(ghostBitmap)) return;
-        const auto slot = Physical({dragX - grabOffset * DragScale, dragY - grabOffsetY * DragScale, size, size});
-        const float left = slot.x - (width - size) / 2;
-        const float top = slot.y - (labelHeight + labelGap);
-        const POINT origin{overlayOrigin.x + static_cast<LONG>(std::lround(Px(left))),
-                           overlayOrigin.y + static_cast<LONG>(std::lround(Px(top)))};
-        if (ghostSurface.Present(ghost, ghostBitmap, &origin) && !IsWindowVisible(ghost))
-            ShowWindow(ghost, SW_SHOWNOACTIVATE);
+        if (ghostSurface.Present(ghost, ghostBitmap, &origin)) {
+            ghostIndex = dragged;
+            ghostDpi = dpi;
+            ghostRemoving = removing;
+            ghostOrganizer = isOrganizer;
+            ghostIcon = bitmap;
+            ghostPlaced = true;
+            if (!IsWindowVisible(ghost)) ShowWindow(ghost, SW_SHOWNOACTIVATE);
+        }
     }
-    void HideGhost() { if (ghost) ShowWindow(ghost, SW_HIDE); }
+    void HideGhost() {
+        ghostPlaced = false;
+        ghostIndex = None;
+        ghostIcon.reset();
+        if (ghost) ShowWindow(ghost, SW_HIDE);
+    }
     // The mirrored portion is cached for the current ratio.
     std::shared_ptr<const WidgetBitmap> Mirror(const std::shared_ptr<const WidgetBitmap>& source) {
         const auto found = mirrors.find(source.get());
@@ -1276,11 +1352,19 @@ struct DockWindow::Impl {
         return result;
     }
     void DrawLabel(std::size_t i) {
+        DrawPillLabel(i, OrganizerWide(items[i].name), 0x1c1c1e, .72f);
+    }
+    void DrawOpenWithLabel(std::size_t i) {
+        std::wstring caption = L"\u7528 " + OrganizerWide(items[i].name) + L" \u6253\u5f00";
+        if (openCount > 1) caption += L" (" + std::to_wstring(openCount) + L" \u9879)";
+        DrawPillLabel(i, std::move(caption), 0x16324f, .92f);
+    }
+    void DrawPillLabel(std::size_t i, std::wstring rawText, std::uint32_t bgRgb, float bgAlpha) {
         const auto& m = motion[Key(items[i])];
         const float size = IconSize * m.scale.value;
         const auto icon = IconRect(i);
-        const float textSpace = Vertical() ? (look.edge == dock::Edge::Left ? SurfaceDepth - icon.x - size : icon.x) - 28 : 220;
-        const auto text = FitText(*iconCanvas, OrganizerWide(items[i].name), std::max(24.f, textSpace), 12);
+        const float textSpace = Vertical() ? (look.edge == dock::Edge::Left ? SurfaceDepth - icon.x - size : icon.x) - 28 : 260;
+        const auto text = FitText(*iconCanvas, std::move(rawText), std::max(24.f, textSpace), 12);
         const float width = iconCanvas->MeasureText(text, 12) + 20, height = 24;
         float x = icon.x + (size - width) / 2, y = icon.y + (size - height) / 2;
         switch (look.edge) {
@@ -1291,8 +1375,22 @@ struct DockWindow::Impl {
         }
         x = std::clamp(x, 0.f, std::max(0.f, (Vertical() ? SurfaceDepth : overlayWidth) - width));
         y = std::clamp(y, 0.f, std::max(0.f, (Vertical() ? overlayWidth : SurfaceDepth) - height));
-        iconCanvas->Rounded({x, y, width, height}, 8, 0x1c1c1e, .72f);
-        iconCanvas->Text(text, {x, y, width, height}, 12, 0xffffff, .95f, false, WidgetTextAlign::Center);
+        iconCanvas->Rounded({x, y, width, height}, 8, bgRgb, bgAlpha);
+        iconCanvas->Text(text, {x, y, width, height}, 12, 0xffffff, .96f, false, WidgetTextAlign::Center);
+    }
+    // Center 68% hit zone of an icon: dropping files/folders here opens them
+    // with the app; dropping in the outer 16% edges or gaps pins them instead.
+    std::size_t HitCenterForOpen(float x, float y) {
+        if (y < Headroom - IconSize * (MaxScale - 1) || y > Headroom + BarHeight || x < barLeft || x > barLeft + barWidth)
+            return None;
+        for (const auto i : order) {
+            if (items[i].kind == dock::Kind::Separator) continue;
+            const float left = barLeft + Visual(i);
+            const float width = ItemWidth(items[i], motion[Key(items[i])].scale.value);
+            const float margin = width * .16f;
+            if (x >= left + margin && x <= left + width - margin) return i;
+        }
+        return None;
     }
     // Animated hit test in icon-layer coordinates.
     std::size_t HitAt(float x, float y) {
@@ -1522,22 +1620,51 @@ struct DockWindow::Impl {
             gapSlot = None;
             dropCollection.clear();
             RecycleHover({});
+            ClearOpenTarget();
             Animate();
             return;
         }
         const auto point = MAKELPARAM(feedback.point.x, feedback.point.y);
-        const float x = Dip(point, false);
-        const auto hit = HitAt(x, Dip(point, true));
+        const float x = Dip(point, false), y = Dip(point, true);
+        const auto hit = HitAt(x, y);
         const bool bin = hit != None && !feedback.hasShellLocations && AcceptsDrop(hit);
         dropCollection = hit != None && (items[hit].kind == dock::Kind::Collection || bin) ? items[hit].path : std::string{};
         RecycleHover(bin ? items[hit].path : std::string{});
         if (!dropCollection.empty()) {
+            ClearOpenTarget();
             gapSlot = hover = None;
             hovering = false;
             HidePreview();
             Animate();
             return;
         }
+        const bool forcePin = (feedback.keyState & MK_SHIFT) != 0;
+        const bool forceOpen = (feedback.keyState & MK_ALT) != 0;
+        const auto centerHit = (!feedback.hasShellLocations && !forcePin && (forceOpen || !feedback.allLaunchables))
+            ? HitCenterForOpen(x, y) : None;
+        if (centerHit != None && CanOpenWith(centerHit)) {
+            const bool targetChanged = openTarget != centerHit || openCount != feedback.count;
+            openTarget = centerHit;
+            openTargetPath = items[centerHit].path;
+            openCount = feedback.count;
+            if (icons && ports.springLoadWindow &&
+                (items[centerHit].running || items[centerHit].kind == dock::Kind::Running || items[centerHit].kind == dock::Kind::Window)) {
+                if (springLoadIndex != centerHit) {
+                    springLoadIndex = centerHit;
+                    SetTimer(icons, SpringLoadTimer, SpringLoadDelayMs, nullptr);
+                }
+            } else if (icons && springLoadIndex != None) {
+                KillTimer(icons, SpringLoadTimer);
+                springLoadIndex = None;
+            }
+            gapSlot = hover = None;
+            hovering = false;
+            HidePreview();
+            if (targetChanged) RequestPaint();
+            Animate();
+            return;
+        }
+        ClearOpenTarget();
         const auto slot = SlotAt(x, None);
         gapSlot = slot;
         if (slot != lastGapSlot) {
@@ -1559,14 +1686,21 @@ struct DockWindow::Impl {
     bool AcceptsDrop(std::size_t index) const {
         return index < items.size() && items[index].kind == dock::Kind::Pinned && ports.acceptsDrop && ports.acceptsDrop(items[index]);
     }
+    bool CanOpenWith(std::size_t index) const {
+        return index < items.size() &&
+               (items[index].kind == dock::Kind::Pinned || items[index].kind == dock::Kind::Running) &&
+               ports.canOpenWith && ports.openWith && ports.canOpenWith(items[index]);
+    }
     bool DropPaths(const std::vector<std::string>& paths, POINT point) {
         const auto position = MAKELPARAM(point.x, point.y);
-        const auto hit = HitAt(Dip(position, false), Dip(position, true));
+        const float x = Dip(position, false), y = Dip(position, true);
+        const auto hit = HitAt(x, y);
         // A shell item is a location to pin, including when it lands over
         // the Recycle Bin. Keep its shared shortcut out of file operations.
         if (hit != None && AcceptsDrop(hit) &&
             std::none_of(paths.begin(), paths.end(), IsManagedShellLocationShortcut)) {
             const auto target = items[hit];  // The port may refresh items.
+            ClearOpenTarget();
             dropCollection.clear(); RecycleHover({}); gapSlot = None; gap = {0, 0}; Animate();
             if (paths.empty() || !ports.dropOnto || !pendingRecycle.target.empty()) return false;
             POINT release = point;
@@ -1580,9 +1714,26 @@ struct DockWindow::Impl {
             return false;
         }
         const auto group = hit != None && items[hit].kind == dock::Kind::Collection ? items[hit].path : std::string{};
+        const bool forcePin = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool forceOpen = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        const auto centerHit = (group.empty() && !paths.empty() && !forcePin &&
+                                (forceOpen || !AllLaunchablePaths(paths)) &&
+                                std::none_of(paths.begin(), paths.end(), IsManagedShellLocationShortcut))
+            ? HitCenterForOpen(x, y) : None;
+        if (centerHit != None && CanOpenWith(centerHit)) {
+            const auto target = items[centerHit];
+            ClearOpenTarget();
+            dropCollection.clear();
+            RecycleHover({});
+            gapSlot = None;
+            gap = {0, 0};
+            Animate();
+            return ports.openWith(paths, target);
+        }
+        ClearOpenTarget();
         dropCollection.clear();
         RecycleHover({});
-        const auto slot = SlotAt(Dip(position, false), None);
+        const auto slot = SlotAt(x, None);
         gapSlot = None;
         // The new icons take the open gap's place, so it closes at once.
         gap = {0, 0};
@@ -1596,6 +1747,7 @@ struct DockWindow::Impl {
         desktopLayer.Stop();
         dragged = pressed = hover = gapSlot = None;
         collectTarget = discardTarget = None; dropCollection.clear();
+        ClearOpenTarget();
         recycleHover.clear();
         pendingRecycle = recycling = {};
         removing = false;
@@ -1606,6 +1758,10 @@ struct DockWindow::Impl {
         previewSurface.Release();
         previewCanvas.reset();
         if (ghost) { auto old = ghost; ghost = nullptr; DestroyWindow(old); }
+        ghostPlaced = false;
+        ghostIndex = None;
+        ghostIcon.reset();
+        mouseTracking = previewMouseTracking = false;
         ghostSurface.Release();
         ghostCanvas.reset();
         clock.Pause();
@@ -1637,7 +1793,13 @@ struct DockWindow::Impl {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
         }
         if (!self) return DefWindowProcW(hwnd, message, w, l);
-        if (message == WM_NCDESTROY) { ForgetAcrylicWindow(hwnd); SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); return DefWindowProcW(hwnd, message, w, l); }
+        if (message == WM_NCDESTROY) {
+            ForgetAcrylicWindow(hwnd);
+            if (hwnd == self->bar) self->ReleaseThumbnails();
+            else if (hwnd == self->preview) self->HidePreview();
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            return DefWindowProcW(hwnd, message, w, l);
+        }
         if (message == WM_MOUSEACTIVATE) {
             // A click on the Dock moves on from a widget lifted over an application.
             if (hwnd == self->icons) desktop_level::Deselect();
@@ -1660,11 +1822,14 @@ struct DockWindow::Impl {
             case WM_MOUSEMOVE: {
                 KillTimer(self->icons, PreviewLeaveTimer);
                 self->previewLeaving = false;
-                TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
-                TrackMouseEvent(&track);
+                if (!self->previewMouseTracking) {
+                    TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
+                    self->previewMouseTracking = TrackMouseEvent(&track) != FALSE;
+                }
                 return 0;
             }
             case WM_MOUSELEAVE:
+                self->previewMouseTracking = false;
                 self->previewLeaving = true;
                 SetTimer(self->icons, PreviewLeaveTimer, 350, nullptr);
                 return 0;
@@ -1711,11 +1876,18 @@ struct DockWindow::Impl {
                 if (!GetCursorPos(&cursor) || !self->ContainsPreviewPoint(cursor)) self->HidePreview();
                 return 0;
             }
+            if (w == SpringLoadTimer) {
+                KillTimer(hwnd, SpringLoadTimer);
+                const auto index = std::exchange(self->springLoadIndex, None);
+                if (index < self->items.size() && self->openTarget == index && self->visible && self->ports.springLoadWindow)
+                    self->ports.springLoadWindow(self->items[index]);
+                return 0;
+            }
             break;
         case WM_CANCELMODE:
             if(self->dragged!=None)self->EndDrag(false);
             self->HidePreview();self->HideGhost();self->hovering=false;self->hover=None;
-            self->dropCollection.clear();self->gapSlot=None;self->RecycleHover({});
+            self->dropCollection.clear();self->gapSlot=None;self->RecycleHover({});self->ClearOpenTarget();
             self->RequestPaint();
             if (!self->recycling.started) self->clock.Pause();
             return 0;
@@ -1751,14 +1923,17 @@ struct DockWindow::Impl {
                 if (self->dragged != None) self->Drag(x, y);
             }
             self->Pointer(x, y);
-            TRACKMOUSEEVENT track{};
-            track.cbSize = sizeof(track);
-            track.dwFlags = TME_LEAVE;
-            track.hwndTrack = hwnd;
-            TrackMouseEvent(&track);
+            if (!self->mouseTracking) {
+                TRACKMOUSEEVENT track{};
+                track.cbSize = sizeof(track);
+                track.dwFlags = TME_LEAVE;
+                track.hwndTrack = hwnd;
+                self->mouseTracking = TrackMouseEvent(&track) != FALSE;
+            }
             return 0;
         }
         case WM_MOUSELEAVE:
+            self->mouseTracking = false;
             if (self->dragged == None) self->Leave();
             return 0;
         case WM_LBUTTONDOWN: {
@@ -1794,7 +1969,11 @@ struct DockWindow::Impl {
             }
             if (GetCapture() == hwnd) ReleaseCapture();
             const auto hit = self->HitAt(self->Dip(l, false), self->Dip(l, true));
-            if (hit != None && hit == pressed && self->ports.activate) self->ports.activate(hit);
+            const bool withinClickSlop =
+                std::abs(GET_X_LPARAM(l) - self->pressPoint.x) <= self->Px(DragThreshold) &&
+                std::abs(GET_Y_LPARAM(l) - self->pressPoint.y) <= self->Px(DragThreshold);
+            if (pressed < self->items.size() && (hit == pressed || withinClickSlop) && self->ports.activate)
+                self->ports.activate(pressed);
             return 0;
         }
         case WM_CAPTURECHANGED:
@@ -1964,6 +2143,9 @@ void DockWindow::RecordAppClick(std::size_t index, const std::string& program) {
     s.animationTargets.RecordClick(key, window, s.AnimationRect(index));
 }
 bool DockWindow::DragHover(POINT screen) {
+    return DragHover(screen, true, false);
+}
+bool DockWindow::DragHover(POINT screen, bool allLaunchables, bool hasShellLocations) {
     auto& s = *impl_;
     if (!s.icons || !s.visible) return false;
     RECT bar{};
@@ -1973,16 +2155,20 @@ bool DockWindow::DragHover(POINT screen) {
     if (!PtInRect(&bar, screen)) { DragLeave(); return false; }
     POINT client = screen;
     ScreenToClient(s.icons, &client);
-    s.DragOver({OrganizerDropFeedback::Phase::Over, client, 1, true});
+    DWORD keyState = 0;
+    if (GetKeyState(VK_SHIFT) & 0x8000) keyState |= MK_SHIFT;
+    if (GetKeyState(VK_MENU) & 0x8000) keyState |= MK_ALT;
+    s.DragOver({OrganizerDropFeedback::Phase::Over, client, 1, true, hasShellLocations, keyState, allLaunchables});
     return true;
 }
 void DockWindow::DragLeave() {
     auto& s = *impl_;
-    if (s.gapSlot == None && s.dropCollection.empty()) return;
+    if (s.gapSlot == None && s.dropCollection.empty() && s.openTarget == None) return;
     s.DragOver({OrganizerDropFeedback::Phase::Leave, {}, 0, false});
 }
 std::size_t DockWindow::DragSlot() const { return impl_->gapSlot; }
 std::string DockWindow::CollectionTarget() const { return impl_->dropCollection; }
+std::string DockWindow::OpenTarget() const { return impl_->openTargetPath; }
 bool DockWindow::DropPathsAt(const std::vector<std::string>& paths, POINT screen) {
     if (!impl_->visible || !impl_->icons) return false;
     ScreenToClient(impl_->icons, &screen);

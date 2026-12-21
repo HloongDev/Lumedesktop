@@ -262,6 +262,9 @@ struct IslandWindow::Impl {
     int pressed = -1, hoverHit = -1;
     POINT pressPoint{};
     bool draggingFile=false;
+    bool mouseTracking=false;
+    LPCWSTR currentCursor=IDC_ARROW;
+    std::shared_ptr<bool> alive=std::make_shared<bool>(true);
     bool homeSelectedExplicitly=false;
     Spring width, height, presence, tuck, shape; // shape: 0 capsule, 1 attached.
     Spring pageFade;  // 0 right after a page change, 1 settled.
@@ -1208,8 +1211,10 @@ struct IslandWindow::Impl {
         if(found==ids.end()){EndToolDrag(false);return;}
         const auto path=tools->files[static_cast<std::size_t>(found-ids.begin())];
         EndToolDrag(false);
+        const std::weak_ptr<bool> guard=alive;
         draggingFile=true;KillTimer(hwnd,CollapseTimer);
         const auto effect=DragPathsOutWithEffect(hwnd,{path},DROPEFFECT_COPY|DROPEFFECT_MOVE|DROPEFFECT_LINK);
+        if(guard.expired())return;
         draggingFile=false;
         if((effect&DROPEFFECT_MOVE)||GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES){
             const auto held=std::find(tools->files.begin(),tools->files.end(),path);
@@ -2153,8 +2158,11 @@ struct IslandWindow::Impl {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         } else {
             SetPropW(hwnd, lume::window_ids::DesktopWidgetProp, reinterpret_cast<HANDLE>(1));
-            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            {
+                desktop_level::PlacementScope placement(hwnd);
+                SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
             desktop_level::Place(hwnd, false);
         }
     }
@@ -2806,6 +2814,8 @@ struct IslandWindow::Impl {
         fileDrop.Detach();
         fileDropAttached=false;
         draggingFile=false;
+        mouseTracking=false;
+        currentCursor=IDC_ARROW;
         fileDragOver=false;fileArrivalAt=-1;arrivingFiles.clear();stagedCount=0;clipboardRetries=0;
         copyFeedback=false;copiedHit=-1;
         automaticActiveUntil=0;quietClipboardSequence=0;
@@ -2990,6 +3000,7 @@ struct IslandWindow::Impl {
                 fileDragOver=true;fileDragCount=static_cast<unsigned>(feedback.count);OpenFileTray();
                 if(changed)Animate();
             },[this](const std::vector<std::string>& paths,POINT){
+                if(draggingFile)return false;
                 std::vector<std::wstring> wide;wide.reserve(std::min<std::size_t>(paths.size(),64));
                 for(std::size_t i=0;i<paths.size()&&i<64;++i)wide.push_back(text::Wide(paths[i]));
                 return StageFiles(wide);
@@ -3109,8 +3120,10 @@ struct IslandWindow::Impl {
             {view.english?L"Copy":L"复制",2,true},
             {view.english?L"Cut":L"剪切",3,true},
             {view.english?L"Remove from tray":L"移出暂存",4,true}};
+        const std::weak_ptr<bool> guard=alive;
         menuOpen=true;KillTimer(hwnd,CollapseTimer);
         const auto chosen=LumeWidgetMenu::ShowItems(hwnd,point,actions,true);
+        if(guard.expired())return;
         menuOpen=false;
         if(index>=tools->files.size())return;
         if(chosen==1)OpenStaged(index);
@@ -3125,7 +3138,10 @@ struct IslandWindow::Impl {
         actions.push_back({view.english?L"Clear file tray":L"清空暂存（不删除文件）",2,!tools->files.empty()});
         for(std::size_t i=0;i<tools->files.size();++i)actions.push_back({std::filesystem::path(tools->files[i]).filename().wstring(),static_cast<UINT>(100+i),true});
         if(tools->files.empty())actions.push_back({view.english?L"Drop files onto the island":L"将文件拖到灵动岛即可暂存",0,false});
-        menuOpen=true;const auto command=LumeWidgetMenu::ShowItems(hwnd,at,actions);menuOpen=false;
+        const std::weak_ptr<bool> guard=alive;
+        menuOpen=true;const auto command=LumeWidgetMenu::ShowItems(hwnd,at,actions);
+        if(guard.expired())return;
+        menuOpen=false;
         if(command==2){tools->files.clear();compactData.files=0;stagedCount=0;SyncFileIcons();NotifyTools();Activity();if(page==IslandPage::Files)Place();else Animate();return;}
         std::vector<std::wstring> chosen;
         if(command==1)chosen=tools->files;
@@ -3275,12 +3291,14 @@ struct IslandWindow::Impl {
         Gdiplus::GdiplusStartupInput input;
         ULONG_PTR token = 0;
         if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return;
+        const std::weak_ptr<bool> guard=alive;
         menuOpen = true;
         KillTimer(hwnd, CollapseTimer);
         const bool frosted = display.material == IslandMaterial::Frosted, none = display.material == IslandMaterial::None;
         const UINT command = LumeWidgetMenu::ShowIsland(hwnd, at, frosted, none, editCountdown, true, Acrylic());
-        menuOpen = false;
         Gdiplus::GdiplusShutdown(token);
+        if (guard.expired()) return;
+        menuOpen = false;
         using dynamic_island::Action;
         switch (command) {
         case 7: if (act) act(Action::MaterialNone); break;
@@ -3329,7 +3347,7 @@ struct IslandWindow::Impl {
         if(message==desktop_level::Message()) {
             self->CheckForeground();
             if(!self->suppressed&&!window_layer::Suppressed(hwnd)) {
-                self->Animate();
+                if(!self->visible)self->Animate();
                 if(!self->AboveApplications()&&IsWindowVisible(hwnd))desktop_level::Place(hwnd,false);
             }
             return 0;
@@ -3489,6 +3507,12 @@ struct IslandWindow::Impl {
             self->pressPoint={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
             if (self->pressed >= 0) SetCapture(hwnd);
             return 0;
+        case WM_SETCURSOR:
+            if (LOWORD(l) == HTCLIENT) {
+                SetCursor(LoadCursorW(nullptr, self->currentCursor));
+                return TRUE;
+            }
+            break;
         case WM_MOUSEMOVE: {
             if((w&MK_LBUTTON)&&GetCapture()==hwnd&&
                ((self->pressed>=ClipboardItemFirst&&self->pressed<ClipboardItemFirst+static_cast<int>(IslandClipboardMaxLimit))||
@@ -3505,28 +3529,33 @@ struct IslandWindow::Impl {
                 if(self->toolDragPage==IslandPage::Files&&!PtInRect(&client,point)){
                     self->DragStagedOutside();return 0;
                 }
-                self->PreviewToolDrag();SetCursor(LoadCursorW(nullptr,IDC_SIZEALL));
+                self->PreviewToolDrag();
+                self->currentCursor=IDC_SIZEALL;
+                SetCursor(LoadCursorW(nullptr,self->currentCursor));
                 if(!self->animating)self->Place();
                 return 0;
             }
             self->Hover(true);
             const auto hit = self->Hit(l);
-            SetCursor(LoadCursorW(nullptr,(hit==150||hit==151||hit==152||hit==HistoryTabHit||hit==HistoryBackHit||
+            self->currentCursor=(hit==150||hit==151||hit==152||hit==HistoryTabHit||hit==HistoryBackHit||
                 (self->page==IslandPage::History&&hit>=HistoryRowHit&&hit<HistoryRowHit+static_cast<int>(self->historyActions.size()))||
                 (hit==400&&self->notice&&self->notice->update)||
                 hit==202||hit==203||hit==204||
                 (hit>=3100&&hit<3232)||(hit>=ClipboardItemFirst&&hit<ClipboardItemFirst+static_cast<int>(IslandClipboardMaxLimit))||
                 (hit>=ClipboardDeleteFirst&&hit<ClipboardDeleteFirst+static_cast<int>(IslandClipboardMaxLimit))||
-                (hit>=WorkspaceEditFirst&&hit<WorkspaceEditFirst+7))?IDC_HAND:IDC_ARROW));
+                (hit>=WorkspaceEditFirst&&hit<WorkspaceEditFirst+7))?IDC_HAND:IDC_ARROW;
+            SetCursor(LoadCursorW(nullptr,self->currentCursor));
             if (self->hoverHit != hit) {
                 self->hoverHit = hit;
                 if (!self->animating) self->Place();
             }
-            TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd, 0};
-            TrackMouseEvent(&tracking);
+            if (!self->mouseTracking) {
+                TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd, 0};
+                self->mouseTracking = TrackMouseEvent(&tracking) != FALSE;
+            }
             return 0;
         }
-        case WM_MOUSELEAVE: self->Hover(false); return 0;
+        case WM_MOUSELEAVE: self->mouseTracking = false; self->Hover(false); return 0;
         case WM_LBUTTONUP: {
             if(self->toolInteraction.Dragging()){
                 self->toolPointer=self->ToolPoint(l);self->PreviewToolDrag();

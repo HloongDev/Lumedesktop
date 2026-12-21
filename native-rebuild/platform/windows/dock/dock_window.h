@@ -71,6 +71,13 @@ struct DockWindowPorts {
     bool publishSlots = true;
     // Queue an internal drop onto the bin. Completion arrives on the Dock UI thread.
     std::function<bool(const dock::Item& source, const dock::Item& bin)> recycleItem;
+    // Application open-with drop target: dropping folders or data files onto an
+    // app icon's center launches the app with those paths instead of pinning.
+    std::function<bool(const dock::Item&)> canOpenWith = {};
+    std::function<bool(const std::vector<std::string>& paths, const dock::Item&)> openWith = {};
+    // Hovering a dragged file over a running app icon raises its window so the
+    // user can drop directly into it (spring-loaded Dock).
+    std::function<void(const dock::Item&)> springLoadWindow = {};
 };
 // The Dock: a glass bar at desktop level, positioned in the primary work
 // area (bottom-centre by default), with a transparent icon layer above it so icons can magnify past the
@@ -123,10 +130,12 @@ public:
     // A drag from another Lume window (the launchpad) over the Dock: opens a gap
     // at the slot under the screen point and returns true while over the bar.
     bool DragHover(POINT screen);
+    bool DragHover(POINT screen, bool allLaunchables, bool hasShellLocations = false);
     void DragLeave();
     // The pinned slot of the open gap, or None when no gap is open.
     std::size_t DragSlot() const;
     std::string CollectionTarget() const;
+    std::string OpenTarget() const;
     bool DropPathsAt(const std::vector<std::string>& paths, POINT screen);
     void CompleteRecycle(const std::string& targetPath, bool recycled);
     // Testing: true while springs are still settling.

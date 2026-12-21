@@ -37,6 +37,9 @@ struct LaunchpadPorts {
     std::function<void(POINT screen)> backgroundContext;
     // The maximize button toggled the full work-area launchpad (persist it).
     std::function<void(bool maximized)> maximized;
+    // Optional entry-aware dragOutside callback so the Dock can preview
+    // open-with vs pinning based on the dragged item's type.
+    std::function<bool(const dock::Entry&, POINT screen)> dragOutsideEntry = {};
 };
 // A paged glass grid above the Dock with a native search box. It springs open
 // from the Dock and fades out on close. Items can be dragged to rearrange,

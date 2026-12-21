@@ -523,7 +523,11 @@ bool CreateEditControls(PickerState* state)
 			Scale(state, logicalW[i]), Scale(state, 34),
 			state->window, (HMENU)(INT_PTR)ids[i], GetModuleHandle(nullptr), nullptr);
 		SendMessage(state->edits[i], WM_SETFONT, (WPARAM)state->editFont, TRUE);
-		if (!lume::platform::windows::direct_write_edit::Attach(state->edits[i])) return false;
+		if (!lume::platform::windows::direct_write_edit::Attach(state->edits[i]))
+		{
+			if (state->editFont) { DeleteObject(state->editFont); state->editFont = nullptr; }
+			return false;
+		}
 		SendMessage(state->edits[i], EM_SETLIMITTEXT, i == 0 ? 7 : 3, 0);
 		SetWindowSubclass(
 			state->edits[i], EditSubclassProc, 1, (DWORD_PTR)state->window);

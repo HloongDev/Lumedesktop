@@ -149,8 +149,10 @@ bool DispatchThroughDesktop(const std::wstring& target) {
     show.lVal = SW_SHOWNORMAL;
     CoAllowSetForegroundWindow(shell.Get(), nullptr);
     const auto result = shell->ShellExecute(file.get(), args, cwd, verb, show);
-    if (FAILED(result))
+    if (FAILED(result)) {
         diag::Log("organizer", "Desktop launch request failed, HRESULT " + std::to_string(result));
+        return false;
+    }
     return true;
 }
 

@@ -50,20 +50,54 @@ bool NoReparse(const std::filesystem::path& path) {
     }
     return true;
 }
-bool HashMatches(const std::filesystem::path& path, const char* expected) {
-    if (!NoReparse(path)) return false;
+struct Sha256Provider {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    DWORD objectSize = 0;
+    std::vector<unsigned char> object;
+    Sha256Provider() {
+        if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) {
+            algorithm = nullptr;
+            return;
+        }
+        DWORD copied = 0;
+        if (BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objectSize),
+                              sizeof(objectSize), &copied, 0) < 0 || !objectSize) {
+            BCryptCloseAlgorithmProvider(algorithm, 0);
+            algorithm = nullptr;
+            return;
+        }
+        object.resize(objectSize);
+    }
+    ~Sha256Provider() {
+        if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+    }
+    bool Valid() const { return algorithm != nullptr; }
+};
+bool NoReparseRelative(const std::filesystem::path& verifiedBase, const std::filesystem::path& relative) {
+    auto current = verifiedBase;
+    for (const auto& component : relative) {
+        if (component == L".." || component == L".") return false;
+        current /= component;
+        const DWORD attributes = GetFileAttributesW(current.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    }
+    return true;
+}
+bool HashMatchesWith(Sha256Provider& provider, const std::filesystem::path& path, const char* expected,
+                     bool baseVerified = false, const std::filesystem::path& verifiedBase = {}) {
+    if (!provider.Valid()) return false;
+    if (baseVerified) {
+        std::error_code ec;
+        const auto rel = path.lexically_relative(verifiedBase);
+        if (rel.empty() || !NoReparseRelative(verifiedBase, rel)) return false;
+    } else if (!NoReparse(path)) return false;
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     if (!input) return false;
     const auto length = input.tellg();
     if (length < 0 || length > 32 * 1024 * 1024) return false;
     input.seekg(0);
-    BCRYPT_ALG_HANDLE algorithm = nullptr; BCRYPT_HASH_HANDLE hash = nullptr;
-    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return false;
-    DWORD size = 0, copied = 0;
-    bool ok = BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&size),
-                               sizeof(size), &copied, 0) >= 0;
-    std::vector<unsigned char> object(ok ? size : 0);
-    if (ok) ok = BCryptCreateHash(algorithm, &hash, object.data(), size, nullptr, 0, 0) >= 0;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    bool ok = BCryptCreateHash(provider.algorithm, &hash, provider.object.data(), provider.objectSize, nullptr, 0, 0) >= 0;
     std::array<char, 65536> bytes{};
     while (ok && input) {
         input.read(bytes.data(), bytes.size());
@@ -75,7 +109,6 @@ bool HashMatches(const std::filesystem::path& path, const char* expected) {
     std::array<unsigned char, 32> digest{};
     if (ok) ok = BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0;
     if (hash) BCryptDestroyHash(hash);
-    BCryptCloseAlgorithmProvider(algorithm, 0);
     if (!ok) return false;
     std::string actual; actual.reserve(64);
     for (const auto value : digest) {
@@ -84,15 +117,17 @@ bool HashMatches(const std::filesystem::path& path, const char* expected) {
     }
     return actual == expected;
 }
-bool StageFile(const std::filesystem::path& source, const std::filesystem::path& target, const char* hash) {
+bool StageFile(Sha256Provider& provider,
+               const std::filesystem::path& verifiedTargetRoot,
+               const std::filesystem::path& source, const std::filesystem::path& target, const char* hash) {
+    if (HashMatchesWith(provider, target, hash, true, verifiedTargetRoot)) return true;
     if (!NoReparse(source) || !NoReparse(target)) return false;
-    if (HashMatches(target, hash)) return true;
     std::error_code error;
     std::filesystem::create_directories(target.parent_path(), error);
     if (error || !NoReparse(target.parent_path())) return false;
     const auto temporary = std::filesystem::path(target.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp");
     if (!NoReparse(temporary) || !CopyFileW(source.c_str(), temporary.c_str(), FALSE)) return false;
-    const bool ok = HashMatches(temporary, hash) &&
+    const bool ok = HashMatchesWith(provider, temporary, hash, false) &&
         MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     if (!ok) DeleteFileW(temporary.c_str());
     return ok;
@@ -100,11 +135,13 @@ bool StageFile(const std::filesystem::path& source, const std::filesystem::path&
 }  // namespace
 taskbar::Error VerifyTaskbarPayload(const std::filesystem::path& root, bool arm64) {
     if (root.empty() || !NoReparse(root)) return taskbar::Error::MissingPayload;
-    if (!HashMatches(root / L"SHA256SUMS.txt", ManifestHash) ||
-        !HashMatches(root / L"settings.json", SettingsHash)) return taskbar::Error::PayloadIntegrity;
+    Sha256Provider provider;
+    if (!provider.Valid()) return taskbar::Error::PayloadIntegrity;
+    if (!HashMatchesWith(provider, root / L"SHA256SUMS.txt", ManifestHash, true, root) ||
+        !HashMatchesWith(provider, root / L"settings.json", SettingsHash, true, root)) return taskbar::Error::PayloadIntegrity;
     for (const auto& file : Files) {
         const auto hash = ExpectedHash(file, arm64);
-        if (hash && !HashMatches(root / (arm64 ? L"arm64" : L"x64") / file.file, hash))
+        if (hash && !HashMatchesWith(provider, root / (arm64 ? L"arm64" : L"x64") / file.file, hash, true, root))
             return taskbar::Error::PayloadIntegrity;
     }
     return taskbar::Error::None;
@@ -113,19 +150,33 @@ taskbar::Error StageTaskbarPayload(const TaskbarPaths& paths, bool arm64,
                                   const std::atomic_bool& cancel,
                                   std::filesystem::path& executable) {
     if (cancel) return taskbar::Error::Cancelled;
-    const auto verified = VerifyTaskbarPayload(paths.payloadRoot, arm64);
-    if (verified != taskbar::Error::None) return verified;
-    if (paths.cacheRoot.empty() || !NoReparse(paths.cacheRoot)) return taskbar::Error::MissingPayload;
+    if (paths.payloadRoot.empty() || !NoReparse(paths.payloadRoot)) return taskbar::Error::MissingPayload;
+    Sha256Provider provider;
+    if (!provider.Valid()) return taskbar::Error::PayloadIntegrity;
+    if (!HashMatchesWith(provider, paths.payloadRoot / L"SHA256SUMS.txt", ManifestHash, true, paths.payloadRoot) ||
+        !HashMatchesWith(provider, paths.payloadRoot / L"settings.json", SettingsHash, true, paths.payloadRoot))
+        return taskbar::Error::PayloadIntegrity;
     const auto architecture = arm64 ? L"arm64" : L"x64";
+    for (const auto& file : Files) {
+        if (cancel) return taskbar::Error::Cancelled;
+        const auto hash = ExpectedHash(file, arm64);
+        if (hash && !HashMatchesWith(provider, paths.payloadRoot / architecture / file.file, hash, true, paths.payloadRoot))
+            return taskbar::Error::PayloadIntegrity;
+    }
+    if (paths.cacheRoot.empty() || !NoReparse(paths.cacheRoot)) return taskbar::Error::MissingPayload;
     const auto destination = paths.cacheRoot / L"2026.1" / architecture;
+    if (!NoReparseRelative(paths.cacheRoot, std::filesystem::path(L"2026.1") / architecture))
+        return taskbar::Error::PayloadIntegrity;
     for (const auto& file : Files) {
         if (cancel) return taskbar::Error::Cancelled;
         const auto hash = ExpectedHash(file, arm64);
         if (!hash) continue;
-        if (!StageFile(paths.payloadRoot / architecture / file.file, destination / file.file,
+        if (!StageFile(provider, paths.cacheRoot,
+                       paths.payloadRoot / architecture / file.file, destination / file.file,
                        hash)) return taskbar::Error::PayloadIntegrity;
     }
-    if (!StageFile(paths.payloadRoot / L"settings.json", destination / L"settings.json", SettingsHash))
+    if (!StageFile(provider, paths.cacheRoot,
+                   paths.payloadRoot / L"settings.json", destination / L"settings.json", SettingsHash))
         return taskbar::Error::PayloadIntegrity;
     executable = destination / L"LumeTaskbarCore.exe";
     return taskbar::Error::None;

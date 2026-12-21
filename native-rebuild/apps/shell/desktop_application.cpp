@@ -95,6 +95,7 @@ WallpaperSessionOptions WallpaperOptions(const DesktopApplicationOptions& option
     std::function<void(std::string,std::string,std::function<void(std::string)>)> authorize) {
     auto wallpaper=options.wallpaperOptions;
     wallpaper.verification=options.verification;
+    wallpaper.deferCatalogCache=options.startHidden&&!options.verification;
     wallpaper.performanceSettings=performanceSettings;
     if(!wallpaper.downloadCompleted)wallpaper.downloadCompleted=std::move(downloaded);
     if(!options.verification)wallpaper.authorizeDownload=std::move(authorize);
@@ -955,34 +956,39 @@ struct DesktopApplication::State {
             if constexpr(std::is_same_v<decltype(target->Shutdown()),bool>)return target->Shutdown();
             else {target->Shutdown();return true;}
         };};
+        const bool deferBg=options.startHidden&&!options.verification;
         // Registration is startup order. Priorities preserve the production
         // teardown order independently of how features are declared below.
+        // Restore core native-desktop chrome first (hide Windows icons/taskbar,
+        // paint Dock & Dynamic Island, launch wallpaper) before secondary widgets.
+        lifecycle.Add({"desktop-icons",200,[this]{const auto t0=GetTickCount64();desktopIcons.Restore();startupDesktopIconsMs=GetTickCount64()-t0;},stop(desktopIcons),[this]{return desktopIcons.Running()||desktopIcons.HasRecovery();}});
+        lifecycle.Add({"taskbar",310,[this]{const auto t0=GetTickCount64();taskbar.Restore();startupTaskbarMs=GetTickCount64()-t0;},stop(taskbar),[this]{return taskbar.HasWork()||(taskbar.Preferences().enabled&&taskbar.Preferences().transparentTaskbar);}});
+        lifecycle.Add({"dock",40,[this]{const auto t0=GetTickCount64();dock.Restore();startupDockMs=GetTickCount64()-t0;},stop(dock),[this]{return dock.Running()||dock.Snapshot().enabled;}});
+        lifecycle.Add({"island",50,[this]{
+            const auto t0=GetTickCount64();
+            const bool english=applicationSettings.Preferences().language=="en";
+            dynamicIsland.SetEnglish(english);TodoSheetWindow::SetEnglish(english);ControlCenterWindow::SetEnglish(english);dynamicIsland.Restore();
+            startupIslandMs=GetTickCount64()-t0;
+        },stop(dynamicIsland),[this]{return dynamicIsland.Running();}});
         lifecycle.Add({"wallpaper",150,start(wallpaper),stop(wallpaper),[this]{return wallpaper.HasWork();}});
         lifecycle.Add({"clock",290,start(clock),stop(clock),[this]{return clock->Running();}});
         lifecycle.Add({"calendar",280,start(calendar),stop(calendar),[this]{return calendar->Running();}});
-        lifecycle.Add({"performance",250,start(performance),stop(performance),[this]{return performance.Handle()!=nullptr;}});
-        lifecycle.Add({"spectrum",260,start(spectrum),stop(spectrum),[this]{return spectrum.Handle()!=nullptr;}});
-        lifecycle.Add({"pomodoro",262,start(pomodoro),stop(pomodoro),[this]{return pomodoro.Handle()!=nullptr;}});
-        lifecycle.Add({"countdown",264,start(countdown),stop(countdown),[this]{return countdown.Handle()!=nullptr;}});
-        lifecycle.Add({"moments",266,start(moments),stop(moments),[this]{return moments.Handle()!=nullptr;}});
-        lifecycle.Add({"almanac",240,start(almanac),stop(almanac),[this]{return almanac.Handle()!=nullptr;}});
-        lifecycle.Add({"today-todo",230,start(todayTodo),stop(todayTodo),[this]{return todayTodo.Handle()!=nullptr;}});
         lifecycle.Add({"weather",220,start(weather),stop(weather),[this]{return weather.Handle()!=nullptr;}});
-        lifecycle.Add({"organizer",210,start(organizer),stop(organizer),[this]{return organizer.Handle()!=nullptr;}});
-        lifecycle.Add({"desktop-icons",200,start(desktopIcons),stop(desktopIcons),[this]{return desktopIcons.Running()||desktopIcons.HasRecovery();}});
-        lifecycle.Add({"taskbar",310,start(taskbar),stop(taskbar),[this]{return taskbar.HasWork()||(taskbar.Preferences().enabled&&taskbar.Preferences().transparentTaskbar);}});
-        lifecycle.Add({"minimize",300,[this]{if(options.minimizeVisible)minimize.Restore();},stop(minimize),[this]{return minimize.Running();}});
-        lifecycle.Add({"radial",30,[this]{if(options.radialVisible)radial.Restore();},stop(radial),[this]{return radial.Running();}});
-        lifecycle.Add({"dock",40,start(dock),stop(dock),[this]{return dock.Running()||dock.Snapshot().enabled;}});
-        lifecycle.Add({"island",50,[this]{
-            const bool english=applicationSettings.Preferences().language=="en";
-            dynamicIsland.SetEnglish(english);TodoSheetWindow::SetEnglish(english);ControlCenterWindow::SetEnglish(english);dynamicIsland.Restore();
-        },stop(dynamicIsland),[this]{return dynamicIsland.Running();}});
+        lifecycle.Add({"almanac",240,start(almanac),stop(almanac),[this]{return almanac.Handle()!=nullptr;}});
+        lifecycle.Add({"countdown",264,start(countdown),stop(countdown),[this]{return countdown.Handle()!=nullptr;}});
+        lifecycle.Add({"pomodoro",262,start(pomodoro),stop(pomodoro),[this]{return pomodoro.Handle()!=nullptr;}});
         lifecycle.Add({"music-desktop",70,[this]{if(!options.musicDesktop.path.empty()){musicDesktop.Restore();RestoreMusicDesktopExtras();}},
             [this]{for(auto& extra:musicDesktopExtras)if(extra)extra->Shutdown();musicDesktop.Shutdown();return true;},[this]{return musicDesktop.Running();}});
+        lifecycle.Add({"performance",250,start(performance),stop(performance),[this]{return performance.Handle()!=nullptr;}});
+        lifecycle.Add({"spectrum",260,start(spectrum),stop(spectrum),[this]{return spectrum.Handle()!=nullptr;}});
+        lifecycle.Add({"moments",266,start(moments),stop(moments),[this]{return moments.Handle()!=nullptr;}});
+        lifecycle.Add({"today-todo",230,start(todayTodo),stop(todayTodo),[this]{return todayTodo.Handle()!=nullptr;}});
+        lifecycle.Add({"organizer",210,start(organizer),stop(organizer),[this]{return organizer.Handle()!=nullptr;}});
+        lifecycle.Add({"minimize",300,[this]{if(options.minimizeVisible)minimize.Restore();},stop(minimize),[this]{return minimize.Running();}});
+        lifecycle.Add({"radial",30,[this]{if(options.radialVisible)radial.Restore();},stop(radial),[this]{return radial.Running();}});
         lifecycle.Add({"notes",60,[this]{if(options.notesVisible)notes.Restore();},stop(notes),[this]{return notes.Active();}});
-        lifecycle.Add({"application-settings",142,start(applicationSettings),stop(applicationSettings),[this]{return applicationSettings.HasWork();}});
-        lifecycle.Add({"account",143,start(account),stop(account),[this]{return account.HasWork();}});
+        lifecycle.Add({"application-settings",142,[this,deferBg]{if(!deferBg)applicationSettings.Restore();},stop(applicationSettings),[this]{return applicationSettings.HasWork();}});
+        lifecycle.Add({"account",143,[this,deferBg]{if(!deferBg)account.Restore();},stop(account),[this]{return account.HasWork();}});
         lifecycle.Add({"diagnostic-jobs",10,{},stop(diagnosticJobs),{}});
         lifecycle.Add({"material-permission",20,{},[this]{materialPermission.Cancel();return true;},{}});
         if(BuiltInMusicEnabled()) {
@@ -1393,9 +1399,46 @@ struct DesktopApplication::State {
             minimize.Apply(*minimizePreferences);Wake();
         }
     }
+    inline static State* deferredStartupOwner=nullptr;
+    static void CALLBACK DeferredStartupTick(HWND,UINT,UINT_PTR timer,DWORD){
+        KillTimer(nullptr,timer);
+        if(auto* self=deferredStartupOwner){
+            self->deferredStartupTimer=0;
+            self->RunDeferredStartup();
+        }
+    }
+    void RunDeferredStartup(){
+        if(!deferredStartupPending)return;
+        deferredStartupPending=false;
+        if(deferredStartupTimer){KillTimer(nullptr,deferredStartupTimer);deferredStartupTimer=0;}
+        if(exiting)return;
+        applicationSettings.Restore();
+        account.Restore();
+        updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");
+        updateNotifications.Start();
+        if(diagnosticTray&&!options.verification)StartDiagnosticJob(DiagnosticJob::StartupCheck,{});
+        if(!options.verification){
+            try{
+                std::thread([]{
+                    try {
+                        const auto system=lume::shell::DescribeSystem();
+                        lume::platform::windows::diag::Log("app","environment "+nlohmann::json{{"windows",system["windows"]},{"gpus",system["hardware"]["gpus"]},
+                            {"displays",system["displays"]},{"appearance",system["appearance"]},{"shell",system["shell"]}}.dump(-1,' ',false,nlohmann::json::error_handler_t::replace));
+                    } catch(...) {}
+                }).detach();
+            }catch(...){}
+            if(!options.applicationSettings.dataDirectory.empty()){
+                const auto directory=std::filesystem::u8path(options.applicationSettings.dataDirectory);
+                try{
+                    std::thread([directory]{lume::platform::windows::RemoveRetiredFoliaCache(directory);}).detach();
+                }catch(...){}
+            }
+        }
+    }
     int Run(){
         if(ran)return 1;
         ran=true;thread=GetCurrentThreadId();MSG queue{};PeekMessageW(&queue,nullptr,WM_USER,WM_USER,PM_NOREMOVE);
+        const auto runStartedAt=GetTickCount64();
         externalMusicOwner=this;
         const UINT_PTR externalMusicTimer=options.verification?0:SetTimer(nullptr,0,1000,&ExternalMusicTick);
         struct StopExternalMusic{UINT_PTR timer;~StopExternalMusic(){if(timer)KillTimer(nullptr,timer);externalMusicOwner=nullptr;}} stopExternalMusic{externalMusicTimer};
@@ -1418,13 +1461,18 @@ struct DesktopApplication::State {
                 " topmost="+std::to_string((GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0)+
                 " visible="+std::to_string(IsWindowVisible(window)!=FALSE));
         };
+        const auto restoreStartedAt=GetTickCount64();
         lifecycle.Restore();
+        const auto restoreFinishedAt=GetTickCount64();
+        // Drop any startup priority boost as soon as the desktop chrome and
+        // widgets have been restored.
+        if(!options.verification && GetPriorityClass(GetCurrentProcess())==ABOVE_NORMAL_PRIORITY_CLASS)
+            SetPriorityClass(GetCurrentProcess(),NORMAL_PRIORITY_CLASS);
         // Capture initial state only when the diagnostics feature is enabled.
         if constexpr(diagnostics::FeatureEnabled)for(const auto& snapshot:{clock.State(),calendar.State(),performance.State(),spectrum.State(),
             almanac.State(),todayTodo.State(),weather.State(),organizer.State(),dock.State(),desktopIcons.State(),
             taskbar.State(),minimize.State(),wallpaper.State(),applicationSettings.State()})
             RecordDiagnosticMessage(Utf8(snapshot));
-        updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");updateNotifications.Start();
         reminders.UpdateAppearance(Appearance());remindersStarted=true;reminders.Start();
         // Restack desktop widgets when Explorer replaces the desktop host after
         // they were shown (late desktop at boot, wallpaper WorkerW, Explorer restart).
@@ -1435,8 +1483,29 @@ struct DesktopApplication::State {
         diagnosticTray=trayAvailable?&tray:nullptr;
         // The tray window lives on this UI thread: it answers the hang probe.
         if(trayAvailable&&!options.verification)lume::platform::windows::diag::StartHangWatch(tray.Window());
-        if(trayAvailable&&!options.verification)StartDiagnosticJob(DiagnosticJob::StartupCheck,{});
+        const bool deferBg=options.startHidden&&!options.verification;
+        deferredStartupOwner=this;
+        struct StopDeferredStartup{State* self;~StopDeferredStartup(){if(self->deferredStartupTimer){KillTimer(nullptr,self->deferredStartupTimer);self->deferredStartupTimer=0;}deferredStartupOwner=nullptr;}} stopDeferredStartup{this};
+        if(deferBg){
+            deferredStartupPending=true;
+            deferredStartupTimer=SetTimer(nullptr,0,2500,&DeferredStartupTick);
+            if(!deferredStartupTimer)RunDeferredStartup();
+        }else{
+            updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");updateNotifications.Start();
+            if(trayAvailable&&!options.verification)StartDiagnosticJob(DiagnosticJob::StartupCheck,{});
+        }
+        if(!options.verification){
+            lume::platform::windows::diag::Log("startup-timing",
+                "ctor=" + std::to_string(runStartedAt>=constructedAt?runStartedAt-constructedAt:0) + "ms"
+                " restore=" + std::to_string(restoreFinishedAt-restoreStartedAt) + "ms"
+                " icons=" + std::to_string(startupDesktopIconsMs) + "ms"
+                " taskbarDispatch=" + std::to_string(startupTaskbarMs) + "ms"
+                " dock=" + std::to_string(startupDockMs) + "ms"
+                " island=" + std::to_string(startupIslandMs) + "ms"
+                " desktopReady=" + std::to_string(GetTickCount64()-constructedAt) + "ms");
+        }
         if(!options.initialLoginCallback.empty()) {
+            RunDeferredStartup();
             account.HandleCallback(options.initialLoginCallback);
             options.initialLoginCallback.clear();Open(ManagerPage::Account);
         }
@@ -1444,6 +1513,7 @@ struct DesktopApplication::State {
         bool showManager=!options.startHidden||opening;
         do {
             if(showManager) {
+                RunDeferredStartup();
                 opening=false;visible=true;ready=false;dock.Refresh();
                 window.SetInterfaceScale(applicationSettings.Preferences().interfaceScale);
                 result=window.Run(instance,[this](ui::PageCommand command){Dispatch(command);return std::wstring{};},options.verification,options.readyScript);
@@ -1479,6 +1549,7 @@ struct DesktopApplication::State {
         if(!lifecycle.Shutdown())result=1;
         diagnosticTray=nullptr;thread=0;CoUninitialize();return result;
     }
+    ULONGLONG constructedAt=GetTickCount64();
     HINSTANCE instance;
     DesktopApplicationOptions options;
     // Before every session: their windows attach with these settings.
@@ -1565,6 +1636,9 @@ struct DesktopApplication::State {
     bool desiredGameIdle=false,appliedGameIdle=false,managerCovered=false;
     bool visible=false,ready=false,opening=false,exiting=false,ran=false,awaitingQuit=false,remindersStarted=false;
     bool islandWeatherConsumer=false,calendarWeatherConsumer=false;
+    bool deferredStartupPending=false;
+    UINT_PTR deferredStartupTimer=0;
+    ULONGLONG startupDesktopIconsMs=0,startupTaskbarMs=0,startupDockMs=0,startupIslandMs=0;
     std::map<std::string,std::string> tracedStates;
     DiagnosticJobSession diagnosticJobs;
     DesktopServiceLifecycle lifecycle;
@@ -1607,17 +1681,28 @@ int RunDesktopApplication(HINSTANCE instance){
         lume::platform::windows::diag::Initialize(std::filesystem::u8path(dataRoot)/L"Diagnostics");
     lume::platform::windows::diag::InstallCrashHandler();
     if(!dataMoveError.empty())lume::platform::windows::diag::Log("app","data directory: "+dataMoveError);
+    // Temporarily elevate process priority while restoring the desktop chrome
+    // at sign-in so Lume wins CPU/I/O contention against background updaters;
+    // Run() restores NORMAL_PRIORITY_CLASS right after lifecycle.Restore().
+    if(launch.kind==lume::platform::windows::ShellLaunchKind::TrayOnly) {
+        const auto currentPriority=GetPriorityClass(GetCurrentProcess());
+        if(currentPriority==NORMAL_PRIORITY_CLASS||currentPriority==BELOW_NORMAL_PRIORITY_CLASS)
+            SetPriorityClass(GetCurrentProcess(),ABOVE_NORMAL_PRIORITY_CLASS);
+    }
     lume::platform::windows::diag::Log("app",std::string("Lume ")+lume::application_settings::CurrentVersion+" started"+
         (launch.kind==lume::platform::windows::ShellLaunchKind::TrayOnly?" at sign-in (tray only)":"")+", pid "+std::to_string(GetCurrentProcessId()));
-    // The environment once per run, off the startup path.
-    std::thread([]{
-        try {
-            const auto system=lume::shell::DescribeSystem();
-            lume::platform::windows::diag::Log("app","environment "+nlohmann::json{{"windows",system["windows"]},{"gpus",system["hardware"]["gpus"]},
-                {"displays",system["displays"]},{"appearance",system["appearance"]},{"shell",system["shell"]}}.dump(-1,' ',false,nlohmann::json::error_handler_t::replace));
-        } catch(...) {}
-    }).detach();
     options.startHidden=launch.kind==lume::platform::windows::ShellLaunchKind::TrayOnly;
+    // The environment once per run, off the startup path. At sign-in
+    // (--tray-only) RunDeferredStartup() launches this after the desktop paints.
+    if(!options.startHidden) {
+        std::thread([]{
+            try {
+                const auto system=lume::shell::DescribeSystem();
+                lume::platform::windows::diag::Log("app","environment "+nlohmann::json{{"windows",system["windows"]},{"gpus",system["hardware"]["gpus"]},
+                    {"displays",system["displays"]},{"appearance",system["appearance"]},{"shell",system["shell"]}}.dump(-1,' ',false,nlohmann::json::error_handler_t::replace));
+            } catch(...) {}
+        }).detach();
+    }
     // Temporary product visibility only; saved radial and notes files remain
     // untouched so both features can be restored for the next iteration.
     options.radialVisible=false;
@@ -1675,10 +1760,12 @@ int RunDesktopApplication(HINSTANCE instance){
         options.musicDesktop.path=(directory/L"music-widget.json").u8string();
         options.notesPath=(directory/L"notes.json").u8string();
         options.notesWidgetPath=(directory/L"notes-widget.json").u8string();
-        try {
-            std::thread([directory]{lume::platform::windows::RemoveRetiredFoliaCache(directory);}).detach();
-        } catch(const std::system_error&) {
-            // Retry on a subsequent launch if this worker could not start.
+        if(!options.startHidden) {
+            try {
+                std::thread([directory]{lume::platform::windows::RemoveRetiredFoliaCache(directory);}).detach();
+            } catch(const std::system_error&) {
+                // Retry on a subsequent launch if this worker could not start.
+            }
         }
     }
     // The wallpaper folder is resolved once, before any window exists: an

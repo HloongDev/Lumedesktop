@@ -711,8 +711,11 @@ void OpenSubmenu(MenuState* state, int index)
 		state->result = command;
 		state->done = true;
 	}
-	SetCapture(state->window);
-	SetForegroundWindow(state->window);
+	if (!state->done && IsWindow(state->window))
+	{
+		SetCapture(state->window);
+		if (!state->keepOwnerFocus) SetForegroundWindow(state->window);
+	}
 }
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -1016,16 +1019,26 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 	}
 	else AddMaterialItems(&state);
 
-	HDC dpiContext = GetDC(owner);
-	const UINT windowDpi = GetMenuWindowDpi(owner);
-	const UINT dpi = windowDpi ? windowDpi :
-		(dpiContext ? GetDeviceCaps(dpiContext, LOGPIXELSX) : 96);
-	if (dpiContext) ReleaseDC(owner, dpiContext);
-	state.scale = dpi ? dpi / 96.0 : 1.0;
 	MONITORINFO monitorInfo{};
 	monitorInfo.cbSize = sizeof(monitorInfo);
 	const HMONITOR monitor = MonitorFromPoint(position, MONITOR_DEFAULTTONEAREST);
 	GetMonitorInfo(monitor, &monitorInfo);
+	UINT monitorDpi = 0;
+	if (const HMODULE shcore = GetModuleHandleW(L"shcore.dll"))
+	{
+		using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+		if (const auto getDpi = reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor")))
+		{
+			UINT dpiX = 0, dpiY = 0;
+			if (SUCCEEDED(getDpi(monitor, 0, &dpiX, &dpiY)) && dpiX) monitorDpi = dpiX;
+		}
+	}
+	HDC dpiContext = GetDC(owner);
+	const UINT windowDpi = GetMenuWindowDpi(owner);
+	const UINT dpi = monitorDpi ? monitorDpi : (windowDpi ? windowDpi :
+		(dpiContext ? GetDeviceCaps(dpiContext, LOGPIXELSX) : 96));
+	if (dpiContext) ReleaseDC(owner, dpiContext);
+	state.scale = dpi ? dpi / 96.0 : 1.0;
 	const int maximumRows = max(5,
 		(monitorInfo.rcWork.bottom - monitorInfo.rcWork.top - Scale(&state, Padding(&state) * 2)) /
 		Scale(&state, state.rowHeight));
@@ -1074,8 +1087,11 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 	const int backdrop = 3;
 	DwmSetWindowAttribute(state.window, static_cast<DWMWINDOWATTRIBUTE>(38),
 		&backdrop, sizeof(backdrop));
-	SetWindowRgn(state.window, CreateRoundRectRgn(0, 0,
-		state.width + 1, state.height + 1, Scale(&state, 10), Scale(&state, 10)), TRUE);
+	if (HRGN region = CreateRoundRectRgn(0, 0,
+		state.width + 1, state.height + 1, Scale(&state, 10), Scale(&state, 10)))
+	{
+		if (!SetWindowRgn(state.window, region, TRUE)) DeleteObject(region);
+	}
 	ShowWindow(state.window, state.keepOwnerFocus ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
 	if (!state.keepOwnerFocus) SetForegroundWindow(state.window);
 	SetCapture(state.window);

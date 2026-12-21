@@ -4,6 +4,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <thread>
 #include "organizer_viewport_test.h"
@@ -227,6 +229,50 @@ int main(){
     Check(ink>0,"shell icon contains visible pixels");
     cancelled=true;
     Check(!ReadOrganizerIcon(std::wstring(directory)+L"\\explorer.exe",cancelled),"pre-cancelled extraction is skipped");
+    {
+        namespace fs=std::filesystem;
+        const auto cacheRoot=fs::temp_directory_path()/(L"lume-icon-disk-cache-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+        fs::create_directories(cacheRoot);
+        const auto sampleFile=cacheRoot/L"sample.lnk";
+        { std::ofstream out(sampleFile,std::ios::binary); out<<"v1"; }
+        const auto cacheFile=cacheRoot/L"dock-icon-cache.v1.bin";
+        const auto iconV1=std::make_shared<const WidgetBitmap>(WidgetBitmap{2,2,{0xff112233,0xff445566,0xff778899,0xffaabbcc}});
+        const auto iconV2=std::make_shared<const WidgetBitmap>(WidgetBitmap{2,2,{0xff010203,0xff040506,0xff070809,0xff0a0b0c}});
+        std::atomic_uint coldCalls{0};
+        {
+            OrganizerIconCache writer([&](const std::wstring&,const std::atomic_bool&,unsigned){++coldCalls;return iconV1;});
+            writer.ConfigureDiskCache(cacheFile);
+            Check(writer.SetPaths({sampleFile.wstring()},{},96),"extract icon and persist to disk cache");
+            Check(Until([&]{return writer.Find(sampleFile.wstring())==iconV1&&OrganizerIconCache::ActiveWorkers()==0;}),
+                  "disk cache writer finishes batch");
+        }
+        Check(fs::is_regular_file(cacheFile)&&coldCalls==1,"disk cache file created on disk");
+        std::atomic_uint warmCalls{0};
+        {
+            OrganizerIconCache reader([&](const std::wstring&,const std::atomic_bool&,unsigned){++warmCalls;return iconV2;});
+            reader.ConfigureDiskCache(cacheFile);
+            const auto firstFrame=reader.Find(sampleFile.wstring());
+            Check(firstFrame&&firstFrame->width==2&&firstFrame->pixels==iconV1->pixels,
+                  "disk cache provides Frame-1 icon before SetPaths");
+            Check(reader.SetPaths({sampleFile.wstring()},{},96),"warm SetPaths hits disk cache at same pixelSize");
+            Sleep(30);
+            Check(warmCalls==0&&OrganizerIconCache::ActiveWorkers()==0,"warm disk cache hit performs zero Shell extractions");
+        }
+        // Modifying the file invalidates its stale disk-cache entry.
+        { std::ofstream out(sampleFile,std::ios::binary|std::ios::trunc); out<<"v2-longer-content"; }
+        std::atomic_uint staleCalls{0};
+        {
+            OrganizerIconCache refreshed([&](const std::wstring&,const std::atomic_bool&,unsigned){++staleCalls;return iconV2;});
+            refreshed.ConfigureDiskCache(cacheFile);
+            Check(!refreshed.Find(sampleFile.wstring()),"modified target file invalidates stale disk-cache entry");
+            Check(refreshed.SetPaths({sampleFile.wstring()},{},96),"re-extract modified icon");
+            Check(Until([&]{const auto p=refreshed.Find(sampleFile.wstring());return p&&p->pixels==iconV2->pixels&&OrganizerIconCache::ActiveWorkers()==0;}),
+                  "stale icon refreshed and saved");
+            Check(staleCalls==1,"stale entry triggers exactly one extraction");
+        }
+        std::error_code ec;
+        fs::remove_all(cacheRoot,ec);
+    }
     CoUninitialize();
     std::cout<<"organizer asynchronous icon queue, stale-result discard and real shell pixels passed\n";
 }

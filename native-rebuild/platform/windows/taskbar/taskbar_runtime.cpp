@@ -122,6 +122,7 @@ struct TaskbarRuntime::Impl {
         TaskbarWatch watch;
         bool watching = false;
         unsigned failures = 0;
+        unsigned bootDiscoverRetries = 0;
         ULONGLONG due = 0;
         bool settle = false;
         for (;;) {
@@ -155,7 +156,7 @@ struct TaskbarRuntime::Impl {
             const auto before = controller->Snapshot();
             const bool reloaded = before.error == taskbar::Error::CoreRestartRequired && port->CoreReloadResolved();
             if (reloaded) port->ResetCoreFailure();
-            if (request) { failures = 0; settle = false; }
+            if (request) { failures = 0; bootDiscoverRetries = 0; settle = false; }
             const bool wantsActive = before.active || (request && request->enabled);
             bool watchFailed = false;
             if (!watching && (before.pendingRecovery || wantsActive)) {
@@ -194,13 +195,24 @@ struct TaskbarRuntime::Impl {
                 due = state.active || state.pendingRecovery ? GetTickCount64() + 1000 : 0;
                 settle = false;
             } else if (!ok) {
-                // Six bounded retries, then only a new request or shell event can retry.
-                ++failures;
-                due = !taskbar::RequiresExplicitRetry(state.error) && failures <= 6
-                    ? GetTickCount64() + (std::min)(30000ULL, 1000ULL << (failures - 1)) : 0;
+                // Early boot before Explorer creates Shell_TrayWnd: poll quickly
+                // for up to ~3.75s so hiding applies as soon as Explorer starts,
+                // without changing backoff semantics for core/runtime failures.
+                const bool waitingForShell = state.error == taskbar::Error::Discover ||
+                    state.error == taskbar::Error::ReadAutoHide;
+                if (waitingForShell && bootDiscoverRetries < 25) {
+                    ++bootDiscoverRetries;
+                    due = GetTickCount64() + 150;
+                } else {
+                    // Six bounded retries, then only a new request or shell event can retry.
+                    ++failures;
+                    due = !taskbar::RequiresExplicitRetry(state.error) && failures <= 6
+                        ? GetTickCount64() + (std::min)(30000ULL, 1000ULL << (failures - 1)) : 0;
+                }
                 settle = false;
             } else {
                 failures = 0;
+                bootDiscoverRetries = 0;
                 due = settle ? 0 : GetTickCount64() + 120;
                 settle = true; // One delayed reapply covers Explorer's own redraw.
                 // Win10 Explorer rewrites the taskbar accent without a reliable
@@ -298,9 +310,22 @@ TaskbarRuntime::~TaskbarRuntime() = default;
 bool TaskbarRuntime::Apply(taskbar::Preferences p) { return impl_->Start(p); }
 bool TaskbarRuntime::Restore() {
     {
-        // No worker runs before the first Start, so this thread may use the controller.
-        std::lock_guard<std::mutex> lock(impl_->mutex);
-        if (impl_->controller && !impl_->status.worker) impl_->controller->RepairOrphans();
+        std::lock_guard<std::mutex> operation(impl_->operationMutex);
+        std::thread finished;
+        bool canRepair = false;
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (!impl_->stopped && impl_->controller && !impl_->status.worker) {
+                if (impl_->worker.joinable()) finished = std::move(impl_->worker);
+                canRepair = true;
+            }
+        }
+        if (finished.joinable()) finished.join();
+        if (canRepair) {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (!impl_->stopped && impl_->controller && !impl_->status.worker)
+                impl_->controller->RepairOrphans();
+        }
     }
     return impl_->Start({});
 }

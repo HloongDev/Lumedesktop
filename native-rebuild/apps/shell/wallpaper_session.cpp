@@ -437,6 +437,7 @@ struct WallpaperSession::Impl {
     std::string previewId,loadStatus="fresh",error,catalogStatus="idle",catalogError;
     Json download={{"id",""},{"status","idle"},{"received",0},{"total",0},{"error",""}};
     bool writable=true,networkBusy=false,playerAvailable=false,catalogDirty=true,libraryDirty=true;
+    bool catalogCacheLoaded=false;
     bool imageCatalogKnown=false,videoCatalogKnown=false;
     std::vector<std::pair<std::string,std::string>> pendingDownloadRecords;
     struct Admission {
@@ -661,7 +662,11 @@ struct WallpaperSession::Impl {
         return result;
     }
     bool SetBalancedMode(bool enabled) {
-        auto settings=performanceSettings;
+        PerformanceSettings settings;
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            settings=performanceSettings;
+        }
         settings.fullscreenBehavior=enabled?"pause":"ignore";
         return SetPerformanceSettings(settings);
     }
@@ -1003,7 +1008,18 @@ struct WallpaperSession::Impl {
         }
         Publish();
     }
+    void EnsureCatalogCacheLoaded() {
+        if(catalogCacheLoaded)return;
+        catalogCacheLoaded=true;
+        const auto cached=catalogCache.Load();
+        if(cached.ok&&cached.found) {
+            catalog=catalogCache.Items();catalogStatus="ready";catalogError="WALLPAPER_CATALOG_CACHED";
+            imageCatalogKnown=catalogCache.HasImageCatalog();videoCatalogKnown=catalogCache.HasVideoCatalog();
+            catalogDirty=true;
+        }else if(!cached.ok)catalogError=cached.error;
+    }
     void Refresh(bool videoOnly=false) {
+        EnsureCatalogCacheLoaded();
         if(catalogStatus=="loading")return;
         // A previous first-run image fetch may have been interrupted. Preserve
         // the lightweight path only when that collection is already complete.
@@ -1214,12 +1230,13 @@ struct WallpaperSession::Impl {
         std::uint64_t requestCancellation) {
         error.clear();
         switch(command.action) {
-        case Action::Snapshot:Publish(true);break;
+        case Action::Snapshot:EnsureCatalogCacheLoaded();Publish(true);break;
         case Action::Refresh:Refresh();break;
         case Action::RefreshVideos:Refresh(true);break;
-        case Action::Download:RequestDownload(command.id,{},requestCancellation);break;
-        case Action::Apply:case Action::ApplyAll:RequestApply(command,requestCancellation);break;
+        case Action::Download:EnsureCatalogCacheLoaded();RequestDownload(command.id,{},requestCancellation);break;
+        case Action::Apply:case Action::ApplyAll:EnsureCatalogCacheLoaded();RequestApply(command,requestCancellation);break;
         case Action::Like: {
+            EnsureCatalogCacheLoaded();
             const auto stored=library.Find(command.id);
             const bool known=(stored&&!stored->imported)||
                 std::any_of(catalog.begin(),catalog.end(),[&](const auto& item){return item.id==command.id;});
@@ -1645,11 +1662,7 @@ struct WallpaperSession::Impl {
                 retryAfter[pref.display]=GetTickCount64()+(errors[pref.display]=="MPV_DESKTOP_NOT_READY"?DesktopRetryMs:5000);
             }
         }
-        const auto cached=catalogCache.Load();
-        if(cached.ok&&cached.found) {
-            catalog=catalogCache.Items();catalogStatus="ready";catalogError="WALLPAPER_CATALOG_CACHED";
-            imageCatalogKnown=catalogCache.HasImageCatalog();videoCatalogKnown=catalogCache.HasVideoCatalog();
-        }else if(!cached.ok)catalogError=cached.error;
+        if(!options.deferCatalogCache)EnsureCatalogCacheLoaded();
         if(options.verification&&options.verificationSystemWallpaperPaths)SweepFrames();
         else ScheduleFrameSweep(5000);
         Publish();

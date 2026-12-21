@@ -157,13 +157,31 @@ bool ClientPixels(HWND window, POINTL screen, POINT& result) noexcept {
     return true;
 }
 
+bool HasLaunchableSuffix(const wchar_t* path, std::size_t length) noexcept {
+    if (!path || length < 5) return false;
+    const auto endsWith = [&](const wchar_t* suffix, std::size_t suffixLen) {
+        if (length <= suffixLen) return false;
+        const wchar_t* tail = path + (length - suffixLen);
+        for (std::size_t i = 0; i < suffixLen; ++i) {
+            wchar_t c = tail[i];
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+            if (c != suffix[i]) return false;
+        }
+        return true;
+    };
+    return endsWith(L".lnk", 4) || endsWith(L".exe", 4) || endsWith(L".url", 4) ||
+           endsWith(L".com", 4) || endsWith(L".bat", 4) || endsWith(L".cmd", 4) ||
+           endsWith(L".appref-ms", 10);
+}
+
 bool Utf8Path(const wchar_t* path, std::size_t length, std::vector<std::string>* paths,
-              PathMemoryBudget* budget = nullptr) {
+              PathMemoryBudget* budget = nullptr, bool* allLaunchables = nullptr) {
     if (!length || length > kMaxPath) return false;
     const int units = static_cast<int>(length);
     const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, units,
         nullptr, 0, nullptr, nullptr);
     if (!bytes || (budget && !budget->Add(static_cast<std::size_t>(bytes)))) return false;
+    if (allLaunchables && *allLaunchables && !HasLaunchableSuffix(path, length)) *allLaunchables = false;
     if (paths) {
         std::string text(static_cast<std::size_t>(bytes), '\0');
         if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, units,
@@ -174,7 +192,7 @@ bool Utf8Path(const wchar_t* path, std::size_t length, std::vector<std::string>*
 }
 
 bool Utf8Path(const char* path, std::size_t length, std::vector<std::string>* paths,
-              PathMemoryBudget* budget = nullptr) {
+              PathMemoryBudget* budget = nullptr, bool* allLaunchables = nullptr) {
     if (!length || length > kMaxPath * sizeof(wchar_t)) return false;
     const int bytes = static_cast<int>(length);
     const int units = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path, bytes, nullptr, 0);
@@ -182,29 +200,31 @@ bool Utf8Path(const char* path, std::size_t length, std::vector<std::string>* pa
     std::wstring wide(static_cast<std::size_t>(units), L'\0');
     if (MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path, bytes, wide.data(), units) != units)
         return false;
-    return Utf8Path(wide.data(), wide.size(), paths, budget);
+    return Utf8Path(wide.data(), wide.size(), paths, budget, allLaunchables);
 }
 
 template<class Char>
 bool ReadList(const Char* list, std::size_t units, std::size_t& count,
-              std::vector<std::string>* paths) {
+              std::vector<std::string>* paths, bool* allLaunchables = nullptr) {
     std::size_t at = 0, found = 0;
     PathMemoryBudget budget;
+    bool launchables = true;
     const std::size_t maxUnits = sizeof(Char) == sizeof(wchar_t) ? kMaxPath : kMaxPath * sizeof(wchar_t);
     while (at < units && list[at]) {
         std::size_t length = 0;
         while (length < units - at && list[at + length] && length <= maxUnits) ++length;
-        if (length == units - at || length > maxUnits || !Utf8Path(list + at, length, paths, &budget)) return false;
+        if (length == units - at || length > maxUnits || !Utf8Path(list + at, length, paths, &budget, &launchables)) return false;
         ++found;
         at += length + 1;
     }
     if (!found || at >= units) return false;
     count = found;
+    if (allLaunchables) *allLaunchables = launchables;
     return true;
 }
 
 bool ReadShellPayload(IDataObject* data, std::size_t& count, std::vector<std::string>* paths,
-                      bool locations, bool* hasShellLocations) {
+                      bool locations, bool* hasShellLocations, bool* allLaunchables = nullptr) {
     FORMATETC format{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_SHELLIDLIST)), nullptr,
                       DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     if (!format.cfFormat || data->QueryGetData(&format) != S_OK) return false;
@@ -235,6 +255,7 @@ bool ReadShellPayload(IDataObject* data, std::size_t& count, std::vector<std::st
     if (FAILED(array->GetCount(&total)) || !total || total > payloadBytes / sizeof(UINT)) return false;
     std::size_t decodedBytes = 0, found = 0;
     bool foundLocation = false;
+    bool launchables = true;
     PathMemoryBudget budget;
     const auto consumePath = [&](const wchar_t* path, std::size_t& length) {
         length = 0;
@@ -264,20 +285,23 @@ bool ReadShellPayload(IDataObject* data, std::size_t& count, std::vector<std::st
                 if (!Utf8Path(shortcut.file.c_str(), shortcut.file.size(), paths)) return false;
             }
             foundLocation = true;
+            launchables = false;
             ++found;
             continue;
         }
         std::size_t length = 0;
-        if (!consumePath(path, length) || !Utf8Path(path, length, paths, &budget)) return false;
+        if (!consumePath(path, length) || !Utf8Path(path, length, paths, &budget, &launchables)) return false;
         ++found;
     }
     if (!found) return false;
     count = found;
     if (hasShellLocations) *hasShellLocations = foundLocation;
+    if (allLaunchables) *allLaunchables = launchables;
     return true;
 }
 
-bool ReadFilePayload(IDataObject* data, std::size_t& count, std::vector<std::string>* paths) {
+bool ReadFilePayload(IDataObject* data, std::size_t& count, std::vector<std::string>* paths,
+                     bool* allLaunchables = nullptr) {
     FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     if (data->QueryGetData(&format) != S_OK) return false;
     Medium medium;
@@ -295,21 +319,22 @@ bool ReadFilePayload(IDataObject* data, std::size_t& count, std::vector<std::str
     // DROPFILES 是外部内存，不能用无边界的字符串扫描或直接信任 DragQueryFile。
     if (header.fWide) {
         if (header.pFiles % alignof(wchar_t)) return false;
-        return ReadList(reinterpret_cast<const wchar_t*>(start), remaining / sizeof(wchar_t), count, paths);
+        return ReadList(reinterpret_cast<const wchar_t*>(start), remaining / sizeof(wchar_t), count, paths, allLaunchables);
     }
-    return ReadList(reinterpret_cast<const char*>(start), remaining, count, paths);
+    return ReadList(reinterpret_cast<const char*>(start), remaining, count, paths, allLaunchables);
 }
 
 bool ReadPayload(IDataObject* data, std::size_t& count, std::vector<std::string>* paths = nullptr,
-                 bool locations = false, bool* hasShellLocations = nullptr) {
+                 bool locations = false, bool* hasShellLocations = nullptr, bool* allLaunchables = nullptr) {
     count = 0;
     if (hasShellLocations) *hasShellLocations = false;
+    if (allLaunchables) *allLaunchables = false;
     if (!data) return false;
     const auto before = paths ? paths->size() : 0;
     // A Shell selection can publish both formats. HDROP contains only files,
     // so a target that accepts virtual items must read the full selection first.
-    const auto shell = [&] { return ReadShellPayload(data, count, paths, locations, hasShellLocations); };
-    const auto files = [&] { return ReadFilePayload(data, count, paths); };
+    const auto shell = [&] { return ReadShellPayload(data, count, paths, locations, hasShellLocations, allLaunchables); };
+    const auto files = [&] { return ReadFilePayload(data, count, paths, allLaunchables); };
     if (locations ? shell() : files()) return true;
     if (paths) paths->resize(before);
     if (locations ? files() : shell()) return true;
@@ -375,16 +400,18 @@ public:
         return remaining;
     }
 
-    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD, POINTL screen, DWORD* effect) override {
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD keyState, POINTL screen, DWORD* effect) override {
         CallGuard guard(*this);
         if (!effect) return E_POINTER;
         const DWORD allowed = std::exchange(*effect, DROPEFFECT_NONE);
         EndDrag();
         if (!window_) return S_OK;
         hovering_ = true;
+        keyState_ = keyState;
         try {
             const bool positioned = ClientPixels(window_, screen, point_);
-            valid_ = positioned && ReadPayload(data, count_, nullptr, callbacks_ && callbacks_->shellLocations, &hasShellLocations_);
+            valid_ = positioned && ReadPayload(data, count_, nullptr, callbacks_ && callbacks_->shellLocations,
+                                               &hasShellLocations_, &allLaunchables_);
             DWORD selected = valid_ ? AllowedEffect(allowed) : DROPEFFECT_NONE;
             if (!Notify(OrganizerDropFeedback::Phase::Enter, selected != DROPEFFECT_NONE)) {
                 valid_ = false;
@@ -408,11 +435,12 @@ public:
         return S_OK;
     }
 
-    HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL screen, DWORD* effect) override {
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD keyState, POINTL screen, DWORD* effect) override {
         CallGuard guard(*this);
         if (!effect) return E_POINTER;
         const DWORD allowed = std::exchange(*effect, DROPEFFECT_NONE);
         if (!window_ || !hovering_) return S_OK;
+        keyState_ = keyState;
         if (!ClientPixels(window_, screen, point_)) valid_ = false;
         DWORD selected = valid_ ? AllowedEffect(allowed) : DROPEFFECT_NONE;
         if (!Notify(OrganizerDropFeedback::Phase::Over, selected != DROPEFFECT_NONE)) {
@@ -474,7 +502,10 @@ private:
     bool Notify(OrganizerDropFeedback::Phase phase, bool supported) noexcept {
         const auto callbacks = callbacks_;
         if (!callbacks || !callbacks->feedback) return true;
-        try { callbacks->feedback({phase, point_, count_, supported, hasShellLocations_}); return true; }
+        try {
+            callbacks->feedback({phase, point_, count_, supported, hasShellLocations_, keyState_, allLaunchables_});
+            return true;
+        }
         catch (...) { return false; }
     }
 
@@ -484,6 +515,8 @@ private:
         valid_ = false;
         count_ = 0;
         hasShellLocations_ = false;
+        allLaunchables_ = false;
+        keyState_ = 0;
         const auto helper = helper_;
         if (helper && hadImage) {
             try { helper->DragLeave(); } catch (...) {}
@@ -498,6 +531,8 @@ private:
     std::shared_ptr<IDropTargetHelper> helper_;
     bool helperAttempted_ = false;
     bool hasShellLocations_ = false;
+    bool allLaunchables_ = false;
+    DWORD keyState_ = 0;
     bool registered_ = false, hovering_ = false, valid_ = false, imageEntered_ = false;
     std::size_t count_ = 0;
     POINT point_{};

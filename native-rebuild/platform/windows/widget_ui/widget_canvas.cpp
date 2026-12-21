@@ -41,6 +41,7 @@ struct WidgetCanvas::State {
     std::shared_ptr<Factories> factories;
     Com<IWICBitmap> bitmap;
     Com<ID2D1RenderTarget> target;
+    Com<ID2D1DeviceContext> deviceContext;
     Com<ID2D1SolidColorBrush> brush;
     Com<ID2D1StrokeStyle> dashedStroke;
     Com<IDWriteRenderingParams> serifRendering;
@@ -127,14 +128,15 @@ bool WidgetCanvas::Begin(float width,float height,unsigned dpi){
     if(!s.factories){s.factories=AcquireFactories();if(!s.factories)return false;}
     const auto w=static_cast<unsigned>(pixelWidth),h=static_cast<unsigned>(pixelHeight);
     if(!s.target.value||s.width!=w||s.height!=h||s.dpi!=dpi){
-        s.images.clear();s.preparedImages.clear();s.frameImages.clear();s.brush.Reset();s.target.Reset();s.bitmap.Reset();
+        s.images.clear();s.preparedImages.clear();s.frameImages.clear();s.brush.Reset();s.deviceContext.Reset();s.target.Reset();s.bitmap.Reset();
         auto properties=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),static_cast<float>(dpi),static_cast<float>(dpi));
         if(FAILED(s.factories->imaging->CreateBitmap(w,h,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,s.bitmap.Put()))||
            FAILED(s.factories->draw->CreateWicBitmapRenderTarget(s.bitmap.value,properties,s.target.Put()))||
            FAILED(s.target->CreateSolidColorBrush(D2D1::ColorF(1,1,1,1),s.brush.Put()))){
-            s.brush.Reset();s.target.Reset();s.bitmap.Reset();return false;
+            s.brush.Reset();s.deviceContext.Reset();s.target.Reset();s.bitmap.Reset();return false;
         }
+        s.target->QueryInterface(__uuidof(ID2D1DeviceContext),reinterpret_cast<void**>(s.deviceContext.Put()));
         s.width=w;s.height=h;s.dpi=dpi;++s.generation;
     }
     s.scale=1;s.offsetX=s.offsetY=0;
@@ -148,7 +150,7 @@ bool WidgetCanvas::Finish(WidgetBitmap& out){
     auto& s=*state_;if(!s.drawing)return false;
     while(s.clips)PopClip();
     s.drawing=false;
-    if(FAILED(s.target->EndDraw())){s.images.clear();s.preparedImages.clear();s.frameImages.clear();s.target.Reset();s.brush.Reset();return false;}
+    if(FAILED(s.target->EndDraw())){s.images.clear();s.preparedImages.clear();s.frameImages.clear();s.deviceContext.Reset();s.target.Reset();s.brush.Reset();return false;}
     s.preparedImages.erase(std::remove_if(s.preparedImages.begin(),s.preparedImages.end(),
         [](const auto& image){return !image.used;}),s.preparedImages.end());
     s.frameImages.erase(std::remove_if(s.frameImages.begin(),s.frameImages.end(),
@@ -270,6 +272,11 @@ void WidgetCanvas::PopClip(){
 void WidgetCanvas::Rounded(WidgetRect r,float radius,std::uint32_t rgb,float alpha){
     auto& s=*state_;if(!s.drawing||r.width<=0||r.height<=0)return;
     s.Color(rgb,alpha);s.target->FillRoundedRectangle(D2D1::RoundedRect(Rect(r),radius,radius),s.brush.value);
+}
+void WidgetCanvas::StrokeRounded(WidgetRect r,float radius,std::uint32_t rgb,float alpha,float thickness){
+    auto& s=*state_;if(!s.drawing||r.width<=0||r.height<=0||thickness<=0)return;
+    s.Color(rgb,alpha);
+    s.target->DrawRoundedRectangle(D2D1::RoundedRect(Rect(r),radius,radius),s.brush.value,thickness);
 }
 void WidgetCanvas::DashedRounded(WidgetRect r,float radius,std::uint32_t rgb,float alpha,float thickness){
     auto& s=*state_;if(!s.drawing||r.width<=0||r.height<=0||thickness<=0)return;
@@ -395,9 +402,8 @@ bool WidgetCanvas::ImageBitmap(std::shared_ptr<const WidgetBitmap> pixels,Widget
     }
     // Icons are cached a little larger than drawn; high-quality cubic keeps
     // them sharp when scaled down. Older render targets fall back to linear.
-    Com<ID2D1DeviceContext> context;
-    if(SUCCEEDED(s.target->QueryInterface(__uuidof(ID2D1DeviceContext),reinterpret_cast<void**>(context.Put())))&&context.value)
-        context->DrawBitmap(found->bitmap->value,&destination,alpha,D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,nullptr,nullptr);
+    if(s.deviceContext.value)
+        s.deviceContext->DrawBitmap(found->bitmap->value,&destination,alpha,D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,nullptr,nullptr);
     else s.target->DrawBitmap(found->bitmap->value,destination,alpha,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     return true;
 }
@@ -421,13 +427,10 @@ bool WidgetCanvas::ImageFrame(std::shared_ptr<const WidgetBitmap> pixels,WidgetR
         s.frameImages.push_back({std::move(pixels),std::move(image),true});found=std::prev(s.frameImages.end());
     }
     found->used=true;
-    if(highQuality){
-        Com<ID2D1DeviceContext> context;
-        if(SUCCEEDED(s.target->QueryInterface(__uuidof(ID2D1DeviceContext),reinterpret_cast<void**>(context.Put())))&&context.value){
-            context->DrawBitmap(found->bitmap->value,Rect(bounds),std::clamp(opacity,0.f,1.f),
-                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,nullptr,nullptr);
-            return true;
-        }
+    if(highQuality&&s.deviceContext.value){
+        s.deviceContext->DrawBitmap(found->bitmap->value,Rect(bounds),std::clamp(opacity,0.f,1.f),
+            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,nullptr,nullptr);
+        return true;
     }
     s.target->DrawBitmap(found->bitmap->value,Rect(bounds),std::clamp(opacity,0.f,1.f),D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     return true;

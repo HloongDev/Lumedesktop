@@ -24,13 +24,38 @@ struct InternetHandle {
     InternetHandle(const InternetHandle&) = delete;
     InternetHandle& operator=(const InternetHandle&) = delete;
 };
+}
 
-std::optional<std::string> FetchFeed() {
-    InternetHandle session(WinHttpOpen(L"Lume/1.1.7 (Island messages)",
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!session.value) return {};
-    WinHttpSetTimeouts(session.value, 3000, 3000, 5000, 5000);
-    InternetHandle connection(WinHttpConnect(session.value, FeedHost, INTERNET_DEFAULT_HTTPS_PORT, 0));
+std::optional<std::string> RemoteIslandMessageReceiver::FetchFeed() {
+    HINTERNET rawSession = WinHttpOpen(L"Lume/1.1.7 (Island messages)",
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!rawSession) return {};
+    {
+        std::lock_guard lock(mutex_);
+        if (stopped_ || !enabled_) {
+            WinHttpCloseHandle(rawSession);
+            return {};
+        }
+        activeSession_ = rawSession;
+    }
+    struct SessionGuard {
+        RemoteIslandMessageReceiver* self;
+        HINTERNET handle;
+        ~SessionGuard() {
+            HINTERNET toClose = nullptr;
+            {
+                std::lock_guard lock(self->mutex_);
+                if (self->activeSession_ == handle) {
+                    self->activeSession_ = nullptr;
+                    toClose = handle;
+                }
+            }
+            if (toClose) WinHttpCloseHandle(toClose);
+        }
+    } sessionGuard{this, rawSession};
+
+    WinHttpSetTimeouts(rawSession, 3000, 3000, 5000, 5000);
+    InternetHandle connection(WinHttpConnect(rawSession, FeedHost, INTERNET_DEFAULT_HTTPS_PORT, 0));
     if (!connection.value) return {};
     InternetHandle request(WinHttpOpenRequest(connection.value, L"GET", FeedPath, nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH));
@@ -63,7 +88,6 @@ std::optional<std::string> FetchFeed() {
         body.append(buffer.data(), received);
     }
     return body;
-}
 }
 
 std::optional<RemoteIslandMessage> ParseRemoteIslandMessageFeed(
@@ -139,6 +163,7 @@ std::vector<RemoteIslandMessage> RemoteIslandMessageReceiver::Drain() {
 }
 
 void RemoteIslandMessageReceiver::Shutdown() {
+    HINTERNET toAbort = nullptr;
     {
         std::lock_guard lock(mutex_);
         if (stopped_) return;
@@ -148,7 +173,10 @@ void RemoteIslandMessageReceiver::Shutdown() {
         wakeMessage_ = 0;
         wakeCookie_ = 0;
         pending_.clear();
+        toAbort = static_cast<HINTERNET>(activeSession_);
+        activeSession_ = nullptr;
     }
+    if (toAbort) WinHttpCloseHandle(toAbort);
     condition_.notify_all();
     if (worker_.joinable()) worker_.join();
 }

@@ -31,6 +31,7 @@ public:
     void Shutdown();
 private:
     void Run();
+    std::optional<std::string> FetchFeed();
     std::mutex mutex_;
     std::condition_variable condition_;
     std::deque<RemoteIslandMessage> pending_;
@@ -38,6 +39,7 @@ private:
     HWND wakeTarget_ = nullptr;
     UINT wakeMessage_ = 0;
     WPARAM wakeCookie_ = 0;
+    void* activeSession_ = nullptr;
     std::string lastObservedId_;
     bool enabled_ = false, wakePosted_ = false, stopped_ = false;
 };

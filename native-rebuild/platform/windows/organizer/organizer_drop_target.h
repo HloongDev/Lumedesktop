@@ -15,6 +15,8 @@ struct OrganizerDropFeedback {
     std::size_t count;
     bool supported;
     bool hasShellLocations = false;
+    DWORD keyState = 0;
+    bool allLaunchables = false;
 };
 
 // Attach、Detach 和析构必须在 HWND 所属线程执行；回调也在此线程执行。

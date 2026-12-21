@@ -2,6 +2,7 @@
 #include "platform/windows/dock/dock_animation_targets.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/organizer/organizer_drop_target.h"
+#include "platform/windows/organizer/organizer_icon_client.h"
 #include "platform/windows/organizer/organizer_text.h"
 #include "platform/windows/shell_location.h"
 #include "platform/windows/windows_settings.h"
@@ -42,28 +43,39 @@ std::wstring ImagePath(DWORD pid) {
     path.resize(size);
     return path;
 }
-std::wstring HostedSettings(HWND frame, DWORD hostPid) {
-    if (WindowsSettingsImage().empty()) return {};
+std::wstring HostedUwpImage(HWND frame, DWORD hostPid) {
     // A minimized Settings frame retains its AppUserModelID even when Windows
     // detaches the CoreWindow and suspends the app.
-    Microsoft::WRL::ComPtr<IPropertyStore> properties;
-    if (SUCCEEDED(SHGetPropertyStoreForWindow(frame, IID_PPV_ARGS(&properties)))) {
-        PROPVARIANT id{};
-        const bool settings = SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &id)) &&
-            id.vt == VT_LPWSTR && id.pwszVal && _wcsicmp(id.pwszVal, WindowsSettingsAppId) == 0;
-        PropVariantClear(&id);
-        if (settings) return WindowsSettingsImage();
+    if (!WindowsSettingsImage().empty()) {
+        Microsoft::WRL::ComPtr<IPropertyStore> properties;
+        if (SUCCEEDED(SHGetPropertyStoreForWindow(frame, IID_PPV_ARGS(&properties)))) {
+            PROPVARIANT id{};
+            const bool settings = SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &id)) &&
+                id.vt == VT_LPWSTR && id.pwszVal && _wcsicmp(id.pwszVal, WindowsSettingsAppId) == 0;
+            PropVariantClear(&id);
+            if (settings) return WindowsSettingsImage();
+        }
     }
-    struct Search { DWORD host; bool found = false; } search{hostPid};
+    struct Search { DWORD host; std::wstring image; } search{hostPid, {}};
     EnumChildWindows(frame, [](HWND child, LPARAM data) -> BOOL {
         auto& result = *reinterpret_cast<Search*>(data);
         DWORD pid = 0;
         GetWindowThreadProcessId(child, &pid);
-        if (!pid || pid == result.host || _wcsicmp(ImagePath(pid).c_str(), WindowsSettingsImage().c_str()) != 0) return TRUE;
-        result.found = true;
-        return FALSE;
+        if (!pid || pid == result.host) return TRUE;
+        const auto path = ImagePath(pid);
+        if (path.empty()) return TRUE;
+        if (!WindowsSettingsImage().empty() && _wcsicmp(path.c_str(), WindowsSettingsImage().c_str()) == 0) {
+            result.image = WindowsSettingsImage();
+            return FALSE;
+        }
+        wchar_t cls[64]{};
+        if (result.image.empty() && GetClassNameW(child, cls, ARRAYSIZE(cls)) &&
+            wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
+            result.image = path;
+        }
+        return TRUE;
     }, reinterpret_cast<LPARAM>(&search));
-    return search.found ? WindowsSettingsImage() : std::wstring{};
+    return search.image;
 }
 std::wstring Description(const std::wstring& path) {
     DWORD ignored = 0;
@@ -110,10 +122,47 @@ using Microsoft::WRL::ComPtr;
 struct Window { HWND handle; std::string key, target, name; bool explorer; };
 
 void ResolveExplorerLocations(std::vector<Window>& windows) {
+    // Cache resolved special Shell locations per Explorer HWND + window title
+    // so the Dock's periodic 3-second refresh avoids repeated cross-process
+    // COM round-trips into Explorer (which previously stalled the UI thread
+    // whenever Explorer was busy or restarting).
+    struct CachedLocation {
+        std::wstring title;
+        const wchar_t* system = nullptr;
+        std::string name;
+    };
+    static std::map<HWND, CachedLocation> cache;
+
     std::map<HWND, Window*> explorer;
-    for (auto& window : windows)
-        if (window.explorer) explorer.emplace(window.handle, &window);
-    if (explorer.empty()) return;
+    std::map<HWND, std::wstring> currentTitles;
+    bool needComQuery = false;
+    for (auto& window : windows) {
+        if (!window.explorer) continue;
+        // Skip hung Explorer frames so cross-process COM cannot stall Lume's UI thread.
+        DWORD_PTR probe = 0;
+        if (!SendMessageTimeoutW(window.handle, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, &probe))
+            continue;
+        wchar_t titleBuf[256]{};
+        GetWindowTextW(window.handle, titleBuf, ARRAYSIZE(titleBuf));
+        std::wstring title(titleBuf);
+        explorer.emplace(window.handle, &window);
+        currentTitles.emplace(window.handle, title);
+        const auto cached = cache.find(window.handle);
+        if (cached != cache.end() && cached->second.title == title) {
+            if (cached->second.system && !cached->second.name.empty()) {
+                window.target = OrganizerUtf8(cached->second.system);
+                window.key = PathKey(window.target);
+                window.name = cached->second.name;
+            }
+        } else {
+            needComQuery = true;
+        }
+    }
+    for (auto it = cache.begin(); it != cache.end();) {
+        if (!explorer.count(it->first)) it = cache.erase(it);
+        else ++it;
+    }
+    if (explorer.empty() || !needComQuery) return;
     ComPtr<IShellWindows> shell;
     if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
                                IID_PPV_ARGS(&shell)))) return;
@@ -161,12 +210,17 @@ void ResolveExplorerLocations(std::vector<Window>& windows) {
         candidate->second = {system, name ? OrganizerUtf8(name) : std::string{}};
         SysFreeString(name);
     }
-    for (auto& [frame, location] : locations) {
-        if (!location.first || location.second.empty()) continue;
-        auto& window = *explorer.at(frame);
-        window.target = OrganizerUtf8(location.first);
-        window.key = PathKey(window.target);
-        window.name = std::move(location.second);
+    for (const auto& [frame, windowPtr] : explorer) {
+        CachedLocation entry;
+        entry.title = currentTitles[frame];
+        if (const auto loc = locations.find(frame); loc != locations.end() && loc->second.first && !loc->second.second.empty()) {
+            entry.system = loc->second.first;
+            entry.name = loc->second.second;
+            windowPtr->target = OrganizerUtf8(entry.system);
+            windowPtr->key = PathKey(windowPtr->target);
+            windowPtr->name = entry.name;
+        }
+        cache[frame] = std::move(entry);
     }
 }
 
@@ -183,7 +237,7 @@ std::vector<Window> Windows() {
         if (found == state.second->end()) found = state.second->emplace(pid, ImagePath(pid)).first;
         const auto& process = found->second;
         const bool hosted = _wcsicmp(std::filesystem::path(process).filename().c_str(), L"ApplicationFrameHost.exe") == 0;
-        const auto image = hosted ? HostedSettings(window, pid) : process;
+        const auto image = hosted ? HostedUwpImage(window, pid) : process;
         if (image.empty()) return TRUE;
         const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(image));
         if (!normalized) return TRUE;
@@ -222,33 +276,103 @@ std::vector<std::string> DesktopPaths() {
     return paths;
 }
 
+namespace {
+struct CachedShortcut {
+    std::uint64_t size = 0;
+    std::uint64_t mtime = 0;
+    std::string target;
+};
+bool ShortcutStamp(const std::wstring& wide, std::uint64_t& size, std::uint64_t& mtime) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard, &data)) return false;
+    size = (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    mtime = (static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+std::string ResolveOneShortcut(const std::string& path, const std::wstring& wide,
+                               IShellLinkW* link, IPersistFile* file) {
+    std::string result = path;
+    wchar_t target[MAX_PATH * 4]{};
+    const bool loaded = SUCCEEDED(file->Load(wide.c_str(), STGM_READ));
+    if (loaded && SUCCEEDED(link->GetPath(target, ARRAYSIZE(target), nullptr, 0)) && target[0]) {
+        if (const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(target))) result = *normalized;
+    } else if (loaded) {
+        PIDLIST_ABSOLUTE id = nullptr;
+        if (SUCCEEDED(link->GetIDList(&id)) && id) {
+            PWSTR parsing = nullptr;
+            if (SUCCEEDED(SHGetNameFromIDList(id, SIGDN_DESKTOPABSOLUTEPARSING, &parsing)) && parsing)
+                if (const auto* location = DockShellLocation(parsing)) result = OrganizerUtf8(location);
+            CoTaskMemFree(parsing);
+        }
+        CoTaskMemFree(id);
+    }
+    return result;
+}
+std::map<std::string, CachedShortcut>& ShortcutCache() {
+    static thread_local std::map<std::string, CachedShortcut> cache;
+    return cache;
+}
+}  // namespace
+
 std::string ShortcutTarget(const std::string& path) {
     const auto wide = OrganizerWide(path);
     if (!EndsWithLnk(wide)) return path;
-    IShellLinkW* link = nullptr;
+    std::uint64_t size = 0, mtime = 0;
+    const bool hasStamp = ShortcutStamp(wide, size, mtime);
+    auto& cache = ShortcutCache();
+    if (hasStamp) {
+        if (const auto it = cache.find(path); it != cache.end() && it->second.size == size && it->second.mtime == mtime)
+            return it->second.target;
+    }
+    ComPtr<IShellLinkW> link;
+    ComPtr<IPersistFile> file;
     std::string result = path;
-    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) {
-        IPersistFile* file = nullptr;
-        if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file)))) {
-            wchar_t target[MAX_PATH * 4]{};
-            const bool loaded = SUCCEEDED(file->Load(wide.c_str(), STGM_READ));
-            if (loaded && SUCCEEDED(link->GetPath(target, ARRAYSIZE(target), nullptr, 0)) && target[0]) {
-                if (const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(target))) result = *normalized;
-            } else if (loaded) {
-                PIDLIST_ABSOLUTE id = nullptr;
-                if (SUCCEEDED(link->GetIDList(&id)) && id) {
-                    PWSTR parsing = nullptr;
-                    if (SUCCEEDED(SHGetNameFromIDList(id, SIGDN_DESKTOPABSOLUTEPARSING, &parsing)) && parsing)
-                        if (const auto* location = DockShellLocation(parsing)) result = OrganizerUtf8(location);
-                    CoTaskMemFree(parsing);
-                }
-                CoTaskMemFree(id);
-            }
-            file->Release();
-        }
-        link->Release();
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) &&
+        SUCCEEDED(link.As(&file))) {
+        result = ResolveOneShortcut(path, wide, link.Get(), file.Get());
+    }
+    if (hasStamp) {
+        if (cache.size() > 512) cache.clear();
+        cache[path] = {size, mtime, result};
     }
     return result;
+}
+
+std::vector<std::string> ShortcutTargets(const std::vector<std::string>& paths) {
+    std::vector<std::string> results;
+    results.reserve(paths.size());
+    ComPtr<IShellLinkW> link;
+    ComPtr<IPersistFile> file;
+    auto& cache = ShortcutCache();
+    for (const auto& path : paths) {
+        const auto wide = OrganizerWide(path);
+        if (!EndsWithLnk(wide)) {
+            results.push_back(path);
+            continue;
+        }
+        std::uint64_t size = 0, mtime = 0;
+        const bool hasStamp = ShortcutStamp(wide, size, mtime);
+        if (hasStamp) {
+            if (const auto it = cache.find(path); it != cache.end() && it->second.size == size && it->second.mtime == mtime) {
+                results.push_back(it->second.target);
+                continue;
+            }
+        }
+        if (!link) {
+            if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) ||
+                FAILED(link.As(&file))) {
+                link.Reset();
+                file.Reset();
+            }
+        }
+        std::string resolved = (link && file) ? ResolveOneShortcut(path, wide, link.Get(), file.Get()) : path;
+        if (hasStamp) {
+            if (cache.size() > 512) cache.clear();
+            cache[path] = {size, mtime, resolved};
+        }
+        results.push_back(std::move(resolved));
+    }
+    return results;
 }
 
 std::vector<dock::RunningApp> RunningApps() {
@@ -327,10 +451,10 @@ std::vector<dock::ProgramWindow> ProgramWindows() { return ProgramWindowsFor({})
 namespace {
 bool BringForward(HWND window, bool animateActivation = false);
 bool MinimizeFromDock(HWND window, bool animate) {
-    // A foreign-thread ShowWindow can minimize without a transition on the window's GUI thread.
+    // Never use synchronous ShowWindow on foreign threads: a busy app would
+    // freeze Lume's UI thread.
     if (animate && PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0)) return true;
-    ShowWindow(window, SW_MINIMIZE);
-    return true;
+    return ShowWindowAsync(window, SW_MINIMIZE) != FALSE || PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0) != FALSE;
 }
 }
 bool FocusWindow(std::uint64_t handle) {
@@ -346,38 +470,81 @@ bool ActivateWindow(std::uint64_t handle, bool animateActivation) {
 }
 
 namespace {
+bool IsForegroundTarget(HWND window, HWND target) {
+    const HWND fg = GetForegroundWindow();
+    return fg == target || fg == window || (fg && GetAncestor(fg, GA_ROOTOWNER) == window);
+}
 // Brings a window forward, preferring the popup the program last used (a
-// launcher's real UI is often an owned window). Returns whether the window
-// is now on screen; false means it could not even be restored (for example
-// an elevated program), so the caller may start the program instead.
+// launcher's real UI is often an owned window). Non-blocking on foreign
+// threads and resilient to WS_EX_NOACTIVATE Dock clicks, minimized Electron/
+// MSIX apps, and elevated foreground windows.
 bool BringForward(HWND window, bool animateActivation) {
+    if (!IsWindow(window)) return false;
     HWND target = GetLastActivePopup(window);
     if (!target || !IsWindowVisible(target) || !IsWindowEnabled(target)) target = window;
-    if (animateActivation && (IsIconic(window) || IsIconic(target) || GetForegroundWindow() != target)) {
+    if (animateActivation && (IsIconic(window) || IsIconic(target) || !IsForegroundTarget(window, target))) {
         // Prepare both minimized and background windows before their native activation.
-        SendMessageTimeoutW(window, dock_animation::ActivatedMessage(), 0, 0, SMTO_ABORTIFHUNG, 200, nullptr);
+        SendMessageTimeoutW(window, dock_animation::ActivatedMessage(), 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 120, nullptr);
     }
     const auto restore = [animateActivation](HWND hwnd) {
         if (!IsIconic(hwnd)) return;
-        // Let the app's own UI thread perform its restore, as with a title-bar command.
+        // Let the app's own UI thread perform its restore when animating, with a bounded timeout.
         if (animateActivation) {
-            SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 250, nullptr);
+            SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 180, nullptr);
             if (!IsIconic(hwnd)) return;
         }
-        ShowWindow(hwnd, SW_RESTORE);
+        WINDOWPLACEMENT placement{};
+        placement.length = sizeof(placement);
+        const int cmd = (GetWindowPlacement(hwnd, &placement) && (placement.flags & WPF_RESTORETOMAXIMIZED))
+                            ? SW_SHOWMAXIMIZED : SW_RESTORE;
+        ShowWindowAsync(hwnd, cmd);
+        if (IsIconic(hwnd)) {
+            PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
+            SwitchToThisWindow(hwnd, TRUE);
+        }
     };
     restore(window);
     if (target != window) restore(target);
-    if (SetForegroundWindow(target) || GetForegroundWindow() == target) return true;
-    // The foreground lock can refuse a request that came from the Dock click;
-    // join the input queue of the current foreground thread and retry once.
+
+    DWORD targetPid = 0;
+    const DWORD targetThread = GetWindowThreadProcessId(target, &targetPid);
+    if (targetPid) AllowSetForegroundWindow(targetPid);
+    if (SetForegroundWindow(target) && IsForegroundTarget(window, target)) return true;
+
+    // Dock windows use WS_EX_NOACTIVATE, so Lume is not the foreground process
+    // on click. Also, if the current foreground is an elevated window (e.g.
+    // Administrator PowerShell), attaching to the foreground thread fails due
+    // to UIPI — so attach target and foreground independently, and fall back
+    // to SwitchToThisWindow (Alt+Tab style) plus non-topmost Z-order promotion.
     const DWORD self = GetCurrentThreadId();
-    const DWORD foreground = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
-    const bool attached = foreground && foreground != self && AttachThreadInput(self, foreground, TRUE);
-    BringWindowToTop(target);
+    const HWND fgWindow = GetForegroundWindow();
+    const DWORD foreground = fgWindow && !IsHungAppWindow(fgWindow) ? GetWindowThreadProcessId(fgWindow, nullptr) : 0;
+    const bool targetHung = IsHungAppWindow(target) != FALSE;
+    const bool attachedFg = foreground && foreground != self && AttachThreadInput(self, foreground, TRUE) != FALSE;
+    const bool attachedTarget = !targetHung && targetThread && targetThread != self && targetThread != foreground &&
+                                AttachThreadInput(self, targetThread, TRUE) != FALSE;
+    if (!targetHung) BringWindowToTop(target);
     SetForegroundWindow(target);
-    if (attached) AttachThreadInput(self, foreground, FALSE);
-    if (GetForegroundWindow() == target || GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == window) return true;
+    if (attachedTarget) AttachThreadInput(self, targetThread, FALSE);
+    if (attachedFg) AttachThreadInput(self, foreground, FALSE);
+    if (IsForegroundTarget(window, target)) return true;
+
+    // SwitchToThisWindow(TRUE) behaves like Alt+Tab: restores minimized windows
+    // and activates background windows even when the caller is WS_EX_NOACTIVATE.
+    if (!targetHung) SwitchToThisWindow(target, TRUE);
+    if (IsForegroundTarget(window, target)) return true;
+
+    // Last-resort Z-order raise for stubborn background windows (only if not
+    // already topmost), followed by one more foreground request.
+    const bool wasTopmost = (GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (!wasTopmost && !targetHung) {
+        SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+        SetWindowPos(target, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+    }
+    SetForegroundWindow(target);
+    if (IsForegroundTarget(window, target)) return true;
     return IsWindowVisible(target) && !IsIconic(target) && !IsIconic(window);
 }
 }  // namespace
@@ -397,6 +564,33 @@ bool ActivateProgram(const std::string& executable, bool animateActivation) {
         target = std::next(current) == mine.end() ? mine.front() : *std::next(current);
     }
     return BringForward(target, animateActivation);
+}
+
+bool FocusProgramForDrop(const std::string& executable) {
+    const auto key = PathKey(executable);
+    for (const auto& window : Windows()) {
+        if (window.key != key) continue;
+        if (!IsIconic(window.handle) && GetForegroundWindow() == window.handle) return true;
+        return BringForward(window.handle, false);
+    }
+    return false;
+}
+
+bool CanOpenWithProgram(const std::string& path) {
+    if (path.empty() || IsManagedShellLocationShortcut(path) || IsRecycleBin(path) || IsWindowsSettings(path))
+        return false;
+    return CanApplicationOpenPaths(OrganizerWide(path));
+}
+
+bool OpenPathsWithProgram(const std::string& appPath, const std::vector<std::string>& files) {
+    if (appPath.empty() || files.empty()) return false;
+    std::vector<std::wstring> wideFiles;
+    wideFiles.reserve(files.size());
+    for (const auto& f : files) {
+        if (!f.empty()) wideFiles.push_back(OrganizerWide(f));
+    }
+    if (wideFiles.empty()) return false;
+    return OpenPathsWithApplication(OrganizerWide(appPath), wideFiles);
 }
 
 bool CloseProgram(const std::string& executable) {

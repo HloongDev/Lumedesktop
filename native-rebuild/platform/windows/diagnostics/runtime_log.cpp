@@ -19,8 +19,10 @@ constexpr std::size_t MaxLineBytes = 2048;
 constexpr std::size_t KeptDumps = 3;
 constexpr std::uintmax_t MaxDumpBytes = 16ull << 20;
 
-std::mutex& Lock() { static std::mutex lock; return lock; }
-std::filesystem::path& Root() { static std::filesystem::path root; return root; }
+// Immortal singletons: detached diagnostic/launch threads may still log during
+// process teardown after static destructors run.
+std::mutex& Lock() { static auto* lock = new std::mutex; return *lock; }
+std::filesystem::path& Root() { static auto* root = new std::filesystem::path; return *root; }
 
 std::string Stamp() {
     SYSTEMTIME now{};

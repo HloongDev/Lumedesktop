@@ -301,7 +301,10 @@ bool WmiWrite(int percent) {
     if (FAILED(rows->Next(2000, 1, row.put(), &returned)) || !returned) return false;
     VARIANT path;
     VariantInit(&path);
-    if (FAILED(row->Get(L"__PATH", 0, &path, nullptr, nullptr)) || path.vt != VT_BSTR) return false;
+    if (FAILED(row->Get(L"__PATH", 0, &path, nullptr, nullptr)) || path.vt != VT_BSTR) {
+        VariantClear(&path);
+        return false;
+    }
     BSTR className = SysAllocString(L"WmiMonitorBrightnessMethods"), method = SysAllocString(L"WmiSetBrightness");
     bool ok = SUCCEEDED(services->GetObject(className, 0, nullptr, type.put(), nullptr)) &&
               SUCCEEDED(type->GetMethod(method, 0, signature.put(), nullptr)) && SUCCEEDED(signature->SpawnInstance(0, input.put()));
@@ -563,7 +566,7 @@ bool OpenTrayOverflow(POINT anchor, TrayPlacement placement) {
     const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
     MONITORINFO monitor{sizeof(monitor)};
     if(width<=0||height<=0||!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor))return finish(false,"overflow-monitor");
-    const auto& work = monitor.rcMonitor;
+    const auto& work = monitor.rcWork;
     const int desiredLeft = placement == TrayPlacement::Left ? anchor.x - width :
         placement == TrayPlacement::Right ? anchor.x : anchor.x - width / 2;
     const int desiredTop = placement == TrayPlacement::Above ? anchor.y - height :

@@ -2,6 +2,7 @@
 #include "platform/windows/widget_ui/widget_canvas.h"
 #include <atomic>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -28,6 +29,9 @@ public:
     ~OrganizerIconCache();
     OrganizerIconCache(const OrganizerIconCache&)=delete;
     OrganizerIconCache& operator=(const OrganizerIconCache&)=delete;
+    // Optional persistent binary disk cache (used by Dock so Frame 1 renders
+    // crisp app icons immediately without waiting for Shell COM extraction).
+    void ConfigureDiskCache(std::filesystem::path file);
     // UI-owner calls are serialized. Notify runs on the worker and may only
     // post a notification; it must not call SetPaths/Stop.
     // A size change refreshes each path once while retaining its old visible

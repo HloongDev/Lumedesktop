@@ -14,6 +14,8 @@ bool IsWindowsSettings(const std::string& path);
 std::vector<std::string> DesktopPaths();
 // The program a shortcut starts, or the path itself for anything else.
 std::string ShortcutTarget(const std::string& path);
+// Batch variant reusing a single IShellLinkW/IPersistFile COM instance.
+std::vector<std::string> ShortcutTargets(const std::vector<std::string>& paths);
 // Programs with a taskbar-style window (visible, unowned, not a tool window,
 // not cloaked), excluding this process and Explorer's shell windows.
 std::vector<dock::RunningApp> RunningApps();
@@ -21,7 +23,15 @@ std::vector<dock::RunningApp> RunningApps();
 // minimized, and one with several windows cycles to the next. Returns false
 // when the program has no window (the caller starts it instead).
 bool ActivateProgram(const std::string& executable, bool animateActivation = false);
+// Restores and brings a running program to the front without toggling
+// minimization (used for drag-hover spring-loading).
+bool FocusProgramForDrop(const std::string& executable);
 bool CloseProgram(const std::string& executable);
+// True when `path` is an executable or shortcut to an executable that can open
+// dropped files/folders.
+bool CanOpenWithProgram(const std::string& path);
+// Launches `appPath` passing `files` (folders or files) asynchronously.
+bool OpenPathsWithProgram(const std::string& appPath, const std::vector<std::string>& files);
 // Taskbar-style windows in first-seen order, each marked minimized or not.
 std::vector<dock::ProgramWindow> ProgramWindows();
 std::vector<dock::ProgramWindow> ProgramWindowsFor(const std::string& executable);

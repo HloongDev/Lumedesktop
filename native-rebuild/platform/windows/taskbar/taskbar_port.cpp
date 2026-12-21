@@ -69,17 +69,29 @@ struct WindowsTaskbarPort::Impl {
             std::atomic_bool recoveryCancellation{false};
             const auto& cancellation = recovery ? recoveryCancellation : cancel;
             const bool arm64 = mode == taskbar::Mode::Windows11Arm64;
-            const auto staged = StageTaskbarPayload(paths, arm64, cancellation, launch.executable);
-            if (staged != Error::None) return staged;
-            // The verified child overwrites a per-host report in place. Matching
-            // child and Explorer identities reject content from earlier runs.
             launch.diagnosticsFile = paths.cacheRoot /
                 (L"core-status-" + std::to_wstring(GetCurrentProcessId()) + L".json");
+            // Reuse the payload & framework verification just performed by
+            // Acquire(true) instead of hashing all 28 files and scanning WinRT
+            // PackageManager a second time milliseconds later.
+            if (!recovery && frameworksVerified && stagedArm64 == arm64 && !stagedExecutable.empty() &&
+                GetFileAttributesW(stagedExecutable.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                launch.executable = stagedExecutable;
+                return Error::None;
+            }
+            const auto staged = StageTaskbarPayload(paths, arm64, cancellation, launch.executable);
+            if (staged != Error::None) return staged;
             // An already-installed core must still restore Explorer during
             // shutdown. Missing-framework deployment, however, is cancellable:
             // closing Lume must not begin or wait for a new installation.
             if (recovery && QueryTaskbarFrameworks(arm64).Ready()) return Error::None;
-            return EnsureTaskbarFrameworks(launch.executable.parent_path() / L"frameworks", arm64, cancel);
+            const auto fw = EnsureTaskbarFrameworks(launch.executable.parent_path() / L"frameworks", arm64, cancel);
+            if (fw == Error::None) {
+                stagedExecutable = launch.executable;
+                stagedArm64 = arm64;
+                frameworksVerified = true;
+            }
+            return fw;
         });
     }
     ~Impl() {
@@ -88,7 +100,12 @@ struct WindowsTaskbarPort::Impl {
         core.reset();
         Release();
     }
+    void InvalidateStagedCache() {
+        stagedExecutable.clear();
+        frameworksVerified = false;
+    }
     void Release() {
+        InvalidateStagedCache();
         if (ownership) { ReleaseMutex(ownership); CloseHandle(ownership); ownership = nullptr; }
     }
     Error Acquire(bool transparency, taskbar::Mode& output) {
@@ -122,18 +139,23 @@ struct WindowsTaskbarPort::Impl {
             } else {
                 std::filesystem::path executable;
                 const auto error = StageTaskbarPayload(paths, arm64, cancel, executable);
-                if (error != Error::None) return fail(error);
+                if (error != Error::None) { InvalidateStagedCache(); return fail(error); }
                 // Framework installation runs on the taskbar worker for the
                 // actual launch user, before any appearance/recovery mutation.
                 const auto frameworks = EnsureTaskbarFrameworks(executable.parent_path() / L"frameworks", arm64, cancel);
-                if (frameworks != Error::None) return fail(frameworks);
+                if (frameworks != Error::None) { InvalidateStagedCache(); return fail(frameworks); }
+                stagedExecutable = std::move(executable);
+                stagedArm64 = arm64;
+                frameworksVerified = true;
             }
         }
         return Error::None;
     }
     Error StartCore() {
         if (!paths.allowSystemEffects) return Error::SystemEffectsDisabled;
-        return core->Start();
+        const auto error = core->Start();
+        if (error != Error::None && error != Error::Cancelled) InvalidateStagedCache();
+        return error;
     }
     Error StopCore(bool previous) {
         if (!paths.allowSystemEffects) return Error::SystemEffectsDisabled;
@@ -144,6 +166,9 @@ struct WindowsTaskbarPort::Impl {
     taskbar::Mode mode = taskbar::Mode::Unknown;
     Composition get = nullptr, set = nullptr;
     HANDLE ownership = nullptr;
+    std::filesystem::path stagedExecutable;
+    bool stagedArm64 = false;
+    bool frameworksVerified = false;
     std::unique_ptr<TaskbarCoreProcess> core;
 };
 WindowsTaskbarPort::WindowsTaskbarPort(TaskbarPaths p, const std::atomic_bool& c)

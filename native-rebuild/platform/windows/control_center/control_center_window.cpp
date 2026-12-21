@@ -185,7 +185,8 @@ std::shared_ptr<cc::PanelWorker> SharedBluetoothWorker(){
 struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     struct HitTarget { WidgetRect rect; std::string key; Json value; bool enabled=true; };
     struct Pending { Json value; ULONGLONG until=0; };
-    HWND window=nullptr,owner=nullptr,passwordWindow=nullptr,passwordEdit=nullptr;
+    std::atomic<HWND> window{nullptr};
+    HWND owner=nullptr,passwordWindow=nullptr,passwordEdit=nullptr;
     HINSTANCE instance=nullptr;
     std::shared_ptr<cc::PanelWorker> worker;
     std::shared_ptr<cc::PanelWorker> bluetoothWorker;
@@ -204,7 +205,8 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     RECT anchor{};
     dock::Edge edge=dock::Edge::Bottom;
     Material look=Material::Liquid;
-    bool closing=false,shown=false,fresh=false,haveState=false,en=false,solidFallback=false;
+    std::atomic<bool> closing{false};
+    bool shown=false,fresh=false,haveState=false,en=false,solidFallback=false;
     int pressed=-1,focus=-1,scroll=0,pickerScroll=0;
     std::string page,picker,dragging,passwordSsid;
     ULONGLONG lastFullRead=0;
@@ -236,7 +238,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     }
     void WatchOutside(){
         if(outside)return;
-        auto watcher=std::make_shared<OutsideState>();watcher->window=window;watcher->password=passwordWindow;watcher->generation=workerGeneration;outside=watcher;
+        auto watcher=std::make_shared<OutsideState>();watcher->window=window.load();watcher->password=passwordWindow;watcher->generation=workerGeneration;outside=watcher;
         // Low-level callbacks must keep pumping even while the UI initializes
         // a glass scene or paints an input popup. The thread owns no UI state.
         try{std::thread([watcher]{
@@ -252,7 +254,11 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
             if(const auto thread=watcher->thread.load())PostThreadMessageW(thread,WM_QUIT,0,0);}
     }
     void BindWorker(){
-        if(!workerGeneration)workerGeneration=worker->Bind([weak=weak_from_this()](auto generation){const auto self=weak.lock();return self&&self->window&&!self->closing&&PostMessageW(self->window,kState,static_cast<WPARAM>(generation),0)!=FALSE;});
+        if(!workerGeneration)workerGeneration=worker->Bind([weak=weak_from_this()](auto generation){
+            const auto self=weak.lock();
+            const HWND hwnd=self?self->window.load():nullptr;
+            return self&&hwnd&&!self->closing.load()&&PostMessageW(hwnd,kState,static_cast<WPARAM>(generation),0)!=FALSE;
+        });
     }
     void StopBluetooth(){
         if(bluetoothGeneration)bluetoothWorker->Unbind(std::exchange(bluetoothGeneration,0));
@@ -262,7 +268,9 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         if(!bluetoothWorker)return;
         if(!shown||page!="bluetooth"||!Group("bluetooth").value("on",false)||!On("bluetooth")){StopBluetooth();return;}
         if(!bluetoothGeneration)bluetoothGeneration=bluetoothWorker->Bind([weak=weak_from_this()](auto generation){
-            const auto self=weak.lock();return self&&self->window&&!self->closing&&PostMessageW(self->window,kBluetoothState,static_cast<WPARAM>(generation),0)!=FALSE;
+            const auto self=weak.lock();
+            const HWND hwnd=self?self->window.load():nullptr;
+            return self&&hwnd&&!self->closing.load()&&PostMessageW(hwnd,kBluetoothState,static_cast<WPARAM>(generation),0)!=FALSE;
         });
         bluetoothWorker->Push(bluetoothGeneration,{std::move(key),std::move(value)});
     }
@@ -299,9 +307,19 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         worker->Push(workerGeneration,{std::move(key),std::move(value)});
     }
     void Place(){
-        if(!window)return;const int dpi=static_cast<int>(Dpi());
+        const HWND hwnd=window.load();
+        if(!hwnd)return;
         MONITORINFO monitor{sizeof(monitor)};const POINT centre{(anchor.left+anchor.right)/2,anchor.top};
-        if(!GetMonitorInfoW(MonitorFromPoint(centre,MONITOR_DEFAULTTONEAREST),&monitor))return;
+        const HMONITOR targetMonitor=MonitorFromPoint(centre,MONITOR_DEFAULTTONEAREST);
+        if(!GetMonitorInfoW(targetMonitor,&monitor))return;
+        int dpi=static_cast<int>(Dpi());
+        using GetDpiForMonitorFn=HRESULT(WINAPI*)(HMONITOR,int,UINT*,UINT*);
+        if(const HMODULE shcore=GetModuleHandleW(L"shcore.dll")){
+            if(const auto getDpi=reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore,"GetDpiForMonitor"))){
+                UINT dpiX=0,dpiY=0;
+                if(SUCCEEDED(getDpi(targetMonitor,0,&dpiX,&dpiY))&&dpiX)dpi=static_cast<int>(dpiX);
+            }
+        }
         auto area=monitor.rcWork;const LONG margin=MulDiv(8,dpi,96);
         InflateRect(&area,-margin,-margin);
         const auto inside=SpaceInsideDock(area,anchor,edge,MulDiv(kGap,dpi,96));
@@ -309,7 +327,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         const LONG height=std::min<LONG>(MulDiv(kHeight,dpi,96),area.bottom-area.top);
         const bool fits=inside.right-inside.left>=width&&inside.bottom-inside.top>=height;
         const auto origin=DockPopupOrigin(fits?inside:area,anchor,edge,width,height);
-        SetWindowPos(window,HWND_TOPMOST,origin.x,origin.y,width,height,SWP_NOACTIVATE);
+        SetWindowPos(hwnd,HWND_TOPMOST,origin.x,origin.y,width,height,SWP_NOACTIVATE);
     }
     bool UpdateMaterial(){
         if(!window||closing||!shown||!UseGlass()||lastFrame.pixels.empty())return false;
@@ -577,14 +595,14 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         if(!window||closing)return false;shown=true;solidFallback=false;en=english.load();page.clear();picker.clear();scroll=0;pressed=focus=-1;fresh=haveState;
         BindWorker();canvas=std::make_unique<WidgetCanvas>();opacity=1.f;Place();
         if(!Render()){Close();return false;}
-        const auto target=window;ShowWindow(target,SW_SHOW);if(closing||!IsWindow(target))return false;SetForegroundWindow(target);
+        const auto target=window.load();ShowWindow(target,SW_SHOW);if(closing||!IsWindow(target))return false;SetForegroundWindow(target);
         if(!shown)return true;WatchOutside();ReadState();SetTimer(target,kRefreshTimer,2000,nullptr);
         if(UseGlass()){SetTimer(target,kContactTimer,33,nullptr);if(!SetTimer(target,kMaterialStartTimer,1200,nullptr))Fallback();else CheckMaterial();}
         return true;
     }
     void Destroy(){
         auto keep=shared_from_this();if(closing)return;Close();closing=true;
-        const auto old=window;window=nullptr;material.Detach();
+        const auto old=window.exchange(nullptr);material.Detach();
         if(old){ForgetAcrylicWindow(old);SetWindowLongPtrW(old,GWLP_USERDATA,0);DestroyWindow(old);}
     }
     static LRESULT CALLBACK Proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
@@ -636,8 +654,9 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
                 self->Render();
             }}return 0;
         case kState:if(self->workerGeneration&&static_cast<cc::PanelWorker::Generation>(wp)==self->workerGeneration){auto value=Json::parse(self->worker->Take(self->workerGeneration),nullptr,false);if(value.is_object()){
+            const bool changed=!self->fresh||!self->pending.empty()||value!=self->state;
             self->state=std::move(value);self->fresh=self->haveState=true;self->ReadBluetooth();
-            if(self->shown)self->Render();}if(!self->shown)self->worker->Unbind(std::exchange(self->workerGeneration,0));}return 0;
+            if(self->shown&&changed)self->Render();}if(!self->shown)self->worker->Unbind(std::exchange(self->workerGeneration,0));}return 0;
         case WM_DPICHANGED:self->Place();self->Render();return 0;
         case WM_CLOSE:self->Close();return 0;
         case WM_DESTROY:if(self->window==hwnd){self->Close();self->window=nullptr;self->closing=true;SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);}return 0;
@@ -676,5 +695,5 @@ bool ControlCenterWindow::Toggle(HINSTANCE instance,HWND owner,RECT anchor,Mater
 }
 void ControlCenterWindow::Close(){if(impl_)impl_->Close();}
 bool ControlCenterWindow::IsOpen()const noexcept{return impl_&&impl_->window&&impl_->shown;}
-HWND ControlCenterWindow::Handle()const noexcept{return impl_?impl_->window:nullptr;}
+HWND ControlCenterWindow::Handle()const noexcept{return impl_?impl_->window.load():nullptr;}
 } // namespace lume::platform::windows

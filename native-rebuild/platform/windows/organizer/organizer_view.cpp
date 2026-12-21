@@ -26,19 +26,7 @@ std::vector<std::size_t> Visible(const organizer::Collection& collection,const O
     return result;
 }
 void Outline(WidgetCanvas& canvas,WidgetRect r,float radius,float alpha,float thickness,std::uint32_t rgb=0xffffff){
-    // Stroke the original SVG shape without filling its transparent interior.
-    constexpr float pi=3.14159265358979323846f;
-    const float cx[]={r.x+r.width-radius,r.x+r.width-radius,r.x+radius,r.x+radius};
-    const float cy[]={r.y+radius,r.y+r.height-radius,r.y+r.height-radius,r.y+radius};
-    float firstX=0,firstY=0,previousX=0,previousY=0;
-    for(unsigned corner=0;corner<4;++corner)for(unsigned step=0;step<=12;++step){
-        const float angle=(-.5f+static_cast<float>(corner)*.5f+static_cast<float>(step)/24)*pi;
-        const float x=cx[corner]+std::cos(angle)*radius,y=cy[corner]+std::sin(angle)*radius;
-        if(!corner&&!step){firstX=x;firstY=y;}
-        else canvas.Line(previousX,previousY,x,y,rgb,alpha,thickness);
-        previousX=x;previousY=y;
-    }
-    canvas.Line(previousX,previousY,firstX,firstY,rgb,alpha,thickness);
+    canvas.StrokeRounded(r,radius,rgb,alpha,thickness);
 }
 void SearchGlyph(WidgetCanvas& canvas,WidgetRect r,float opacity){
     const float x=r.x+(r.width-16)/2,y=r.y+(r.height-16)/2;
@@ -293,11 +281,12 @@ void DrawOrganizer(WidgetCanvas& canvas,float width,float height,const organizer
         if(!Intersects(r,layout.viewport)&&(!motion||!Intersects(icon,layout.viewport)))return;
         const bool selected=std::find(view.selection.begin(),view.selection.end(),index)!=view.selection.end();
         const bool hot=hover&&*hover==index,chosen=selected||(view.selected&&*view.selected==index);
+        const bool openWith=view.openTarget&&*view.openTarget==index&&!floating;
         const auto& item=collection.items[index];
         // As on the Windows desktop: a pale tile under the pointer, a stronger
         // blue one with an edge when selected. A dragged icon carries none.
         // Leave room for the lifted icon and all lines of its label.
-        if((hot||chosen)&&!floating){
+        if((hot||chosen||openWith)&&!floating){
             WidgetRect tile{r.x+1,r.y+1,r.width-2,r.height-2};
             if(!list&&!layout.collapsed){
                 const float top=r.y+2.34f*iconScale-8;
@@ -307,11 +296,23 @@ void DrawOrganizer(WidgetCanvas& canvas,float width,float height,const organizer
                 const auto v=layout.viewport;
                 if(r.y>=v.y&&tile.y<v.y+1){tile.height-=v.y+1-tile.y;tile.y=v.y+1;}
             }
-            const auto rgb=chosen?0x99d1ffu:0xcce8ffu;
-            canvas.Rounded(tile,5,rgb,chosen?(hot?.4f:.32f):.18f);
-            Outline(canvas,tile,5,chosen?.62f:.35f,1,rgb);
+            if(openWith){
+                canvas.Rounded(tile,7,0x16324f,.68f);
+                canvas.DashedRounded(tile,7,0x6cb8ff,.98f,1.6f);
+            }else{
+                const auto rgb=chosen?0x99d1ffu:0xcce8ffu;
+                canvas.Rounded(tile,5,rgb,chosen?(hot?.4f:.32f):.18f);
+                Outline(canvas,tile,5,chosen?.62f:.35f,1,rgb);
+            }
         }
         if(!canvas.ImageBitmap(image?image(item):nullptr,icon))Fallback(canvas,icon,item.kind);
+        if(openWith){
+            const float bw=34.f,bh=16.f;
+            const WidgetRect badge{std::clamp(icon.x+icon.width-bw+4,layout.viewport.x,layout.viewport.x+layout.viewport.width-bw),
+                std::clamp(icon.y-4,layout.viewport.y,layout.viewport.y+layout.viewport.height-bh),bw,bh};
+            canvas.Rounded(badge,6,0x246de0,.96f);
+            canvas.Text(L"\u6253\u5f00",badge,10,0xffffff,1,WidgetTextWeight::Semibold,WidgetTextAlign::Center);
+        }
         if(layout.collapsed||!showName||!collection.showNames)return;
         if(list)
             Name(canvas,OrganizerWide(item.name),{r.x+21+24*iconScale,r.y+1,r.width-38-24*iconScale,r.height-2},

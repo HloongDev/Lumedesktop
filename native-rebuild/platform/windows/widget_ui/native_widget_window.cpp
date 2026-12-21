@@ -268,12 +268,14 @@ struct NativeWidgetWindow::State {
         if(menu)return;
         Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;
         if(Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok)return;
+        const std::weak_ptr<bool> guard=alive;
         menu=true;
         const auto result=ports.menu?ports.menu(window,point,Bounds()):
             LumeWidgetMenu::ShowActions(window,point,ports.canRefresh,false,false,false,prefs.frosted,ports.glass,prefs.locked,
                 false,0,false,ports.createLabel.empty()?nullptr:ports.createLabel.c_str(),prefs.transparent,ports.supportsNoMaterial,ports.glass,prefs.acrylic);
-        menu=false;
         Gdiplus::GdiplusShutdown(token);
+        if(guard.expired())return;
+        menu=false;
         if(stopping||!window)return;
         switch(result){
             case 2:Action(WidgetAction::Refresh);break;
@@ -484,6 +486,7 @@ struct NativeWidgetWindow::State {
     bool configuring=false,stopping=false,hover=false,closeHover=false,pressed=false,menu=false,resizing=false;
     bool placementFailed=false;
     bool visibilityKnown=false,contentVisible=false;
+    std::shared_ptr<bool> alive=std::make_shared<bool>(true);
 };
 NativeWidgetWindow::NativeWidgetWindow(HINSTANCE instance,std::wstring title,widget::Limits limits,WidgetWindowPorts ports):
     state_(std::make_unique<State>(instance,std::move(title),limits,std::move(ports))){}

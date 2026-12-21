@@ -1026,6 +1026,54 @@ int main(int argc, char** argv) {
     Check(movedInto == "C:\\Items\\a.txt|c1", "dropping an item on a collection moves it into the collection");
     dropPad.Stop();
 
+    // Open-with drop target: dragging a folder/file onto a Dock app center opens
+    // it with that app instead of pinning; dragging an .exe still pins; Show()
+    // during a click preserves the pressed item so clicks are never swallowed.
+    {
+        std::size_t openActivated = DockWindow::None;
+        std::vector<std::string> openedPaths, pinnedPaths;
+        std::string openedApp;
+        DockWindowPorts openPorts{};
+        openPorts.activate = [&](std::size_t i) { openActivated = i; };
+        openPorts.drop = [&](const std::vector<std::string>& paths, std::size_t) {
+            pinnedPaths = paths;
+            return true;
+        };
+        openPorts.canOpenWith = [](const Item& item) {
+            return item.kind == Kind::Pinned && item.path.size() >= 4 &&
+                   item.path.compare(item.path.size() - 4, 4, ".exe") == 0;
+        };
+        openPorts.openWith = [&](const std::vector<std::string>& paths, const Item& app) {
+            openedPaths = paths;
+            openedApp = app.path;
+            return true;
+        };
+        DockWindow openDock(GetModuleHandleW(nullptr), std::move(openPorts));
+        Check(openDock.Show(items, false), "open-with dock shows");
+        Pump(400);
+        const RECT appRect = openDock.IconBounds(2);
+        const POINT appCenter{(appRect.left + appRect.right) / 2, (appRect.top + appRect.bottom) / 2};
+        Check(openDock.DragHover(appCenter, false, false), "dragging a folder over an app center hovers");
+        Check(openDock.OpenTarget() == "C:\\Apps\\a.exe" && openDock.DragSlot() == DockWindow::None,
+              "dragging a folder over an app center selects open-with instead of opening a pin gap");
+        Check(openDock.DropPathsAt({"C:\\Work\\ProjectFolder"}, appCenter), "dropping a folder on an app opens it");
+        Check(openedApp == "C:\\Apps\\a.exe" && openedPaths == std::vector<std::string>{"C:\\Work\\ProjectFolder"} &&
+                  pinnedPaths.empty(),
+              "openWith callback receives dropped folder and does not pin it");
+        openedApp.clear(); openedPaths.clear();
+        Check(openDock.DropPathsAt({"C:\\Apps\\newtool.exe"}, appCenter), "dropping an exe still pins");
+        Check(openedApp.empty() && pinnedPaths == std::vector<std::string>{"C:\\Apps\\newtool.exe"},
+              "dropping an executable onto an app pins it instead of open-with");
+
+        // Mid-click Show() refresh must not swallow clicks.
+        const LPARAM clickPos = IconAt(openDock, 2);
+        SendMessageW(openDock.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, clickPos);
+        Check(openDock.Show(items, false), "mid-click Show refresh succeeds");
+        SendMessageW(openDock.Handle(), WM_LBUTTONUP, 0, clickPos);
+        Check(openActivated == 2, "mid-click Show refresh preserves pressed state and still activates");
+        openDock.Stop();
+    }
+
     CoUninitialize();
     if (failures) return 1;
     std::cout << "dock window passed\n";

@@ -15,6 +15,11 @@ bool OpenOrganizerTarget(const std::wstring&);
 // Uses desktop Shell automation for ordinary local applications, with the
 // isolated Shell host for other targets. True means the request was accepted.
 bool OpenDesktopApplication(const std::wstring&);
+// True when `appPath` resolves to an executable application (not a folder or
+// virtual shell location) that can open dropped files/folders.
+bool CanApplicationOpenPaths(const std::wstring& appPath);
+// Launches `appPath` passing `paths` (files or folders) asynchronously off the UI thread.
+bool OpenPathsWithApplication(const std::wstring& appPath, const std::vector<std::wstring>& paths);
 // Prestarts the isolated STA used by organizer context menus.
 void WarmOrganizerShellContextMenuHost();
 void StopOrganizerShellContextMenuHost();

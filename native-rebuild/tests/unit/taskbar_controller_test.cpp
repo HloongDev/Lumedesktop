@@ -351,5 +351,33 @@ int main() {
         Check(controller.Shutdown(disabled) && exitStore.Load("taskbar.json").record.preferences == disabled &&
               !HasRecovery(exitStore.Load("taskbar.json").record), "explicit exit retry commits and recovers ownership");
     }
+    {
+        // Reboot/fast-shutdown adoption: when previous process left ownsCore=true
+        // and the user still wants Win11 transparency + hiding, adopt directly
+        // without launching+stopping a throwaway recovery core.
+        Files adoptFiles; RecordStore adoptStore(adoptFiles);
+        Record abandoned;
+        abandoned.preferences.enabled = true;
+        abandoned.preferences.transparentTaskbar = true;
+        abandoned.preferences.autoHideTaskbar = true;
+        abandoned.preferences.hideBehavior = HideBehavior::FullyHidden;
+        abandoned.ownsCore = true;
+        abandoned.ownsAutoHide = true;
+        abandoned.originalAutoHide = false;
+        Visibility oldBar; oldBar.window = 501; oldBar.process = 10; oldBar.processCreated = 10;
+        abandoned.hiddenTaskbars = {oldBar};
+        Check(adoptStore.Save("taskbar.json", abandoned), "write reboot adoption fixture");
+        Port win11; win11.files = &adoptFiles; win11.mode = Mode::Windows11X64; win11.autoHide = false;
+        Visibility newBar; newBar.window = 601; newBar.process = 20; newBar.processCreated = 20;
+        win11.visibility = {newBar};
+        Controller adopted(adoptStore, "taskbar.json", win11);
+        Check(adopted.Tick() && win11.starts == 1 && win11.stops == 0 && win11.autoHide && win11.fullyHidden &&
+              adopted.Journal().ownsCore && adopted.Journal().ownsAutoHide &&
+              adopted.Journal().hiddenTaskbars.size() == 1 && adopted.Journal().hiddenTaskbars[0].window == 601,
+              "Win11 reboot fast-path adopts core and hides taskbar in a single launch without recovery stop");
+        Check(adopted.Shutdown() && win11.stops == 1 && !win11.autoHide && !win11.fullyHidden &&
+              !adopted.Snapshot().pendingRecovery,
+              "fast-path adopted controller still restores cleanly on shutdown");
+    }
     std::cout << "taskbar controller passed\n";
 }

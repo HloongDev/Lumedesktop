@@ -41,6 +41,9 @@ struct WallpaperSessionOptions {
     std::string root;
     std::wstring executable;
     bool verification=false;
+    // Defer parsing the multi-MB online catalog cache during hidden sign-in
+    // startup until the manager requests the wallpaper catalog.
+    bool deferCatalogCache=false;
     HWND verificationParent=nullptr;
     // Supply the restored playback policy before Restore starts any player.
     application_settings::Preferences::PerformanceSettings performanceSettings;

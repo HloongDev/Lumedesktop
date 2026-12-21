@@ -220,16 +220,32 @@ bool Controller::Tick() {
     hideApplied_ = false;
     Error previousCoreError = Error::None;
     if (initialRecovery_) {
-        if (!RestoreOwned()) {
-            // Independent recovery has finished, while a previous core still
-            // cannot restore. Retain only that work, rather than restoring and
-            // reapplying hiding on every subsequent retry.
-            if (!record_.ownsCore || record_.ownsAutoHide || !record_.appearances.empty() ||
-                !record_.hiddenTaskbars.empty()) return false;
-            previousCoreError = error_;
-            initialCoreRecovery_ = true;
+        const auto desired = Effective();
+        // Fast-path adoption: when Win11 transparency core ownership is still
+        // desired and there are no classic appearances to roll back, adopt
+        // hiding/core ownership directly instead of launching+stopping a
+        // throwaway recovery core (saves 3-17s on boot and avoids taskbar flash).
+        if (desired.enabled && desired.transparentTaskbar && record_.appearances.empty() && record_.ownsCore) {
+            if (!acquired_) {
+                if (!Acquire(false)) return false;
+                return Tick();
+            }
+            if (mode_ != Mode::Classic) {
+                initialRecovery_ = false;
+            }
         }
-        initialRecovery_ = false;
+        if (initialRecovery_) {
+            if (!RestoreOwned()) {
+                // Independent recovery has finished, while a previous core still
+                // cannot restore. Retain only that work, rather than restoring and
+                // reapplying hiding on every subsequent retry.
+                if (!record_.ownsCore || record_.ownsAutoHide || !record_.appearances.empty() ||
+                    !record_.hiddenTaskbars.empty()) return false;
+                previousCoreError = error_;
+                initialCoreRecovery_ = true;
+            }
+            initialRecovery_ = false;
+        }
     }
     const auto preferences = Effective();
     if (!preferences.enabled) {

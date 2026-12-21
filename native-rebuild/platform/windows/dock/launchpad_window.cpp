@@ -478,6 +478,7 @@ struct LaunchpadWindow::Impl {
     int pressed = -1, dragged = -1, drop = -1;
     bool outside = false;  // the dragged item is over the Dock
     bool refreshPending = false;
+    bool mouseTracking = false;
     POINT pressPoint{};
     float dragX = 0, dragY = 0, grabX = 0, grabY = 0;
     struct DragDiagnostics {
@@ -765,8 +766,8 @@ struct LaunchpadWindow::Impl {
             if (traceStarted) RecordDragSample(DragSample::GhostMove, ui_stall::Now() - traceStarted);
         });
         if (!ghost || dragged < 0) return;
-        POINT origin{static_cast<LONG>(std::lround((dragX - grabX) * dpi / 96)) - 6,
-                     static_cast<LONG>(std::lround((dragY - grabY) * dpi / 96)) - 6};
+        POINT origin{static_cast<LONG>(std::lround((dragX - grabX - 6.f) * dpi / 96)),
+                     static_cast<LONG>(std::lround((dragY - grabY - 6.f) * dpi / 96))};
         ClientToScreen(window, &origin);
         if (!ghostPlaced) {
             if (!ghostSurface.Present(ghost, ghostBitmap, &origin)) return;
@@ -818,14 +819,28 @@ struct LaunchpadWindow::Impl {
         shown = ports.filter ? ports.filter(all, query) : all;
         page = std::clamp(page, 0, Pages() - 1);
         hover = -1;
+        if (dragged < 0) pressed = -1;
     }
     void Refresh() {
         if (collectionClosing) return;
-        // A desktop change during a drag must not renumber the items under the
-        // pointer; apply it once the drag ends.
-        if (dragged >= 0) { refreshPending = true; return; }
+        // A desktop change during a press or drag must not renumber the items
+        // under the pointer; apply it once the interaction ends.
+        if (dragged >= 0 || pressed >= 0) { refreshPending = true; return; }
         all = ports.entries ? ports.entries() : std::vector<dock::Entry>{};
         Filter();
+    }
+    void AbortDrag(const char* outcome) {
+        if (dragged < 0 && pressed < 0 && !outside) return;
+        HideGhost();
+        if (outside && ports.leaveOutside) ports.leaveOutside();
+        outside = false;
+        dropCollectionId.clear();
+        if (dragged >= 0) {
+            FinishDragDiagnostics(outcome);
+            FlushDragDiagnostics();
+        }
+        dragged = drop = pressed = -1;
+        if (window && GetCapture() == window) ReleaseCapture();
     }
     void SetCollectionView(std::string id, std::string title) {
         if (compact) {
@@ -1093,7 +1108,7 @@ struct LaunchpadWindow::Impl {
         const int oldPanel=panelScale,oldIcon=iconScale;panelScale=nextPanel;iconScale=nextIcon;
         if(!window)return true;
         if(!Geometry(dockAnchor)){panelScale=oldPanel;iconScale=oldIcon;return false;}
-        if(dragged>=0){FinishDragDiagnostics("appearance-changed");FlushDragDiagnostics();dragged=drop=pressed=-1;if(GetCapture()==window)ReleaseCapture();}
+        AbortDrag("appearance-changed");
         collectionSharp.reset();collectionBackground.reset();motion.clear();
         page=std::clamp(page,0,Pages()-1);
         if(!visible)return true;
@@ -1105,7 +1120,7 @@ struct LaunchpadWindow::Impl {
         maximized=next;
         if(!window)return true;
         if(!Geometry(dockAnchor)){maximized=!next;Geometry(dockAnchor);return false;}
-        if(dragged>=0){FinishDragDiagnostics("maximize-changed");FlushDragDiagnostics();dragged=drop=pressed=-1;if(GetCapture()==window)ReleaseCapture();}
+        AbortDrag("maximize-changed");
         collectionSharp.reset();collectionBackground.reset();motion.clear();
         hoverKind=HitKind::None;hover=-1;
         page=std::clamp(page,0,Pages()-1);
@@ -1158,7 +1173,7 @@ struct LaunchpadWindow::Impl {
         // icon on each spring frame. Keep its final geometry and fade it in.
         if (transparent) spreadX = spreadY = {1, 0};
         closing = false;
-        pressed = dragged = drop = -1;
+        AbortDrag("reopened");
         Refresh();
         visible = true;
         if (reducedMotion) { presence = {1, 0}; spreadX = spreadY = {1, 0}; }
@@ -1241,6 +1256,10 @@ struct LaunchpadWindow::Impl {
             AimClose();
         }
         HideGhost();
+        if (outside && ports.leaveOutside) ports.leaveOutside();
+        outside = false;
+        dropCollectionId.clear();
+        mouseTracking = false;
         FreezeSearch();
         // Retain the same text/selection as the live EDIT throughout closing.
         Paint();
@@ -1827,6 +1846,10 @@ struct LaunchpadWindow::Impl {
         }
     }
     void BeginDrag(float x, float y) {
+        if (pressed < 0 || static_cast<std::size_t>(pressed) >= shown.size()) {
+            pressed = -1;
+            return;
+        }
         StartDragDiagnostics();
         dragged = pressed;
         drop = pressed;
@@ -2350,7 +2373,10 @@ struct LaunchpadWindow::Impl {
                     const POINT inside{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
                     // Leaving the panel towards the Dock hands the drop to it.
                     const bool wasOutside = self->outside;
-                    self->outside = !PtInRect(&client, inside) && self->ports.dragOutside && self->ports.dragOutside(screen);
+                    const auto& draggedEntry = self->shown[static_cast<std::size_t>(self->dragged)];
+                    self->outside = !PtInRect(&client, inside) &&
+                        (self->ports.dragOutsideEntry ? self->ports.dragOutsideEntry(draggedEntry, screen)
+                                                      : (self->ports.dragOutside && self->ports.dragOutside(screen)));
                     if (!wasOutside && self->outside) {
                         // The Dock owns the insertion gap now; collapse the panel's
                         // own slot so the grid does not keep a stale preview.
@@ -2358,12 +2384,18 @@ struct LaunchpadWindow::Impl {
                         self->dropCollectionId.clear();
                         self->Animate();
                     }
-                    // Leaving it sideways or upwards drags the file to other
-                    // programs, as from the desktop; downwards stays for the Dock.
+                    // Leaving away from the Dock drags the file to other
+                    // programs, as from the desktop; towards the Dock stays for it.
                     RECT frame{};
                     GetWindowRect(hwnd, &frame);
-                    if (!self->compact && !self->outside && !PtInRect(&client, inside) && screen.y < frame.bottom) {
-                        const auto entry = self->shown[static_cast<std::size_t>(self->dragged)];
+                    const bool awayFromDock =
+                        self->dockEdge == dock::Edge::Top ? screen.y > frame.top :
+                        self->dockEdge == dock::Edge::Left ? screen.x > frame.left :
+                        self->dockEdge == dock::Edge::Right ? screen.x < frame.right :
+                        screen.y < frame.bottom;
+                    if (!self->compact && !draggedEntry.collection && !self->outside &&
+                        !PtInRect(&client, inside) && awayFromDock) {
+                        const auto entry = draggedEntry;
                         const auto path = OrganizerWide(entry.path);
                         if (wasOutside && self->ports.leaveOutside) self->ports.leaveOutside();
                         self->EndDrag(false, "shell-drag");
@@ -2402,14 +2434,17 @@ struct LaunchpadWindow::Impl {
                 self->Animate();
                 self->Paint();
             }
-            TRACKMOUSEEVENT track{};
-            track.cbSize = sizeof(track);
-            track.dwFlags = TME_LEAVE;
-            track.hwndTrack = hwnd;
-            TrackMouseEvent(&track);
+            if (!self->mouseTracking) {
+                TRACKMOUSEEVENT track{};
+                track.cbSize = sizeof(track);
+                track.dwFlags = TME_LEAVE;
+                track.hwndTrack = hwnd;
+                self->mouseTracking = TrackMouseEvent(&track) != FALSE;
+            }
             return 0;
         }
         case WM_MOUSELEAVE:
+            self->mouseTracking = false;
             if (self->dragged < 0) { self->hoverKind = HitKind::None; self->hover = -1; self->Animate(); self->Paint(); }
             return 0;
         case WM_MOUSEWHEEL: if (self->visible) self->Turn(GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1); return 0;

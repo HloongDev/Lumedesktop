@@ -24,8 +24,19 @@ foreach ($bits in $bitsList) {
     $machine = if ($bits -eq '32') { 'x86' } else { 'x64' }
     $testing = if ($IncludeVerification) { 'ON' } else { 'OFF' }
     $targets = if ($IncludeVerification) { 'LumeMinimizeHost lume-minimize-animation-runtime-test' } else { 'LumeMinimizeHost' }
-    $command = '""{0}" {1} >nul && set "VSLANG=1033" && cmake -S "{2}" -B "{3}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING={4} && cmake --build "{3}" --target {5} --parallel 2"' -f $vcvars,$machine,$source,$build,$testing,$targets
-    & $env:COMSPEC /d /s /c $command *> $buildLog
+    $cmdFile = Join-Path $output "minimize-host-build-$bits.cmd"
+    $cmdBody = @"
+@echo off
+call "$vcvars" $machine >nul
+if errorlevel 1 exit /b 1
+set "VSLANG=1033"
+cmake -S "$source" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING=$testing
+if errorlevel 1 exit /b 1
+cmake --build "$build" --target $targets --parallel 2
+"@
+    Set-Content -LiteralPath $cmdFile -Value $cmdBody -Encoding ASCII
+    & $env:COMSPEC /d /c "`"$cmdFile`"" *> $buildLog
+    Remove-Item -LiteralPath $cmdFile -Force -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $buildLog -Tail 50
         throw "Minimize animation $bits-bit build failed. Full log: $buildLog"
