@@ -177,6 +177,7 @@ let islandNotificationTimeout=null;
 function sendIslandNotificationCommand(command){
   const {action,...fields}=command;
   delete fields.version;delete fields.scope;
+  if(action==='preview-banner')return bridge.islandNotifications(action,fields);
   if(action!=='snapshot'&&['loading','saving','unavailable'].includes(state.islandNotificationsStatus))return false;
   if(action==='snapshot'&&state.islandNotificationsStatus==='saving')return false;
   clearTimeout(islandNotificationTimeout);

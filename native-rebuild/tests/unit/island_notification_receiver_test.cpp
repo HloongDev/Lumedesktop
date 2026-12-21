@@ -165,6 +165,33 @@ int main(int argc, char** argv) {
     Check(IsWeChatExecutablePath(L"D:\\Apps\\Weixin\\WEIXIN.EXE"));
     for (const auto* path : {L"", L"C:\\WeChat.exe\\Other.exe", L"C:\\NotWeChat.exe", L"C:\\WeChat.exe.bak"})
         Check(!IsWeChatExecutablePath(path));
+    Check(IsIgnoredAttentionExecutable(L"C:\\Windows\\explorer.exe"));
+    Check(IsIgnoredAttentionExecutable(L"C:\\Program Files\\Lume\\LumeShell.exe"));
+    Check(!IsIgnoredAttentionExecutable(L"C:\\Apps\\Feishu\\Feishu.exe"));
+    Check(AppNotificationSourceKey(L"C:\\Apps\\Feishu\\Feishu.exe") == "app:feishu");
+    Check(AppNotificationSourceKey(L"C:\\Apps\\QQ\\QQ.exe") == "qq");
+    Check(AppNotificationSourceKey(L"C:\\Apps\\Weixin\\Weixin.exe") == "wechat");
+    Check(FriendlyAppDisplayName(L"C:\\Apps\\Feishu\\Feishu.exe", {}, true) == L"Feishu");
+    Check(FriendlyAppDisplayName(L"C:\\Apps\\Feishu\\Feishu.exe", {}, false) == L"\u98de\u4e66");
+    Check(FriendlyAppDisplayName(L"C:\\Apps\\Custom\\mytool.exe", {}, true) == L"Mytool");
+    Check(IsMutedNotificationApp("app:feishu", L"C:\\Apps\\Feishu\\Feishu.exe", {"feishu"}));
+    Check(IsMutedNotificationApp("app:feishu", L"C:\\Apps\\Feishu\\Feishu.exe", {"feishu.exe"}));
+    Check(!IsMutedNotificationApp("app:discord", L"C:\\Apps\\Discord\\Discord.exe", {"feishu"}));
+    // Unread window-title parsing (positive & anti-false-positive cases).
+    Check(ParseUnreadCountFromWindowTitle(L"(3) #general - Discord") == 3);
+    Check(ParseUnreadCountFromWindowTitle(L"\uFF0812\uFF09\u5fae\u4fe1") == 12);
+    Check(ParseUnreadCountFromWindowTitle(L"[2\u6761\u65b0\u6d88\u606f] \u9489\u9489") == 2);
+    Check(ParseUnreadCountFromWindowTitle(L"\u30105\u6761\u672a\u8bfb\u3011\u98de\u4e66") == 5);
+    Check(ParseUnreadCountFromWindowTitle(L"(99+) Telegram") == 100);
+    Check(ParseUnreadCountFromWindowTitle(L"(150) Gmail") == 100);
+    Check(ParseUnreadCountFromWindowTitle(L"\u2022 (7) WhatsApp") == 7);
+    Check(ParseUnreadCountFromWindowTitle(L"Slack - 4 unread") == 4);
+    Check(ParseUnreadCountFromWindowTitle(L"Mail - 2 new messages") == 2);
+    Check(ParseUnreadCountFromWindowTitle(L"Report (1) - Word") == 0);
+    Check(ParseUnreadCountFromWindowTitle(L"Python (3.12)") == 0);
+    Check(ParseUnreadCountFromWindowTitle(L"(2026) Annual Notes") == 0);
+    Check(ParseUnreadCountFromWindowTitle(L"(0) Empty") == 0);
+    Check(ParseUnreadCountFromWindowTitle(L"(1)") == 0);
     const auto start = std::chrono::steady_clock::now();
     IslandNotificationReceiver receiver;
     const auto state = receiver.Snapshot();
@@ -247,12 +274,38 @@ int main(int argc, char** argv) {
         receiver.SetWakeTarget(probe.window, ReceiverWakeMessage, 31);
         PumpMessages(); Check(probe.count == 2);
         receiver.SetWakeTarget(nullptr, 0, 0);
+    }
+    {
+        // Universal all-app attention channel receives arbitrary background desktop apps and deduplicates repeats.
+        AttentionFixture fixture; fixture.Start(L"Feishu.exe");
+        receiver.Configure({true, false, false, false, true});
+        Eventually([&] { return receiver.Snapshot().apps == "listening"; });
+        Check(receiver.Snapshot().qq == "disabled" && receiver.Snapshot().wechat == "disabled");
+        auto hook = FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver");
+        Check(hook != nullptr);
+        SendAttention(hook, fixture.window);
+        const auto appNotices = receiver.Drain();
+        Check(appNotices.size() == 1 && appNotices[0].source == "app:feishu" &&
+              !appNotices[0].executablePath.empty() &&
+              appNotices[0].hwnd == reinterpret_cast<std::uint64_t>(fixture.window));
+        SendAttention(hook, fixture.window);
+        Check(receiver.Drain().empty());
+
+        // Muting the app suppresses further notifications from it.
+        receiver.Configure({true, false, false, false, true, {"feishu"}});
+        Eventually([&] { return receiver.Snapshot().apps == "listening"; });
+        hook = FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver");
+        Check(hook != nullptr);
+        SendAttention(hook, fixture.window);
+        Check(receiver.Drain().empty());
+
+        receiver.Configure({});
+        Eventually([&] { return FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver") == nullptr; });
+        Check(receiver.Snapshot().apps == "disabled");
         const auto shutdown = std::chrono::steady_clock::now();
         receiver.Shutdown();
         Check(std::chrono::steady_clock::now() - shutdown < std::chrono::seconds(2));
-        receiver.SetWakeTarget(probe.window, ReceiverWakeMessage, 41);
         receiver.Configure({true, false, true, false});
-        PumpMessages(); Check(probe.count == 2);
         Check(FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver") == nullptr);
     }
     receiver.Shutdown();

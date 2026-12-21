@@ -7,6 +7,7 @@
 #include "vendor/nlohmann/json.hpp"
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -14,6 +15,22 @@ namespace lume::shell {
 namespace {
 namespace sm = lume::stage_manager;
 namespace win_sm = lume::platform::windows::stage_manager;
+
+std::string WideToUtf8(const std::wstring& wide) {
+    if (wide.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                        out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::string BasenameKey(std::string_view normalizedPath) {
+    const std::size_t slash = normalizedPath.find_last_of("\\/");
+    return std::string(slash == std::string_view::npos ? normalizedPath : normalizedPath.substr(slash + 1));
+}
 }  // namespace
 
 struct StageManagerSession::Impl {
@@ -36,6 +53,7 @@ struct StageManagerSession::Impl {
     win_sm::WindowTracker tracker;
     win_sm::StageStripWindow strip;
     std::set<std::uint64_t> managedMinimized;
+    std::map<std::string, std::uint32_t> attentionGroupCounts;
 
     Impl(HINSTANCE instance,
          StageManagerSessionOptions opts,
@@ -148,12 +166,81 @@ struct StageManagerSession::Impl {
             }
         }
 
+        // Clear unread badges for the active foreground group or any closed groups.
+        if (!attentionGroupCounts.empty()) {
+            const auto& activeId = model.ActiveGroupId();
+            std::set<std::string> liveIds;
+            for (const auto& group : model.Groups()) liveIds.insert(group.id);
+            for (auto it = attentionGroupCounts.begin(); it != attentionGroupCounts.end();) {
+                if (it->first == activeId || liveIds.count(it->first) == 0) {
+                    it = attentionGroupCounts.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+
         std::vector<std::uint64_t> activeHandles;
         if (fg) activeHandles.push_back(fg);
+        strip.SetAttentionGroups(attentionGroupCounts);
         strip.UpdateGroups(model.SidebarGroups(0, 0), activeHandles);
         if (model.SidebarCount() != prevCount && !applying && notify) {
             notify(State(), false);
         }
+    }
+
+    std::string FindGroupForApp(std::uint64_t hwnd, const std::wstring& executablePath) const {
+        if (hwnd) {
+            for (const auto& group : model.Groups()) {
+                for (const auto& win : group.windows) {
+                    if (win.handle == hwnd) return group.id;
+                }
+            }
+        }
+        const std::string normalizedExe = sm::NormalizeExecutableKey(WideToUtf8(executablePath));
+        if (normalizedExe.empty()) return {};
+        const std::string wantedBase = BasenameKey(normalizedExe);
+        std::string baseMatch;
+        for (const auto& group : model.Groups()) {
+            const std::string groupExe = sm::NormalizeExecutableKey(group.executable);
+            if (groupExe == normalizedExe) return group.id;
+            if (baseMatch.empty() && !wantedBase.empty() && BasenameKey(groupExe) == wantedBase) {
+                baseMatch = group.id;
+            }
+        }
+        return baseMatch;
+    }
+
+    void MarkAppAttention(std::uint64_t hwnd, const std::wstring& executablePath, std::uint32_t unreadCount) {
+        if (stopped || !prefs.enabled || !Running() || options.verification) return;
+        SyncWindows();
+        const std::string groupId = FindGroupForApp(hwnd, executablePath);
+        if (groupId.empty() || groupId == model.ActiveGroupId()) return;
+        const auto it = attentionGroupCounts.find(groupId);
+        const std::uint32_t nextCount = unreadCount ? unreadCount : (it != attentionGroupCounts.end() ? it->second : 0u);
+        if (it == attentionGroupCounts.end() || it->second != nextCount) {
+            attentionGroupCounts[groupId] = nextCount;
+            strip.SetAttentionGroups(attentionGroupCounts);
+        }
+    }
+
+    bool ActivateAppFromNotification(std::uint64_t hwnd, const std::wstring& executablePath) {
+        if (stopped || !prefs.enabled || !Running() || transitioning || options.verification) return false;
+        SyncWindows();
+        const std::string groupId = FindGroupForApp(hwnd, executablePath);
+        if (groupId.empty()) return false;
+        if (attentionGroupCounts.erase(groupId) > 0) {
+            strip.SetAttentionGroups(attentionGroupCounts);
+        }
+        if (groupId == model.ActiveGroupId()) {
+            if (hwnd && IsWindow(reinterpret_cast<HWND>(hwnd))) {
+                const auto res = win_sm::WindowTracker::ActivateWindowRobust(hwnd);
+                return res.visibleAfter;
+            }
+            return true;
+        }
+        ActivateGroup(groupId);
+        return true;
     }
 
     void ActivateGroup(const std::string& groupId) {
@@ -284,6 +371,7 @@ struct StageManagerSession::Impl {
             tracker.Stop();
             strip.Stop();
             model.Clear();
+            attentionGroupCounts.clear();
             RestoreManagedWindows();
             return true;
         }
@@ -395,6 +483,7 @@ struct StageManagerSession::Impl {
         tracker.Stop();
         strip.Stop();
         model.Clear();
+        attentionGroupCounts.clear();
         RestoreManagedWindows();
     }
 };
@@ -416,6 +505,12 @@ std::wstring StageManagerSession::State() const { return impl_->State(); }
 bool StageManagerSession::Running() const { return impl_->Running(); }
 HWND StageManagerSession::Handle() const { return impl_->strip.Handle(); }
 const stage_manager::Preferences& StageManagerSession::Snapshot() const { return impl_->prefs; }
+bool StageManagerSession::ActivateAppFromNotification(std::uint64_t hwnd, const std::wstring& executablePath) {
+    return impl_->ActivateAppFromNotification(hwnd, executablePath);
+}
+void StageManagerSession::MarkAppAttention(std::uint64_t hwnd, const std::wstring& executablePath, std::uint32_t unreadCount) {
+    impl_->MarkAppAttention(hwnd, executablePath, unreadCount);
+}
 void StageManagerSession::Refresh() { impl_->SyncWindows(); }
 void StageManagerSession::Shutdown() { impl_->Shutdown(); }
 

@@ -229,6 +229,7 @@ struct StageStripWindow::Impl {
     lume::stage_manager::Preferences prefs;
     std::vector<lume::stage_manager::StageGroup> sidebarGroups;
     std::vector<std::uint64_t> activeHandles;
+    std::map<std::string, std::uint32_t> attentionGroups;
     std::vector<CardSlot> slots;
     std::map<std::string, CardMotion> motions;
     DockSpring emptyHoverSpring;
@@ -636,6 +637,14 @@ struct StageStripWindow::Impl {
             UpdateOverlapState();
             SyncCaptureTargets();
             StartAnimation();
+            RenderFrame(false, true);
+        }
+    }
+
+    void SetAttentionGroups(const std::map<std::string, std::uint32_t>& nextAttention) {
+        if (attentionGroups == nextAttention) return;
+        attentionGroups = nextAttention;
+        if (running && visible) {
             RenderFrame(false, true);
         }
     }
@@ -1162,6 +1171,36 @@ struct StageStripWindow::Impl {
                                      WidgetTextWeight::Semibold, WidgetTextAlign::Center);
                     }
 
+                    if (const auto attnIt = attentionGroups.find(slot.groupId); attnIt != attentionGroups.end()) {
+                        const bool useInnerTop = slot.totalWindows <= 1;
+                        const float dotCx = rightDock
+                            ? (useInnerTop ? (iconX + 2.0f) : (iconX + iconSize - 2.0f))
+                            : (useInnerTop ? (iconX + iconSize - 2.0f) : (iconX + 2.0f));
+                        const float dotCy = iconY + 2.0f;
+                        const std::uint32_t unreadCount = attnIt->second;
+                        if (unreadCount > 0) {
+                            const std::wstring text = unreadCount >= 100 ? L"99+" : std::to_wstring(unreadCount);
+                            const float pillH = 15.5f;
+                            const float pillW = text.size() >= 3 ? 26.0f : text.size() == 2 ? 20.5f : 15.5f;
+                            const float pillX = dotCx - pillW * 0.5f;
+                            const float pillY = dotCy - pillH * 0.5f;
+                            canvas->Rounded({pillX - 1.5f, pillY - 1.5f, pillW + 3.0f, pillH + 3.0f},
+                                            (pillH + 3.0f) * 0.5f, 0xff3b30, 0.24f * opacity);
+                            canvas->Rounded({pillX - 1.0f, pillY - 1.0f, pillW + 2.0f, pillH + 2.0f},
+                                            (pillH + 2.0f) * 0.5f, 0xffffff, 0.92f * opacity);
+                            canvas->Rounded({pillX, pillY, pillW, pillH},
+                                            pillH * 0.5f, 0xff3b30, opacity);
+                            canvas->Text(text, {pillX, pillY - 0.5f, pillW, pillH + 0.5f},
+                                         9.5f, 0xffffff, opacity,
+                                         WidgetTextWeight::Semibold, WidgetTextAlign::Center);
+                        } else {
+                            // Subtle glow + crisp white halo + macOS system red unread indicator.
+                            canvas->AnnularSector(dotCx, dotCy, 0.0f, 8.2f, 0.0f, 360.0f, 0xff3b30, 0.28f * opacity);
+                            canvas->AnnularSector(dotCx, dotCy, 0.0f, 6.2f, 0.0f, 360.0f, 0xffffff, 0.94f * opacity);
+                            canvas->AnnularSector(dotCx, dotCy, 0.0f, 4.7f, 0.0f, 360.0f, 0xff3b30, opacity);
+                        }
+                    }
+
                     if (hover > 0.03f) {
                         const float pillAlpha = hover * opacity;
                         std::wstring title = OrganizerWide(slot.label);
@@ -1583,6 +1622,10 @@ bool StageStripWindow::UpdatePreferences(const lume::stage_manager::Preferences&
 void StageStripWindow::UpdateGroups(const std::vector<lume::stage_manager::StageGroup>& sidebarGroups,
                                     const std::vector<std::uint64_t>& activeHandles) {
     impl_->UpdateGroups(sidebarGroups, activeHandles);
+}
+
+void StageStripWindow::SetAttentionGroups(const std::map<std::string, std::uint32_t>& groupCounts) {
+    impl_->SetAttentionGroups(groupCounts);
 }
 
 void StageStripWindow::CaptureBeforeMinimize(const std::vector<std::uint64_t>& handles) {

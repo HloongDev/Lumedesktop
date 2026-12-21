@@ -354,6 +354,12 @@ struct DesktopApplication::State {
             islandSettingsSection=dynamic_island::ExpandedWidgetIds[static_cast<std::size_t>(widget)];
             Open(ManagerPage::DynamicIsland);
         };
+        value.activateAppWindow=[this](std::uint64_t hwnd,const std::wstring& executablePath){
+            return !exiting&&stageManager.ActivateAppFromNotification(hwnd,executablePath);
+        };
+        value.notifyAppAttention=[this](std::uint64_t hwnd,const std::wstring& executablePath,std::uint32_t unreadCount){
+            if(!exiting)stageManager.MarkAppAttention(hwnd,executablePath,unreadCount);
+        };
         value.previewWallpaper=[] {
             wchar_t executable[32768]{};
             const auto length=GetModuleFileNameW(nullptr,executable,32768);

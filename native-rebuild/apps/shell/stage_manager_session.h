@@ -36,6 +36,8 @@ public:
     bool Running() const;
     HWND Handle() const;
     const stage_manager::Preferences& Snapshot() const;
+    bool ActivateAppFromNotification(std::uint64_t hwnd, const std::wstring& executablePath);
+    void MarkAppAttention(std::uint64_t hwnd, const std::wstring& executablePath, std::uint32_t unreadCount = 0);
     void Refresh();
     void Shutdown();
 

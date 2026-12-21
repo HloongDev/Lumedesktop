@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,6 +36,8 @@ public:
     bool UpdatePreferences(const lume::stage_manager::Preferences& preferences);
     void UpdateGroups(const std::vector<lume::stage_manager::StageGroup>& sidebarGroups,
                       const std::vector<std::uint64_t>& activeHandles = {});
+    // Maps groupId -> unread count (0 = plain red dot, 1..99 = numeric badge, 100 = 99+).
+    void SetAttentionGroups(const std::map<std::string, std::uint32_t>& groupCounts);
     void CaptureBeforeMinimize(const std::vector<std::uint64_t>& handles);
     void ShowNotice(const std::wstring& message);
     void RequestRefresh();

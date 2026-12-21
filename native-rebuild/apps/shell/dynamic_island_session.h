@@ -71,6 +71,9 @@ struct DynamicIslandSessionOptions {
     std::function<void(bool)> reminderVoice;
     std::function<float()> reminderVoiceLevel;
     std::function<std::optional<unsigned>()> reminderVoicePosition;
+    // Optional Stage Manager coordination ports (wired in DesktopApplication).
+    std::function<bool(std::uint64_t hwnd, const std::wstring& executablePath)> activateAppWindow;
+    std::function<void(std::uint64_t hwnd, const std::wstring& executablePath, std::uint32_t unreadCount)> notifyAppAttention;
 };
 
 class DynamicIslandSession final {
