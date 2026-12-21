@@ -220,16 +220,41 @@ bool Controller::Tick() {
     hideApplied_ = false;
     Error previousCoreError = Error::None;
     if (initialRecovery_) {
-        if (!RestoreOwned()) {
-            // Independent recovery has finished, while a previous core still
-            // cannot restore. Retain only that work, rather than restoring and
-            // reapplying hiding on every subsequent retry.
-            if (!record_.ownsCore || record_.ownsAutoHide || !record_.appearances.empty() ||
-                !record_.hiddenTaskbars.empty()) return false;
-            previousCoreError = error_;
-            initialCoreRecovery_ = true;
+        if (!acquired_) {
+            if (!Acquire(false)) return false;
+            // Acquire reloads the latest journal under the mutex. Re-enter
+            // through initialRecovery_ with the current persisted state.
+            return Tick();
         }
-        initialRecovery_ = false;
+        const auto desired = Effective();
+        if (desired.enabled && desired.autoHideTaskbar) {
+            // Preserve durable auto-hide and visibility ownership instead of
+            // unhiding the taskbar and shrinking rcWork (which makes the Dock
+            // jump upward) right before ApplyHiding() hides it again.
+            Error failure = Error::None;
+            const auto remember = [&](Error e) { if (failure == Error::None) failure = e; };
+            for (std::size_t i = 0; i < record_.appearances.size();) {
+                if (port_.RestoreAppearance(record_.appearances[i]) == RestoreResult::Failed) {
+                    remember(Error::Recovery); ++i; continue;
+                }
+                auto next = record_; next.appearances.erase(next.appearances.begin() + static_cast<std::ptrdiff_t>(i));
+                if (!Save(std::move(next))) { remember(error_); ++i; }
+            }
+            if (failure != Error::None) return Fail(failure);
+            if (record_.ownsCore) initialCoreRecovery_ = true;
+            initialRecovery_ = false;
+        } else {
+            if (!RestoreOwned()) {
+                // Independent recovery has finished, while a previous core still
+                // cannot restore. Retain only that work, rather than restoring and
+                // reapplying hiding on every subsequent retry.
+                if (!record_.ownsCore || record_.ownsAutoHide || !record_.appearances.empty() ||
+                    !record_.hiddenTaskbars.empty()) return false;
+                previousCoreError = error_;
+                initialCoreRecovery_ = true;
+            }
+            initialRecovery_ = false;
+        }
     }
     const auto preferences = Effective();
     if (!preferences.enabled) {

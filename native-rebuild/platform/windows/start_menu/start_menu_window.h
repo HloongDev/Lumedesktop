@@ -17,6 +17,7 @@ class StartMenuWindow final {
 public:
     struct Options {
         dock::Edge edge = dock::Edge::Bottom;
+        RECT toggleAnchorRect{};
         ControlCenterWindow::Material dockMaterial = ControlCenterWindow::Material::Liquid;
         SurfaceMaterialChoice materialChoice = SurfaceMaterialChoice::FollowDock;
         bool english = false;

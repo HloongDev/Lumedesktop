@@ -19,6 +19,8 @@ public:
     ~ApplicationTray();
 private:
     HWND window_ = nullptr;
+    bool iconAdded_ = false;
+    unsigned iconRetryCount_ = 0;
     std::function<void(TrayAction)> handler_;
     std::function<void(const std::wstring&)> loginCallback_;
     std::function<void()> heartbeat_;

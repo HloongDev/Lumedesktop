@@ -1,5 +1,10 @@
 #include "platform/windows/control_center/tray_icon_proxy.h"
+#include "platform/windows/lume_resource.h"
+#include "platform/windows/lume_window_ids.h"
+#include "platform/windows/msix_app_resolve.h"
+#include <objbase.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -19,57 +24,7 @@
 
 namespace lume::platform::windows::control_center {
 namespace {
-constexpr DWORD kTrayDataSignature = 0x34753423u;
 constexpr int kIconRenderSize = 48;
-
-#pragma pack(push, 4)
-struct NotifyIconData32 {
-    DWORD cbSize;
-    std::uint32_t hWnd;
-    UINT uID;
-    UINT uFlags;
-    UINT uCallbackMessage;
-    std::uint32_t hIcon;
-    WCHAR szTip[128];
-    DWORD dwState;
-    DWORD dwStateMask;
-    WCHAR szInfo[256];
-    UINT uVersion;
-    WCHAR szInfoTitle[64];
-    DWORD dwInfoFlags;
-    GUID guidItem;
-    std::uint32_t hBalloonIcon;
-};
-#pragma pack(pop)
-
-static_assert(offsetof(NotifyIconData32, hWnd) == 0x04);
-static_assert(offsetof(NotifyIconData32, uID) == 0x08);
-static_assert(offsetof(NotifyIconData32, uFlags) == 0x0C);
-static_assert(offsetof(NotifyIconData32, uCallbackMessage) == 0x10);
-static_assert(offsetof(NotifyIconData32, hIcon) == 0x14);
-static_assert(offsetof(NotifyIconData32, szTip) == 0x18);
-static_assert(offsetof(NotifyIconData32, dwState) == 0x118);
-static_assert(offsetof(NotifyIconData32, uVersion) == 0x320);
-static_assert(offsetof(NotifyIconData32, guidItem) == 0x3A8);
-
-HWND FindExplorerTrayWnd() {
-    const DWORD self = GetCurrentProcessId();
-    for (HWND w = FindWindowExW(nullptr, nullptr, L"Shell_TrayWnd", nullptr); w;
-         w = FindWindowExW(nullptr, w, L"Shell_TrayWnd", nullptr)) {
-        DWORD pid = 0;
-        GetWindowThreadProcessId(w, &pid);
-        if (pid != self) return w;
-    }
-    return nullptr;
-}
-
-HWND DecodeHwnd32(std::uint32_t raw) {
-    return reinterpret_cast<HWND>(static_cast<std::intptr_t>(static_cast<std::int32_t>(raw)));
-}
-
-HICON DecodeHicon32(std::uint32_t raw) {
-    return reinterpret_cast<HICON>(static_cast<std::intptr_t>(static_cast<std::int32_t>(raw)));
-}
 
 // Renders any Win32 HICON (32-bit ARGB, 24-bit+mask, or 1-bit monochrome) into
 // an exact premultiplied BGRA WidgetBitmap using black/white double-render so
@@ -216,6 +171,37 @@ std::wstring ToLowerCopy(std::wstring value) {
     return value;
 }
 
+std::wstring ExpandKnownFolderPath(std::wstring_view raw) {
+    if (raw.empty()) return {};
+    std::wstring path(raw);
+    if (path.front() == L'{') {
+        const auto closeBrace = path.find(L'}');
+        if (closeBrace != std::wstring::npos && closeBrace > 1) {
+            const std::wstring guidText = path.substr(0, closeBrace + 1);
+            KNOWNFOLDERID folderId{};
+            if (SUCCEEDED(CLSIDFromString(guidText.c_str(), &folderId))) {
+                PWSTR folderPath = nullptr;
+                if (SUCCEEDED(SHGetKnownFolderPath(folderId, KF_FLAG_DEFAULT, nullptr, &folderPath)) && folderPath) {
+                    std::wstring resolved(folderPath);
+                    CoTaskMemFree(folderPath);
+                    if (closeBrace + 1 < path.size()) {
+                        resolved.append(path.substr(closeBrace + 1));
+                    }
+                    path = std::move(resolved);
+                }
+            }
+        }
+    }
+    if (path.find(L'%') != std::wstring::npos) {
+        wchar_t expanded[32768]{};
+        const DWORD len = ExpandEnvironmentStringsW(path.c_str(), expanded, static_cast<DWORD>(std::size(expanded)));
+        if (len > 0 && len < std::size(expanded)) {
+            path.assign(expanded, len - 1);
+        }
+    }
+    return path;
+}
+
 std::shared_ptr<WidgetBitmap> DecodePngToBitmap(const std::vector<BYTE>& bytes) {
     if (bytes.size() < 8) return nullptr;
     const HRESULT initHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -243,15 +229,39 @@ std::shared_ptr<WidgetBitmap> DecodePngToBitmap(const std::vector<BYTE>& bytes) 
     }
     Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
     if (FAILED(decoder->GetFrame(0, &frame)) || !frame) return nullptr;
+
+    UINT srcW = 0, srcH = 0;
+    if (FAILED(frame->GetSize(&srcW, &srcH)) || srcW == 0 || srcH == 0 || srcW > 2048 || srcH > 2048) {
+        return nullptr;
+    }
+
+    // WidgetCanvas::ImageBitmap rejects bitmaps larger than 256x256, and tray
+    // icons render at 24 DIP. Scale oversized snapshots (e.g. 512x512 Electron
+    // icons) down to 64px max so they always render crisply and use minimal RAM.
+    constexpr UINT kMaxDecodedIconDim = 64;
+    Microsoft::WRL::ComPtr<IWICBitmapSource> source = frame;
+    if (srcW > kMaxDecodedIconDim || srcH > kMaxDecodedIconDim) {
+        const UINT maxDim = std::max(srcW, srcH);
+        const UINT dstW = std::max<UINT>(1, (srcW * kMaxDecodedIconDim + maxDim / 2) / maxDim);
+        const UINT dstH = std::max<UINT>(1, (srcH * kMaxDecodedIconDim + maxDim / 2) / maxDim);
+        Microsoft::WRL::ComPtr<IWICBitmapScaler> scaler;
+        if (SUCCEEDED(factory->CreateBitmapScaler(&scaler)) && scaler &&
+            SUCCEEDED(scaler->Initialize(frame.Get(), dstW, dstH, WICBitmapInterpolationModeHighQualityCubic))) {
+            source = scaler;
+        } else {
+            return nullptr;
+        }
+    }
+
     Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
     if (FAILED(factory->CreateFormatConverter(&converter)) || !converter) return nullptr;
-    if (FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA,
+    if (FAILED(converter->Initialize(source.Get(), GUID_WICPixelFormat32bppPBGRA,
                                      WICBitmapDitherTypeNone, nullptr, 0.0,
                                      WICBitmapPaletteTypeCustom))) {
         return nullptr;
     }
     UINT w = 0, h = 0;
-    if (FAILED(converter->GetSize(&w, &h)) || w == 0 || h == 0 || w > 512 || h > 512) return nullptr;
+    if (FAILED(converter->GetSize(&w, &h)) || w == 0 || h == 0 || w > 256 || h > 256) return nullptr;
     auto bmp = std::make_shared<WidgetBitmap>();
     bmp->width = w;
     bmp->height = h;
@@ -260,19 +270,34 @@ std::shared_ptr<WidgetBitmap> DecodePngToBitmap(const std::vector<BYTE>& bytes) 
                                      reinterpret_cast<BYTE*>(bmp->pixels.data())))) {
         return nullptr;
     }
-    return bmp;
+    bool anyOpaque = false;
+    for (const std::uint32_t px : bmp->pixels) {
+        if ((px >> 24) > 8) {
+            anyOpaque = true;
+            break;
+        }
+    }
+    return anyOpaque ? bmp : nullptr;
 }
 
 struct RegistryTraySnapshot {
     std::wstring exePath;
     std::wstring exeLower;
     std::wstring tooltip;
+    bool hasExplicitTooltip = false;
+    DWORD pid = 0;
     UINT uID = 0;
+    int qualityScore = 0;
     std::shared_ptr<const WidgetBitmap> icon;
 };
 
-std::unordered_map<std::wstring, DWORD> SnapshotRunningExePids() {
-    std::unordered_map<std::wstring, DWORD> out;
+struct RunningProcessSnapshot {
+    std::unordered_map<std::wstring, DWORD> byFullPath;
+    std::unordered_map<std::wstring, DWORD> byInaccessibleName;
+};
+
+RunningProcessSnapshot SnapshotRunningExePids() {
+    RunningProcessSnapshot out;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return out;
     PROCESSENTRY32W pe{};
@@ -280,15 +305,21 @@ std::unordered_map<std::wstring, DWORD> SnapshotRunningExePids() {
     const DWORD selfPid = GetCurrentProcessId();
     for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
         if (pe.th32ProcessID == 0 || pe.th32ProcessID == selfPid) continue;
+        bool resolvedFull = false;
         HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
-        if (!proc) continue;
-        wchar_t buf[32768]{};
-        DWORD len = 32768;
-        if (QueryFullProcessImageNameW(proc, 0, buf, &len) && len > 0) {
-            std::wstring lower = ToLowerCopy(std::wstring(buf, len));
-            out.try_emplace(std::move(lower), pe.th32ProcessID);
+        if (proc) {
+            wchar_t buf[32768]{};
+            DWORD len = 32768;
+            if (QueryFullProcessImageNameW(proc, 0, buf, &len) && len > 0) {
+                std::wstring lower = ToLowerCopy(std::wstring(buf, len));
+                out.byFullPath.try_emplace(std::move(lower), pe.th32ProcessID);
+                resolvedFull = true;
+            }
+            CloseHandle(proc);
         }
-        CloseHandle(proc);
+        if (!resolvedFull && pe.szExeFile[0]) {
+            out.byInaccessibleName.try_emplace(ToLowerCopy(pe.szExeFile), pe.th32ProcessID);
+        }
     }
     CloseHandle(snap);
     return out;
@@ -304,11 +335,11 @@ bool IsIgnoredSystemExe(const std::wstring& exePath) {
 }
 
 std::vector<RegistryTraySnapshot> ReadNotifyIconSettingsSnapshots(
-    const std::unordered_map<std::wstring, DWORD>& runningPids) {
-    std::vector<RegistryTraySnapshot> out;
+    const RunningProcessSnapshot& running) {
+    std::unordered_map<std::wstring, RegistryTraySnapshot> bestByExe;
     HKEY root = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings", 0, KEY_READ, &root) != ERROR_SUCCESS) {
-        return out;
+        return {};
     }
     DWORD index = 0;
     wchar_t subName[256]{};
@@ -325,12 +356,33 @@ std::vector<RegistryTraySnapshot> ReadNotifyIconSettingsSnapshots(
         if (RegQueryValueExW(sub, L"ExecutablePath", nullptr, &type,
                              reinterpret_cast<LPBYTE>(exeBuf), &exeBytes) == ERROR_SUCCESS &&
             (type == REG_SZ || type == REG_EXPAND_SZ) && exeBuf[0]) {
-            std::wstring exe(exeBuf);
+            std::wstring exe = ExpandKnownFolderPath(exeBuf);
             std::wstring lower = ToLowerCopy(exe);
-            if (!IsIgnoredSystemExe(exe) && runningPids.find(lower) != runningPids.end()) {
+            DWORD matchedPid = 0;
+            bool exactPathMatch = false;
+            std::wstring dedupKey;
+            if (!IsIgnoredSystemExe(exe)) {
+                if (const auto it = running.byFullPath.find(lower); it != running.byFullPath.end()) {
+                    matchedPid = it->second;
+                    exactPathMatch = true;
+                    dedupKey = lower;
+                } else {
+                    const std::wstring fileLower = ToLowerCopy(std::filesystem::path(exe).filename().wstring());
+                    if (const auto itName = running.byInaccessibleName.find(fileLower);
+                        itName != running.byInaccessibleName.end()) {
+                        std::error_code ec;
+                        if (std::filesystem::exists(exe, ec)) {
+                            matchedPid = itName->second;
+                            dedupKey = L"name:" + fileLower;
+                        }
+                    }
+                }
+            }
+            if (matchedPid != 0) {
                 RegistryTraySnapshot snap{};
                 snap.exePath = std::move(exe);
                 snap.exeLower = std::move(lower);
+                snap.pid = matchedPid;
 
                 wchar_t tipBuf[512]{};
                 DWORD tipBytes = sizeof(tipBuf);
@@ -361,18 +413,73 @@ std::vector<RegistryTraySnapshot> ReadNotifyIconSettingsSnapshots(
                         DestroyIcon(extracted);
                     }
                 }
-                if (snap.tooltip.empty()) {
+                const bool hasTooltip = !snap.tooltip.empty();
+                snap.hasExplicitTooltip = hasTooltip;
+                if (!hasTooltip) {
                     snap.tooltip = std::filesystem::path(snap.exePath).stem().wstring();
                 }
+                snap.qualityScore = (hasTooltip ? 100 : 0) + (snap.icon ? 50 : 0) +
+                                    (exactPathMatch ? 20 : 0) +
+                                    static_cast<int>(std::min<DWORD>(pngBytes / 64u, 40u));
                 if (snap.icon || !snap.tooltip.empty()) {
-                    out.push_back(std::move(snap));
+                    auto it = bestByExe.find(dedupKey);
+                    if (it == bestByExe.end() || snap.qualityScore > it->second.qualityScore) {
+                        bestByExe.insert_or_assign(std::move(dedupKey), std::move(snap));
+                    }
                 }
             }
         }
         RegCloseKey(sub);
     }
     RegCloseKey(root);
+    // Deduplicate multi-process tray companions that share the exact same
+    // explicit tooltip (e.g. nvcontainer.exe + NVDisplay.Container.exe both
+    // registering "NVIDIA 设置"), keeping the highest-scoring entry.
+    std::unordered_map<std::wstring, RegistryTraySnapshot> bestByTooltip;
+    std::vector<RegistryTraySnapshot> out;
+    out.reserve(bestByExe.size());
+    for (auto& [_, snap] : bestByExe) {
+        if (snap.hasExplicitTooltip && !snap.tooltip.empty()) {
+            const std::wstring tipKey = ToLowerCopy(snap.tooltip);
+            auto it = bestByTooltip.find(tipKey);
+            if (it == bestByTooltip.end() || snap.qualityScore > it->second.qualityScore) {
+                bestByTooltip.insert_or_assign(tipKey, std::move(snap));
+            }
+        } else {
+            out.push_back(std::move(snap));
+        }
+    }
+    for (auto& [_, snap] : bestByTooltip) {
+        out.push_back(std::move(snap));
+    }
+    std::sort(out.begin(), out.end(), [](const RegistryTraySnapshot& a, const RegistryTraySnapshot& b) {
+        return _wcsicmp(a.tooltip.c_str(), b.tooltip.c_str()) < 0;
+    });
     return out;
+}
+
+HWND FindMainWindowForExePath(const std::wstring& exePath) {
+    if (exePath.empty()) return nullptr;
+    struct Search {
+        std::wstring targetLower;
+        std::wstring targetMsixKey;
+        HWND found = nullptr;
+    } search{ToLowerCopy(exePath), CanonicalMsixKey(exePath).value_or(L""), nullptr};
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        auto* s = reinterpret_cast<Search*>(lp);
+        if (!IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+        const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ((ex & WS_EX_TOOLWINDOW) != 0) return TRUE;
+        const std::wstring wExe = ProcessExePath(hwnd);
+        if (wExe.empty()) return TRUE;
+        if (ToLowerCopy(wExe) == s->targetLower ||
+            (!s->targetMsixKey.empty() && CanonicalMsixKey(wExe).value_or(L"") == s->targetMsixKey)) {
+            s->found = hwnd;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&search));
+    return search.found;
 }
 
 HWND FindMainWindowForPid(DWORD pid) {
@@ -436,220 +543,18 @@ struct ProxyState {
         }
         return -1;
     }
-
-    void HandleNotifyIcon(DWORD message, const std::uint8_t* payload, std::size_t payloadBytes) {
-        if (!payload || payloadBytes < 0x18) return;
-        NotifyIconData32 data{};
-        std::memcpy(&data, payload, std::min(payloadBytes, sizeof(data)));
-        const HWND hwnd = DecodeHwnd32(data.hWnd);
-        if (!hwnd) return;
-        const UINT uID = data.uID;
-        const UINT flags = data.uFlags;
-        const std::size_t effectiveSize = std::min<std::size_t>(payloadBytes, data.cbSize ? data.cbSize : payloadBytes);
-        const bool hasGuid = (flags & NIF_GUID) != 0 &&
-            effectiveSize >= offsetof(NotifyIconData32, guidItem) + sizeof(GUID) &&
-            !IsZeroGuid(data.guidItem);
-
-        if (message == NIM_DELETE) {
-            std::lock_guard<std::mutex> lock(mutex);
-            const int idx = FindLocked(hwnd, uID, hasGuid, data.guidItem);
-            if (idx >= 0) entries.erase(entries.begin() + idx);
-            return;
-        }
-
-        if (message == NIM_SETVERSION) {
-            if (effectiveSize >= offsetof(NotifyIconData32, uVersion) + sizeof(UINT)) {
-                std::lock_guard<std::mutex> lock(mutex);
-                const int idx = FindLocked(hwnd, uID, hasGuid, data.guidItem);
-                if (idx >= 0) {
-                    entries[static_cast<std::size_t>(idx)].version = data.uVersion;
-                }
-            }
-            return;
-        }
-
-        if (message != NIM_ADD && message != NIM_MODIFY) return;
-
-        // Render icon outside the lock before the sender can destroy its HICON.
-        std::shared_ptr<const WidgetBitmap> renderedIcon;
-        if ((flags & NIF_ICON) != 0 && data.hIcon != 0) {
-            renderedIcon = RenderIconToBitmap(DecodeHicon32(data.hIcon));
-        }
-
-        std::wstring tip;
-        bool hasTip = false;
-        if ((flags & NIF_TIP) != 0 && effectiveSize > offsetof(NotifyIconData32, szTip)) {
-            const std::size_t maxChars = std::min<std::size_t>(
-                128, (effectiveSize - offsetof(NotifyIconData32, szTip)) / sizeof(WCHAR));
-            const std::size_t len = wcsnlen(data.szTip, maxChars);
-            tip.assign(data.szTip, len);
-            hasTip = true;
-        }
-
-        bool hasHidden = false;
-        bool isHidden = false;
-        if ((flags & NIF_STATE) != 0 &&
-            effectiveSize >= offsetof(NotifyIconData32, dwStateMask) + sizeof(DWORD) &&
-            (data.dwStateMask & NIS_HIDDEN) != 0) {
-            hasHidden = true;
-            isHidden = (data.dwState & NIS_HIDDEN) != 0;
-        }
-
-        std::lock_guard<std::mutex> lock(mutex);
-        int idx = FindLocked(hwnd, uID, hasGuid, data.guidItem);
-        if (idx < 0) {
-            StoredTrayIcon entry{};
-            entry.hwnd = hwnd;
-            entry.uID = uID;
-            entries.push_back(std::move(entry));
-            idx = static_cast<int>(entries.size() - 1);
-        }
-        auto& entry = entries[static_cast<std::size_t>(idx)];
-        entry.hwnd = hwnd;
-        entry.uID = uID;
-        if ((flags & NIF_MESSAGE) != 0 && data.uCallbackMessage != 0) {
-            entry.callbackMessage = data.uCallbackMessage;
-        }
-        if (hasGuid) {
-            entry.hasGuid = true;
-            entry.guid = data.guidItem;
-        }
-        if (hasTip) entry.name = std::move(tip);
-        if (hasHidden) entry.hidden = isHidden;
-        if (renderedIcon) entry.icon = std::move(renderedIcon);
-        if (entry.version == 0 && effectiveSize >= offsetof(NotifyIconData32, uVersion) + sizeof(UINT) &&
-            (data.uVersion == NOTIFYICON_VERSION || data.uVersion == NOTIFYICON_VERSION_4)) {
-            entry.version = data.uVersion;
-        }
-    }
-
-    static LRESULT CALLBACK ProxyProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
-        auto& state = Instance();
-        if (message == WM_COPYDATA && lp) {
-            const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
-            if (cds->dwData == 1 && cds->lpData && cds->cbData >= 8 + 0x18) {
-                const auto* bytes = static_cast<const std::uint8_t*>(cds->lpData);
-                DWORD sig = 0;
-                DWORD trayMsg = 0;
-                std::memcpy(&sig, bytes, sizeof(DWORD));
-                std::memcpy(&trayMsg, bytes + 4, sizeof(DWORD));
-                if (sig == kTrayDataSignature) {
-                    state.HandleNotifyIcon(trayMsg, bytes + 8, cds->cbData - 8);
-                }
-            } else if (cds->dwData == 3 && cds->lpData && cds->cbData >= 8) {
-                // Shell_NotifyIconGetRect: return the clicked icon's screen rect
-                // so Qt/WeChat/Electron tray context menus open at the cursor
-                // instead of (0, 0) when Explorer's taskbar is hidden.
-                const auto* bytes = static_cast<const std::uint8_t*>(cds->lpData);
-                DWORD d0 = 0, d1 = 0;
-                if (cds->cbData >= 4) std::memcpy(&d0, bytes + 0, 4);
-                if (cds->cbData >= 8) std::memcpy(&d1, bytes + 4, 4);
-                DWORD first = d0;
-                DWORD rectMsg = 0;
-                if (first == kTrayDataSignature) {
-                    rectMsg = d1;
-                } else if (first == 1 || first == 2) {
-                    rectMsg = first;
-                }
-                if (rectMsg == 1 || rectMsg == 2) {
-                    RECT rc{};
-                    bool matched = false;
-                    {
-                        std::lock_guard<std::mutex> lock(state.mutex);
-                        if (state.lastClickTick && GetTickCount64() - state.lastClickTick < 3000) {
-                            rc = state.lastClickRect;
-                            matched = true;
-                        }
-                    }
-                    if (matched) {
-                        if (rectMsg == 1) {
-                            return MAKELRESULT(static_cast<WORD>(static_cast<SHORT>(rc.left)),
-                                               static_cast<WORD>(static_cast<SHORT>(rc.top)));
-                        }
-                        return MAKELRESULT(static_cast<WORD>(static_cast<SHORT>(rc.right)),
-                                           static_cast<WORD>(static_cast<SHORT>(rc.bottom)));
-                    }
-                }
-            }
-            // Always forward verbatim to Explorer's real Shell_TrayWnd so native
-            // Windows tray, SHAppBarMessage, and Shell_NotifyIconGetRect stay intact.
-            if (const HWND explorer = FindExplorerTrayWnd()) {
-                DWORD_PTR result = 0;
-                if (SendMessageTimeoutW(explorer, WM_COPYDATA, wp, lp, SMTO_ABORTIFHUNG, 500, &result)) {
-                    return static_cast<LRESULT>(result);
-                }
-            }
-            return TRUE;
-        }
-        if (state.taskbarCreatedMsg && message == state.taskbarCreatedMsg && !state.selfBroadcasting.load()) {
-            // Explorer restarted and created a fresh Shell_TrayWnd; re-assert topmost
-            // Z-order so FindWindowW(L"Shell_TrayWnd", NULL) hits our proxy first.
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW);
-            return 0;
-        }
-        return DefWindowProcW(hwnd, message, wp, lp);
-    }
 };
 }  // namespace
 
 void EnsureTrayProxyStarted() {
+    // Do NOT register a fake topmost Shell_TrayWnd window here: shadowing
+    // Explorer's Shell_TrayWnd hijacks FindWindowW(L"Shell_TrayWnd", nullptr)
+    // system-wide, breaking Shell_NotifyIconW(NIM_ADD) (including Lume's own
+    // ApplicationTray), SHAppBarMessage, and Win11 XAML taskbar detection.
+    // SnapshotTrayProxyItems() reads live tray apps safely from
+    // HKCU\Control Panel\NotifyIconSettings intersected with running processes.
     auto& state = ProxyState::Instance();
-    bool expected = false;
-    if (!state.started.compare_exchange_strong(expected, true)) return;
-
-    try {
-        std::thread([&state] {
-            state.taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
-            const HINSTANCE instance = GetModuleHandleW(nullptr);
-            WNDCLASSEXW wc{sizeof(wc)};
-            wc.hInstance = instance;
-            wc.lpfnWndProc = ProxyState::ProxyProc;
-            wc.lpszClassName = L"Shell_TrayWnd";
-            RegisterClassExW(&wc);
-
-            const HWND hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                L"Shell_TrayWnd", L"",
-                WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
-            if (!hwnd) {
-                state.started = false;
-                return;
-            }
-            state.proxyWindow = hwnd;
-            SetPropW(hwnd, L"LumeTrayProxyWindow", reinterpret_cast<HANDLE>(1));
-            ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
-            if (state.taskbarCreatedMsg) {
-                ChangeWindowMessageFilterEx(hwnd, state.taskbarCreatedMsg, MSGFLT_ALLOW, nullptr);
-            }
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW);
-
-            // Ask all running tray apps to re-register their icons so they pass
-            // through our proxy (and forward to Explorer) with real HICONs.
-            if (state.taskbarCreatedMsg) {
-                state.selfBroadcasting = true;
-                SendNotifyMessageW(HWND_BROADCAST, state.taskbarCreatedMsg, 0, 0);
-                // Clear flag after queued self-delivery has had a chance to dispatch.
-                MSG flush{};
-                while (PeekMessageW(&flush, hwnd, 0, 0, PM_REMOVE)) {
-                    TranslateMessage(&flush);
-                    DispatchMessageW(&flush);
-                }
-                state.selfBroadcasting = false;
-            }
-
-            MSG msg{};
-            while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            state.proxyWindow = nullptr;
-            DestroyWindow(hwnd);
-        }).detach();
-    } catch (...) {
-        state.started = false;
-    }
+    state.started.store(true);
 }
 
 std::vector<TrayOverflowItem> SnapshotTrayProxyItems() {
@@ -728,10 +633,38 @@ std::vector<TrayOverflowItem> SnapshotTrayProxyItems() {
         item.exePath = reg.exePath;
         item.uID = reg.uID;
         item.icon = reg.icon;
-        if (const auto it = runningPids.find(reg.exeLower); it != runningPids.end()) {
-            item.hwnd = FindMainWindowForPid(it->second);
+        if (reg.pid != 0) {
+            item.hwnd = FindMainWindowForPid(reg.pid);
+        }
+        if (!item.hwnd && !reg.exePath.empty()) {
+            item.hwnd = FindMainWindowForExePath(reg.exePath);
         }
         out.push_back(std::move(item));
+    }
+
+    // Include Lume's own live ApplicationTray icon with its real callback HWND
+    // so both left-click (open) and right-click (Lume tray menu) work directly.
+    if (HWND lumeTray = FindWindowW(lume::window_ids::TrayClass, nullptr); lumeTray && IsWindow(lumeTray)) {
+        TrayOverflowItem lumeItem{};
+        lumeItem.name = L"Lume";
+        lumeItem.exePath = ProcessExePath(lumeTray);
+        lumeItem.hwnd = lumeTray;
+        lumeItem.uID = 1;
+        lumeItem.callbackMessage = WM_APP + 41;
+        lumeItem.version = 0;
+        if (HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_LUME_APP))) {
+            lumeItem.icon = RenderIconToBitmap(icon);
+        }
+        if (!lumeItem.icon && !lumeItem.exePath.empty()) {
+            HICON extracted = nullptr;
+            if (ExtractIconExW(lumeItem.exePath.c_str(), 0, &extracted, nullptr, 1) > 0 && extracted) {
+                lumeItem.icon = RenderIconToBitmap(extracted);
+                DestroyIcon(extracted);
+            }
+        }
+        if (lumeItem.icon) {
+            out.insert(out.begin(), std::move(lumeItem));
+        }
     }
     return out;
 }
@@ -755,15 +688,24 @@ bool DispatchTrayItemClick(const TrayOverflowItem& item, bool rightClick, POINT 
                            bool doubleClick) {
     DismissActiveNativeTrayPopup();
     if (!item.callbackMessage) {
-        if (item.hwnd && IsWindow(item.hwnd)) {
+        HWND targetHwnd = (item.hwnd && IsWindow(item.hwnd)) ? item.hwnd : nullptr;
+        if (!targetHwnd && !item.exePath.empty()) {
+            targetHwnd = FindMainWindowForExePath(item.exePath);
+        }
+        if (targetHwnd && IsWindow(targetHwnd)) {
             DWORD pid = 0;
-            GetWindowThreadProcessId(item.hwnd, &pid);
+            GetWindowThreadProcessId(targetHwnd, &pid);
             if (pid) AllowSetForegroundWindow(pid);
-            if (IsIconic(item.hwnd)) ShowWindowAsync(item.hwnd, SW_RESTORE);
-            SetForegroundWindow(item.hwnd);
+            if (IsIconic(targetHwnd)) ShowWindowAsync(targetHwnd, SW_RESTORE);
+            SetForegroundWindow(targetHwnd);
             return true;
         }
         if (!item.exePath.empty()) {
+            if (IsWindowsAppsPath(item.exePath)) {
+                if (const auto resolved = ResolveMsixApp(item.exePath); resolved && !resolved->aumid.empty()) {
+                    if (LaunchMsixAppByAumid(resolved->aumid)) return true;
+                }
+            }
             const auto res = reinterpret_cast<INT_PTR>(
                 ShellExecuteW(nullptr, L"open", item.exePath.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
             return res > 32;

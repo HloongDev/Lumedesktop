@@ -891,7 +891,8 @@ struct DockSession::Impl {
         const HWND hit = GetAncestor(WindowFromPoint(point), GA_ROOT);
         return hit && (docks[summonedSlot]->OwnsInputWindow(hit) ||
                        hit == launchpad.Handle() || hit == launchpad.SearchHandle() ||
-                       hit == collectionPopup.Handle() || hit == controlCenter.Handle());
+                       hit == collectionPopup.Handle() || hit == controlCenter.Handle() ||
+                       hit == trayOverflow.Handle() || hit == startMenu.Handle());
     }
     static LRESULT CALLBACK SummonMouse(int code, WPARAM message, LPARAM data) {
         auto* self = current;
@@ -1282,10 +1283,6 @@ struct DockSession::Impl {
             OpenWindowsStart(false);
             return;
         }
-        if (startMenu.IsOpen()) {
-            startMenu.Close();
-            return;
-        }
         RECT anchor{};
         if (iconIndex && *iconIndex < items.size()) {
             anchor = ActiveDock().IconBounds(*iconIndex);
@@ -1304,6 +1301,7 @@ struct DockSession::Impl {
         surfaceMaterials = LoadSurfaceMaterialPrefs();
         start_menu::StartMenuWindow::Options smOpts{};
         smOpts.edge = prefs.edge;
+        smOpts.toggleAnchorRect = anchor;
         smOpts.dockMaterial = ControlCenterLook();
         smOpts.materialChoice = surfaceMaterials.startMenu;
         smOpts.onMaterialChanged = [this](SurfaceMaterialChoice nextChoice) {
@@ -1320,7 +1318,10 @@ struct DockSession::Impl {
         controlCenter.Close();
         startMenu.Close();
         if (trayOverflow.IsOpen()) {
-            trayOverflow.Close();
+            trayOverflow.Dismiss();
+            return;
+        }
+        if (trayOverflow.ShouldSuppressToggle()) {
             return;
         }
         const auto icon = ActiveDock().IconBounds(index);
@@ -1348,6 +1349,7 @@ struct DockSession::Impl {
             const auto resolvedMat = FromSurfaceMode(ResolveSurfaceMaterial(surfaceMaterials.tray, ToSurfaceMode(dockMat)));
             TrayOverflowWindow::Options trayOpts{};
             trayOpts.edge = prefs.edge;
+            trayOpts.toggleAnchorRect = icon;
             trayOpts.dockMaterial = dockMat;
             trayOpts.materialChoice = surfaceMaterials.tray;
             trayOpts.onMaterialChanged = [this](SurfaceMaterialChoice nextChoice) {
@@ -1390,6 +1392,8 @@ struct DockSession::Impl {
         case dock::Kind::NotificationArea: OpenNotificationArea(index); return;
         case dock::Kind::SystemTray: {
             launchpad.Hide();
+            trayOverflow.Close();
+            startMenu.Close();
             auto anchor = ActiveDock().IconBounds(index);
             const auto bounds = ActiveDock().ScreenBounds();
             if (dock::Vertical(prefs.edge)) { anchor.left = bounds.left; anchor.right = bounds.right; }
@@ -1655,6 +1659,7 @@ struct DockSession::Impl {
         const auto item = index < items.size() ? std::optional<dock::Item>{items[index]} : std::nullopt;
         pendingMenu.reset();
         if (item && item->kind == dock::Kind::SystemTray) controlCenter.Close();
+        if (item && item->kind == dock::Kind::NotificationArea) trayOverflow.Close();
         if (item && item->kind == dock::Kind::StartMenu) {
             collectionPopup.Hide();
             OpenWindowsStart(true);

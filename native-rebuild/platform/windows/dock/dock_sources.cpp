@@ -1,5 +1,6 @@
 #include "platform/windows/dock/dock_sources.h"
 #include "platform/windows/compat_rules.h"
+#include "platform/windows/msix_app_resolve.h"
 #include "platform/windows/dock/dock_animation_targets.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/organizer/organizer_drop_target.h"
@@ -201,7 +202,12 @@ std::vector<Window> Windows() {
 }
 }  // namespace
 
-std::string PathKey(std::string_view path) { return OrganizerPathKey(path); }
+std::string PathKey(std::string_view path) {
+    if (const auto canonical = CanonicalMsixKey(OrganizerWide(path))) {
+        return OrganizerUtf8(*canonical);
+    }
+    return OrganizerPathKey(path);
+}
 std::string SearchKey(std::string_view text) { return OrganizerSearchKey(text); }
 bool IsWindowsSettings(const std::string& path) {
     return !WindowsSettingsImage().empty() && _wcsicmp(OrganizerWide(path).c_str(), WindowsSettingsImage().c_str()) == 0;

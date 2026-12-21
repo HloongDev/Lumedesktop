@@ -36,8 +36,11 @@ constexpr UINT_PTR kTrayMaterialStartTimer = 2;
 constexpr UINT_PTR kTrayCloseGuardTimer = 3;
 constexpr UINT kTrayDismissMsg = WM_APP + 0x731;
 constexpr UINT kTrayAnimFrameMsg = WM_APP + 0x732;
+constexpr ULONGLONG kTrayAnchorToggleSuppressMs = 350;
+std::atomic<ULONGLONG> gLastAnchorDismissTick{0};
 
 enum TrayMenuCommand : UINT {
+    kCmdOpenItem = 1000,
     kCmdFollowDock = 1001,
     kCmdLiquid = 1002,
     kCmdFrosted = 1003,
@@ -463,10 +466,20 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         return -1;
     }
 
-    void ShowBackgroundMenu(POINT screenPt) {
+    void ShowBackgroundMenu(POINT screenPt, int itemIndex = -1) {
         if (!window || !shown || closing) return;
         HMENU menu = CreatePopupMenu();
         if (!menu) return;
+
+        const bool hasItem = itemIndex >= 0 && static_cast<std::size_t>(itemIndex) < items.size();
+        if (hasItem) {
+            const auto& itemName = items[static_cast<std::size_t>(itemIndex)].name;
+            const std::wstring openLabel = english
+                ? (itemName.empty() ? L"Open app" : L"Open " + itemName)
+                : (itemName.empty() ? L"打开应用" : L"打开 " + itemName);
+            AppendMenuW(menu, MF_STRING, kCmdOpenItem, openLabel.c_str());
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
 
         auto addChoice = [&](UINT id, const wchar_t* zh, const wchar_t* en, SurfaceMaterialChoice c) {
             UINT flags = MF_STRING;
@@ -492,7 +505,17 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         inContextMenu = false;
         if (outside) outside->paused = false;
 
-        if (!cmd || !shown || closing) return;
+        if (!shown || closing) return;
+        if (!cmd) {
+            POINT cursorPt{};
+            const bool insidePopup = GetCursorPos(&cursorPt) && Contains(window, cursorPt);
+            if (GetForegroundWindow() != window && !insidePopup) {
+                DismissFromOutside();
+            } else {
+                SetForegroundWindow(window);
+            }
+            return;
+        }
         auto selectChoice = [&](SurfaceMaterialChoice nextChoice) {
             options.materialChoice = nextChoice;
             const auto resolved = FromSurfaceMode(ResolveSurfaceMaterial(nextChoice, ToSurfaceMode(options.dockMaterial)));
@@ -500,6 +523,13 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
             if (options.onMaterialChanged) options.onMaterialChanged(nextChoice);
         };
         switch (cmd) {
+        case kCmdOpenItem:
+            if (hasItem) {
+                const auto item = items[static_cast<std::size_t>(itemIndex)];
+                Close();
+                cc::DispatchTrayItemClick(item, false, screenPt, false);
+            }
+            break;
         case kCmdFollowDock: selectChoice(SurfaceMaterialChoice::FollowDock); break;
         case kCmdLiquid: selectChoice(SurfaceMaterialChoice::Liquid); break;
         case kCmdFrosted: selectChoice(SurfaceMaterialChoice::Frosted); break;
@@ -527,6 +557,14 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
         }
         default: break;
         }
+    }
+
+    void DismissFromOutside() {
+        POINT pt{};
+        const bool overAnchor = !IsRectEmpty(&options.toggleAnchorRect) &&
+                                GetCursorPos(&pt) && PtInRect(&options.toggleAnchorRect, pt);
+        gLastAnchorDismissTick.store(overAnchor ? GetTickCount64() : 0);
+        BeginDismiss();
     }
 
     void BeginDismiss() {
@@ -671,9 +709,14 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
             POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ClientToScreen(hwnd, &pt);
             if (hit >= 0 && static_cast<std::size_t>(hit) < self->items.size()) {
-                const auto item = self->items[static_cast<std::size_t>(hit)];
-                self->Close();
-                cc::DispatchTrayItemClick(item, true, pt, false);
+                const auto& item = self->items[static_cast<std::size_t>(hit)];
+                if (item.callbackMessage != 0 && item.hwnd && IsWindow(item.hwnd)) {
+                    const auto copy = item;
+                    self->Close();
+                    cc::DispatchTrayItemClick(copy, true, pt, false);
+                } else {
+                    self->ShowBackgroundMenu(pt, hit);
+                }
             } else {
                 self->ShowBackgroundMenu(pt);
             }
@@ -683,13 +726,13 @@ struct TrayOverflowWindow::Impl : std::enable_shared_from_this<Impl> {
             if (wp == VK_ESCAPE) { self->BeginDismiss(); return 0; }
             return 0;
         case WM_ACTIVATE:
-            if (LOWORD(wp) == WA_INACTIVE && self->shown && !self->inContextMenu) self->BeginDismiss();
+            if (LOWORD(wp) == WA_INACTIVE && self->shown && !self->inContextMenu) self->DismissFromOutside();
             return 0;
         case WM_ACTIVATEAPP:
-            if (!wp && self->shown && !self->inContextMenu) self->BeginDismiss();
+            if (!wp && self->shown && !self->inContextMenu) self->DismissFromOutside();
             return 0;
         case kTrayDismissMsg:
-            if (self->shown && !self->inContextMenu) self->BeginDismiss();
+            if (self->shown && !self->inContextMenu) self->DismissFromOutside();
             return 0;
         case WM_TIMER:
             if (wp == kTrayCloseGuardTimer) {
@@ -817,12 +860,22 @@ void TrayOverflowWindow::UpdateDockMaterial(ControlCenterWindow::Material dockMa
     }
 }
 
+void TrayOverflowWindow::Dismiss() {
+    if (impl_) impl_->BeginDismiss();
+}
+
 void TrayOverflowWindow::Close() {
     if (impl_) impl_->Close();
 }
 
 bool TrayOverflowWindow::IsOpen() const noexcept {
     return impl_ && impl_->shown && impl_->window && IsWindowVisible(impl_->window);
+}
+
+bool TrayOverflowWindow::ShouldSuppressToggle() const noexcept {
+    if (impl_ && impl_->animatingClose) return true;
+    const ULONGLONG dismissedAt = gLastAnchorDismissTick.load();
+    return dismissedAt != 0 && (GetTickCount64() - dismissedAt) < kTrayAnchorToggleSuppressMs;
 }
 
 HWND TrayOverflowWindow::Handle() const noexcept {

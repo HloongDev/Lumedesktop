@@ -13,6 +13,8 @@ namespace {
 constexpr UINT kTrayMessage = WM_APP + 41;
 constexpr UINT kLoginMessage = WM_APP + 44;
 constexpr UINT_PTR kHeartbeatTimer = 0x7b5;
+constexpr UINT_PTR kIconRetryTimer = 0x7b6;
+constexpr unsigned kMaxIconRetries = 60;
 constexpr const wchar_t* kTrayClass = lume::window_ids::TrayClass;
 void RegisterSessionWatch(HWND hwnd, bool enable) noexcept {
     if (!hwnd) return;
@@ -81,7 +83,15 @@ bool ApplicationTray::Create(HINSTANCE instance, std::function<void(TrayAction)>
     perf::RefreshSystemPowerSaver();
     perf::TouchActivity();
     if(heartbeat_)SetTimer(window_,kHeartbeatTimer,5000,nullptr);
-    return AddIcon();
+    iconRetryCount_ = 0;
+    iconAdded_ = AddIcon();
+    if (!iconAdded_) {
+        // At early Windows sign-in (Task Scheduler logon trigger), Explorer's
+        // Shell_TrayWnd may not exist yet. Keep the tray host window alive so
+        // --tray-only does not exit, and retry until TaskbarCreated or timer succeeds.
+        SetTimer(window_, kIconRetryTimer, 1000, nullptr);
+    }
+    return true;
 }
 ApplicationTray::~ApplicationTray() {
     if (!window_) return;
@@ -93,7 +103,11 @@ LRESULT CALLBACK ApplicationTray::WindowProc(HWND hwnd,UINT message,WPARAM wpara
     if(message==WM_NCCREATE) SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams));
     auto* self=reinterpret_cast<ApplicationTray*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if (!self) return DefWindowProcW(hwnd,message,wparam,lparam);
-    if (message == RegisterWindowMessageW(L"TaskbarCreated")) { self->AddIcon(); return 0; }
+    if (message == RegisterWindowMessageW(L"TaskbarCreated")) {
+        self->iconAdded_ = self->AddIcon();
+        if (self->iconAdded_) KillTimer(hwnd, kIconRetryTimer);
+        return 0;
+    }
     if (message == WM_COPYDATA) {
         if (!self->loginCallback_ || !lparam || self->pendingLogins_.size() >= 4) return 0;
         const auto value = DecodeLoginActivation(*reinterpret_cast<const COPYDATASTRUCT*>(lparam));
@@ -135,6 +149,15 @@ LRESULT CALLBACK ApplicationTray::WindowProc(HWND hwnd,UINT message,WPARAM wpara
             perf::RefreshSystemPowerSaver();
         }
         return TRUE;
+    }
+    if(message==WM_TIMER&&wparam==kIconRetryTimer) {
+        if (!self->iconAdded_) {
+            self->iconAdded_ = self->AddIcon();
+        }
+        if (self->iconAdded_ || ++self->iconRetryCount_ >= kMaxIconRetries) {
+            KillTimer(hwnd, kIconRetryTimer);
+        }
+        return 0;
     }
     if(message==WM_TIMER&&wparam==kHeartbeatTimer) {
         if (perf::ConsumeIdleTrimDue(GetTickCount64())) {

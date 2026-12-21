@@ -11,14 +11,17 @@ bool IsWinKey(UINT vk) noexcept {
     return vk == VK_LWIN || vk == VK_RWIN;
 }
 
-void SendMenuMaskKey() {
-    INPUT inputs[2]{};
+void SendMenuMaskAndReleaseWin(UINT winVk) {
+    INPUT inputs[3]{};
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = kMaskVirtualKey;
     inputs[1].type = INPUT_KEYBOARD;
     inputs[1].ki.wVk = kMaskVirtualKey;
     inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(2, inputs, sizeof(INPUT));
+    inputs[2].type = INPUT_KEYBOARD;
+    inputs[2].ki.wVk = static_cast<WORD>(winVk);
+    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(3, inputs, sizeof(INPUT));
 }
 }  // namespace
 
@@ -78,7 +81,13 @@ struct WinKeyHook::State {
                 const bool isInjected = (kb->flags & LLKHF_INJECTED) != 0;
                 const auto decision = hookState->machine.OnKeyEvent(kb->vkCode, isKeyUp, isInjected);
                 if (decision.maskExplorerStart) {
-                    SendMenuMaskKey();
+                    // Inject 0xE8 down+up followed by Win up and swallow the raw Win up
+                    // so Windows always sees a masked key before Win is released.
+                    SendMenuMaskAndReleaseWin(kb->vkCode);
+                    if (decision.triggerStartMenu && hookState->onWinTap) {
+                        hookState->onWinTap();
+                    }
+                    return 1;
                 }
                 if (decision.triggerStartMenu && hookState->onWinTap) {
                     hookState->onWinTap();

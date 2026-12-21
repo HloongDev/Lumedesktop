@@ -1,6 +1,7 @@
 #include "platform/windows/organizer/organizer_icon_protocol.h"
 #include "platform/windows/organizer/dock_shell_menu.h"
 #include "platform/windows/organizer/shell_open.h"
+#include "platform/windows/msix_app_resolve.h"
 #include "platform/windows/windows_settings.h"
 #include <windows.h>
 #include <shellapi.h>
@@ -122,6 +123,19 @@ bool ExtractImage(IWICImagingFactory* factory,Message& message) {
     if (_wcsicmp(message.path, WindowsSettingsImage().c_str()) == 0) {
         const auto app = std::wstring(L"shell:AppsFolder\\") + WindowsSettingsAppId;
         if (ShellImage(factory, app.c_str(), message)) return true;
+    }
+    if (IsWindowsAppsPath(message.path)) {
+        if (const auto resolved = ResolveMsixApp(message.path)) {
+            if (!resolved->aumid.empty()) {
+                const auto app = std::wstring(L"shell:AppsFolder\\") + resolved->aumid;
+                if (ShellImage(factory, app.c_str(), message)) return true;
+            }
+            if (!resolved->currentExePath.empty()) {
+                if (NativeAppIcon(resolved->currentExePath.c_str()) &&
+                    ResourceIcon(factory, resolved->currentExePath.c_str(), 0, message)) return true;
+                if (ShellImage(factory, resolved->currentExePath.c_str(), message)) return true;
+            }
+        }
     }
     if(HasExtension(message.path,L".lnk")) {
         Com<IShellLinkW> shortcut;Com<IPersistFile> file;

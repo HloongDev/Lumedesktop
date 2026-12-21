@@ -16,6 +16,7 @@ class TrayOverflowWindow final {
 public:
     struct Options {
         dock::Edge edge = dock::Edge::Bottom;
+        RECT toggleAnchorRect{};
         ControlCenterWindow::Material dockMaterial = ControlCenterWindow::Material::Liquid;
         SurfaceMaterialChoice materialChoice = SurfaceMaterialChoice::FollowDock;
         std::function<void(SurfaceMaterialChoice)> onMaterialChanged;
@@ -37,8 +38,10 @@ public:
               std::vector<control_center::TrayOverflowItem> items,
               bool english, Options options);
     void UpdateDockMaterial(ControlCenterWindow::Material dockMaterial);
+    void Dismiss();
     void Close();
     bool IsOpen() const noexcept;
+    bool ShouldSuppressToggle() const noexcept;
     HWND Handle() const noexcept;
 
 private:

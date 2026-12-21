@@ -1,10 +1,12 @@
 #include "platform/windows/start_menu/start_menu_catalog.h"
 #include "platform/windows/local_settings_file_store.h"
+#include "platform/windows/msix_app_resolve.h"
 #include "platform/windows/text_util.h"
 #include "vendor/nlohmann/json.hpp"
 
 #include <windows.h>
 #include <objbase.h>
+#include <propkey.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -447,9 +449,28 @@ std::vector<StartMenuAppItem> FilterStartMenuApps(const std::vector<StartMenuApp
 bool LaunchStartMenuApp(const StartMenuAppItem& item, bool runAsAdmin) {
     if (item.target.empty()) return false;
     if (item.isAppsFolder) {
+        if (runAsAdmin) {
+            // explorer.exe refuses elevation; resolve underlying Win32 target if available.
+            const std::wstring appsPath = L"shell:AppsFolder\\" + item.target;
+            ComPtr<IShellItem2> shellItem;
+            if (SUCCEEDED(SHCreateItemFromParsingName(appsPath.c_str(), nullptr, IID_PPV_ARGS(&shellItem))) &&
+                shellItem) {
+                PWSTR targetPath = nullptr;
+                if (SUCCEEDED(shellItem->GetString(PKEY_Link_TargetParsingPath, &targetPath)) && targetPath) {
+                    const std::wstring exe(targetPath);
+                    CoTaskMemFree(targetPath);
+                    if (!exe.empty()) {
+                        const auto res = reinterpret_cast<INT_PTR>(
+                            ShellExecuteW(nullptr, L"runas", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+                        if (res > 32) return true;
+                    }
+                }
+            }
+        }
+        if (LaunchMsixAppByAumid(item.target)) return true;
         const std::wstring arg = L"shell:AppsFolder\\" + item.target;
         const auto res = reinterpret_cast<INT_PTR>(
-            ShellExecuteW(nullptr, runAsAdmin ? L"runas" : L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL));
+            ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL));
         return res > 32;
     }
     const wchar_t* verb = runAsAdmin ? L"runas" : L"open";

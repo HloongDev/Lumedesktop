@@ -57,6 +57,8 @@ constexpr UINT_PTR kTimerCloseGuard = 4;
 constexpr UINT kMsgDismiss = WM_APP + 0x741;
 constexpr UINT kMsgCatalogReady = WM_APP + 0x742;
 constexpr UINT kMsgAnimFrame = WM_APP + 0x743;
+constexpr ULONGLONG kStartAnchorToggleSuppressMs = 350;
+std::atomic<ULONGLONG> gLastStartAnchorDismissTick{0};
 
 enum StartMenuCommand : UINT {
     kCmdFollowDock = 2001,
@@ -475,6 +477,7 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
             if (canvas->MeasureText(text.substr(0, mid) + ell, fontSize, false) <= maxW) lo = mid;
             else hi = mid - 1;
         }
+        if (lo > 0 && text[lo - 1] >= 0xD800 && text[lo - 1] <= 0xDBFF) --lo;
         return text.substr(0, lo) + ell;
     }
 
@@ -797,6 +800,25 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
         return -1;
     }
 
+    void DismissFromOutside() {
+        POINT pt{};
+        const bool overAnchor = !IsRectEmpty(&options.toggleAnchorRect) &&
+                                GetCursorPos(&pt) && PtInRect(&options.toggleAnchorRect, pt);
+        gLastStartAnchorDismissTick.store(overAnchor ? GetTickCount64() : 0);
+        BeginDismiss();
+    }
+
+    void RestoreFocusOrDismissAfterMenu() {
+        if (!shown || closing) return;
+        POINT cursorPt{};
+        const bool insidePopup = GetCursorPos(&cursorPt) && Contains(window, cursorPt);
+        if (GetForegroundWindow() != window && !insidePopup) {
+            DismissFromOutside();
+        } else {
+            ForceForegroundFocus();
+        }
+    }
+
     void ShowPowerMenu(POINT screenPt) {
         HMENU menu = CreatePopupMenu();
         if (!menu) return;
@@ -818,6 +840,8 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
         if (cmd >= kCmdPowerLock && cmd <= kCmdPowerShutdown) {
             FinishClose();
             ExecutePowerAction(cmd);
+        } else {
+            RestoreFocusOrDismissAfterMenu();
         }
     }
 
@@ -855,12 +879,15 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
             SaveCurrentPins();
             ApplyFilter();
             Render();
+            ForceForegroundFocus();
         } else if (cmd == kCmdRunAsAdmin) {
             BeginDismiss();
             LaunchStartMenuApp(item, true);
         } else if (cmd == kCmdOpenLocation) {
             BeginDismiss();
             RevealStartMenuAppLocation(item);
+        } else {
+            RestoreFocusOrDismissAfterMenu();
         }
     }
 
@@ -893,7 +920,10 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
         inContextMenu = false;
         if (outside) outside->paused = false;
 
-        if (cmd == 0) return;
+        if (cmd == 0) {
+            RestoreFocusOrDismissAfterMenu();
+            return;
+        }
         if (cmd == kCmdRefreshApps) {
             RequestCatalogLoad(true);
             return;
@@ -1151,6 +1181,7 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
                 if (next != self->page) {
                     self->page = next;
                     self->hoveredTile = -1;
+                    self->selectedTile = 0;
                     self->Render();
                 }
             }
@@ -1177,9 +1208,13 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
                 self->ShowPowerMenu(pt);
             } else if (footer == 3 && self->page > 0) {
                 --self->page;
+                self->hoveredTile = -1;
+                self->selectedTile = 0;
                 self->Render();
             } else if (footer == 4 && self->page + 1 < self->TotalPages()) {
                 ++self->page;
+                self->hoveredTile = -1;
+                self->selectedTile = 0;
                 self->Render();
             } else if (footer == 5) {
                 self->query.clear();
@@ -1196,6 +1231,7 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
             } else if (footer == 7) {
                 self->query.clear();
                 self->imeComp.clear();
+                self->hoveredFooter = -1;
                 self->searchFocused = true;
                 self->caretVisible = true;
                 self->page = 0;
@@ -1301,6 +1337,18 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
                 self->PasteFromClipboard();
                 return 0;
             }
+            if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 && wp == VK_BACK) {
+                if (!self->query.empty() || !self->imeComp.empty()) {
+                    self->query.clear();
+                    self->imeComp.clear();
+                    self->page = 0;
+                    self->caretVisible = true;
+                    self->ApplyFilter();
+                    self->UpdateImePosition();
+                    self->Render();
+                }
+                return 0;
+            }
             if (wp == VK_ESCAPE) {
                 if (!self->query.empty() || !self->imeComp.empty()) {
                     self->query.clear();
@@ -1338,11 +1386,15 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
             }
             if (wp == VK_PRIOR && self->page > 0) {
                 --self->page;
+                self->hoveredTile = -1;
+                self->selectedTile = 0;
                 self->Render();
                 return 0;
             }
             if (wp == VK_NEXT && self->page + 1 < self->TotalPages()) {
                 ++self->page;
+                self->hoveredTile = -1;
+                self->selectedTile = 0;
                 self->Render();
                 return 0;
             }
@@ -1371,13 +1423,27 @@ struct StartMenuWindow::Impl : std::enable_shared_from_this<Impl> {
         case LumeMaterialStatusChangedMessage:
             self->CheckMaterial();
             return 0;
+        case LumeAcrylicChangedMessage:
+            if (self->shown && !self->UseGlass()) self->Render();
+            return 0;
+        case WM_DPICHANGED:
+            ConfigureRoundedWindow(hwnd, kCornerRadius * self->Dpi() / 96.f, true);
+            self->inputMask = {};
+            self->Place();
+            if (self->shown) self->Render();
+            return 0;
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE && self->shown && !self->inContextMenu) {
-                self->BeginDismiss();
+                self->DismissFromOutside();
+            }
+            return 0;
+        case WM_ACTIVATEAPP:
+            if (!wp && self->shown && !self->inContextMenu) {
+                self->DismissFromOutside();
             }
             return 0;
         case kMsgDismiss:
-            if (self->shown && !self->inContextMenu) self->BeginDismiss();
+            if (self->shown && !self->inContextMenu) self->DismissFromOutside();
             return 0;
         case WM_DESTROY:
             self->FinishClose();
@@ -1429,6 +1495,10 @@ bool StartMenuWindow::Toggle(HINSTANCE instance, HWND owner, RECT anchorRect, Op
         // Let the in-flight closing animation finish smoothly instead of snapping.
         return true;
     }
+    const ULONGLONG dismissedAt = gLastStartAnchorDismissTick.load();
+    if (dismissedAt != 0 && (GetTickCount64() - dismissedAt) < kStartAnchorToggleSuppressMs) {
+        return true;
+    }
     impl_->instance = instance ? instance : GetModuleHandleW(nullptr);
     impl_->owner = owner;
     const LONG gap = MulDiv(12, static_cast<int>(impl_->Dpi()), 96);
@@ -1462,6 +1532,7 @@ bool StartMenuWindow::Toggle(HINSTANCE instance, HWND owner, RECT anchorRect, Op
                                         0, 0, 1, 1, nullptr, nullptr, impl_->instance, impl_.get());
         if (!impl_->window) return false;
         window_layer::Register(impl_->window, window_layer::Kind::ExplicitTool);
+        ConfigureRoundedWindow(impl_->window, kCornerRadius * impl_->Dpi() / 96.f, true);
     }
     return impl_->Show();
 }
