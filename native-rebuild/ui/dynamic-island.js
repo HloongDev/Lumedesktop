@@ -54,12 +54,12 @@ export const islandSizes=['small','standard','large'];
 export const islandMaterials=['none','liquid-glass','frosted-glass','acrylic'];
 export const islandAnimationSpeeds=['slow','normal','fast'];
 export const islandBounces=['subtle','normal','bouncy'];
-export const validIslandHoverDelay=value=>Number.isInteger(value)&&value>=100&&value<=1000;
+export const validIslandHoverDelay=value=>Number.isInteger(value)&&value>=0&&value<=500;
 const delayLabel=value=>`${value/1000}s`;
 export function previewIslandHoverDelay(slider,value) {
   if(!validIslandHoverDelay(value))return false;
   slider.value=String(value);slider.setAttribute('aria-valuetext',delayLabel(value));
-  slider.style.setProperty('--range-progress',`${((value-100)/(1000-100))*100}%`);
+  slider.style.setProperty('--range-progress',`${(value/500)*100}%`);
   const output=slider.closest('[data-island-delay-range]')?.querySelector('output');
   if(output)output.textContent=delayLabel(value);
   return true;
@@ -175,8 +175,8 @@ function islandHome(state) {
             <div class="setting-range" data-island-delay-range>
               <label class="island-appearance__label" for="island-hover-delay">${t('悬停延迟','Hover delay')}</label>
               <div class="island-animation__delay">
-                <input id="island-hover-delay" data-island-hover-delay type="range" min="100" max="1000" step="50" value="${p.hoverDelayMs??300}" aria-valuetext="${delayLabel(p.hoverDelayMs??300)}" style="--range-progress:${(((p.hoverDelayMs??300)-100)/900)*100}%" ${busy(state)?'disabled':''}>
-                <output for="island-hover-delay">${delayLabel(p.hoverDelayMs??300)}</output>
+                <input id="island-hover-delay" data-island-hover-delay type="range" min="0" max="500" step="50" value="${p.hoverDelayMs??150}" aria-valuetext="${delayLabel(p.hoverDelayMs??150)}" style="--range-progress:${((p.hoverDelayMs??150)/500)*100}%" ${busy(state)?'disabled':''}>
+                <output for="island-hover-delay">${delayLabel(p.hoverDelayMs??150)}</output>
               </div>
             </div>
           </div>
@@ -271,7 +271,7 @@ export function syncIslandControls(root,state) {
     if(delay){
       const submitted=Number(delay.dataset.submitted);
       const pending=state.dynamicIslandStatus==='saving';
-      previewIslandHoverDelay(delay,pending&&validIslandHoverDelay(submitted)?submitted:(p.hoverDelayMs??300));
+      previewIslandHoverDelay(delay,pending&&validIslandHoverDelay(submitted)?submitted:(p.hoverDelayMs??150));
       if(!pending)delete delay.dataset.submitted;
       syncBusy(delay);
     }

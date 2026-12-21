@@ -88,7 +88,7 @@ struct IslandTodoSource {
 enum class IslandMaterial { None, Liquid, Frosted, Acrylic };
 enum class IslandAnimationSpeed { Slow, Normal, Fast };
 enum class IslandBounce { Subtle, Normal, Bouncy };
-inline unsigned SnapIslandHoverDelay(unsigned ms) { return ms<100?100:ms>1000?1000:((ms+25)/50)*50; }
+inline unsigned SnapIslandHoverDelay(unsigned ms) { return ms>500?500:((ms+25)/50)*50; }
 using IslandMonitor = DisplayMonitor;
 std::vector<IslandMonitor> ConnectedIslandMonitors();
 // User-facing visibility and layering choices.
@@ -97,7 +97,7 @@ struct IslandDisplay {
     bool hideFullscreen = true;  // Step aside for fullscreen apps, games and presentations.
     bool topmost = false;        // Explicitly chosen overlay above ordinary applications.
     bool hoverExpand = false;    // Expand after resting the pointer on the island.
-    unsigned hoverDelayMs = 300; // 100..1000 ms in 50 ms steps.
+    unsigned hoverDelayMs = 150; // 0..500 ms in 50 ms steps.
     IslandAnimationSpeed animationSpeed = IslandAnimationSpeed::Normal;
     IslandBounce bounce = IslandBounce::Normal;
     bool autoHide = true;        // Idle: tuck against the screen top, leaving a sliver to hover.
@@ -158,8 +158,15 @@ class IslandWindow final {
 public:
     using Act = std::function<void(dynamic_island::Action)>;
     using EditWidget = std::function<void(dynamic_island::ExpandedWidget,HWND)>;
+    using ReorderWidgets = std::function<void(std::vector<dynamic_island::ExpandedWidget>)>;
     IslandWindow(HINSTANCE, Act, std::function<bool()> notificationAllowed = {}, EditWidget = {});
     ~IslandWindow();
+    void SetReorderWidgets(ReorderWidgets);
+    void SetReorderMode(bool);
+    bool ReorderMode() const;
+    void WakeFromTuck();
+    bool Tucked() const;
+    void SetWakeHotkeyEnabled(bool, std::function<void()> onHotkey = {});
     void SetToolsData(std::shared_ptr<IslandToolsData>);
     // The session shares a single newest-first snapshot with all displays.
     void SetHistorySource(std::shared_ptr<const std::vector<IslandHistoryEntry>>,

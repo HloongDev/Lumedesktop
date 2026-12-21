@@ -1,5 +1,6 @@
 #include "platform/windows/performance/performance_monitor.h"
 #include "platform/windows/performance/performance_sampler.h"
+#include "platform/windows/perf_state.h"
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -50,6 +51,18 @@ struct PerformanceMonitor::State {
                         wake.wait(lock,[this]{return stop||active;});
                     }
                     if (stop) break;
+                }
+                if (perf::ShouldSkipHeavyTelemetry()) {
+                    std::unique_lock lock(mutex);
+                    wake.wait_for(lock, std::chrono::seconds(2), [this] { return stop || !active; });
+                    if (stop) break;
+                    continue;
+                }
+                if (perf::IsUiAnimating()) {
+                    std::unique_lock lock(mutex);
+                    wake.wait_for(lock, std::chrono::milliseconds(250), [this] { return stop || !active; });
+                    if (stop) break;
+                    continue;
                 }
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
                 const bool resumed = !sampler;

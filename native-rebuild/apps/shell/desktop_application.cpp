@@ -1,4 +1,7 @@
 #include "apps/shell/desktop_application.h"
+#include "platform/windows/perf_state.h"
+#include "platform/windows/material/widget_material_runtime.h"
+#include "platform/windows/taskbar/watchdog_guard.h"
 #include "platform/windows/folia_runtime_download.h"
 #include "apps/shell/desktop_service_lifecycle.h"
 #include "platform/windows/text_util.h"
@@ -1258,6 +1261,9 @@ struct DesktopApplication::State {
         if (!exiting && appliedGameIdle!=desiredGameIdle) {
             appliedGameIdle=desiredGameIdle;
             dock.SetGameIdle(appliedGameIdle);
+            perf::SetFullscreenOrGameActive(appliedGameIdle);
+            WidgetMaterialRuntime::SetPowerState(perf::IsFrozen(), appliedGameIdle);
+            if (appliedGameIdle) perf::TrimProcessWorkingSet();
         }
         if (!exiting) window.SetGameCovered(managerCovered);
         DrainMaterialCapturePermission();
@@ -1606,6 +1612,7 @@ int RunDesktopApplication(HINSTANCE instance){
     if(const auto dataRoot=lume::platform::windows::GetUserDataRootPath();!dataRoot.empty())
         lume::platform::windows::diag::Initialize(std::filesystem::u8path(dataRoot)/L"Diagnostics");
     lume::platform::windows::diag::InstallCrashHandler();
+    lume::platform::windows::watchdog::StartForCurrentProcess();
     if(!dataMoveError.empty())lume::platform::windows::diag::Log("app","data directory: "+dataMoveError);
     lume::platform::windows::diag::Log("app",std::string("Lume ")+lume::application_settings::CurrentVersion+" started"+
         (launch.kind==lume::platform::windows::ShellLaunchKind::TrayOnly?" at sign-in (tray only)":"")+", pid "+std::to_string(GetCurrentProcessId()));
@@ -1695,6 +1702,7 @@ int RunDesktopApplication(HINSTANCE instance){
     options.wallpaperOptions.root=lume::platform::windows::GetWallpaperRootPath(wallpaperDirectory);
     int result=1;
     {lume::shell::DesktopApplication app(instance,std::move(options));result=app.Run();}
+    lume::platform::windows::watchdog::NotifyGracefulExit();
     lume::platform::windows::diag::Log("app","exited, code "+std::to_string(result));
     ReleaseMutex(singleton);CloseHandle(singleton);return result;
 }

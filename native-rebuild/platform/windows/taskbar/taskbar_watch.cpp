@@ -60,6 +60,9 @@ void CALLBACK TaskbarWatch::EventProc(HWINEVENTHOOK, DWORD event, HWND window, L
         changed(); return;
     }
     wchar_t name[64]{};
+    DWORD targetPid = 0;
+    GetWindowThreadProcessId(root ? root : window, &targetPid);
+    if (targetPid == GetCurrentProcessId()) return;
     if (GetClassNameW(root ? root : window, name, 64) &&
         (!wcscmp(name, L"Shell_TrayWnd") || !wcscmp(name, L"Shell_SecondaryTrayWnd")))
         changed();

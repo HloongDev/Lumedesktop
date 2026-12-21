@@ -17,6 +17,8 @@ lume_enable_native_warnings(lume-dock-session)
 # Control center opened from the Dock's right end (native panel + system controls).
 add_library(lume-control-center STATIC
   platform/windows/control_center/control_center_window.cpp
+  platform/windows/control_center/tray_overflow_window.cpp
+  platform/windows/control_center/tray_icon_proxy.cpp
   platform/windows/control_center/system_controls.cpp
   platform/windows/control_center/network_controls.cpp)
 target_include_directories(lume-control-center PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -25,3 +27,15 @@ target_link_libraries(lume-control-center PRIVATE lume-core lume-window-surface 
   lume-platform-windows user32 ole32 oleaut32 shell32 dwmapi wlanapi dxva2 wbemuuid iphlpapi runtimeobject uuid)
 lume_enable_native_warnings(lume-control-center)
 target_link_libraries(lume-dock-session PRIVATE lume-control-center)
+
+# Minimalist multi-material Start Menu + single-Win-key interceptor.
+add_library(lume-start-menu STATIC
+  platform/windows/start_menu/win_key_hook.cpp
+  platform/windows/start_menu/start_menu_catalog.cpp
+  platform/windows/start_menu/start_menu_window.cpp)
+target_include_directories(lume-start-menu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(lume-start-menu PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(lume-start-menu PRIVATE lume-core lume-window-surface lume-widget-ui lume-widget-material lume-platform-windows
+  user32 gdi32 shell32 ole32 uuid dwmapi imm32)
+lume_enable_native_warnings(lume-start-menu)
+target_link_libraries(lume-dock-session PRIVATE lume-start-menu)

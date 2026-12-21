@@ -206,20 +206,20 @@ void CheckAnimationSettings(){
     const auto delay=[](int ms){return ui::ParsePageCommand(L"v1|dynamicIsland|hoverDelayMs|"+std::to_wstring(ms));};
     {
         shell::DynamicIslandSession session(GetModuleHandleW(nullptr),options,&files);
-        Check(session.Restore()&&State(session)["hoverDelayMs"]==300&&State(session)["animationSpeed"]=="normal"&&State(session)["bounce"]=="normal",
+        Check(session.Restore()&&State(session)["hoverDelayMs"]==150&&State(session)["animationSpeed"]=="normal"&&State(session)["bounce"]=="normal",
             "default hover delay aligns with the 50 ms slider grid");
-        for(const auto command:{delay(100),delay(320),delay(1000),PageCommand::IslandAnimationFast,PageCommand::IslandAnimationNormal,
+        for(const auto command:{delay(0),delay(320),delay(500),PageCommand::IslandAnimationFast,PageCommand::IslandAnimationNormal,
             PageCommand::IslandAnimationSlow,PageCommand::IslandBounceSubtle,PageCommand::IslandBounceNormal,PageCommand::IslandBounceBouncy}){
             const auto reply=session.HandlePage(command);
             Check(reply&&nlohmann::json::parse(*reply)["saved"]==true,"animation commands confirm a successful native save");
         }
         const auto saved=files.values["animation-display.json"];
-        Check(!session.Running()&&State(session)["hoverDelayMs"]==1000&&State(session)["animationSpeed"]=="slow"&&State(session)["bounce"]=="bouncy",
+        Check(!session.Running()&&State(session)["hoverDelayMs"]==500&&State(session)["animationSpeed"]=="slow"&&State(session)["bounce"]=="bouncy",
             "animation preferences can be saved without enabling the island");
         files.fail=true;
         for(const auto command:{delay(100),PageCommand::IslandAnimationFast,PageCommand::IslandBounceSubtle}){
             session.HandlePage(command);
-            Check(State(session)["hoverDelayMs"]==1000&&State(session)["animationSpeed"]=="slow"&&State(session)["bounce"]=="bouncy"&&
+            Check(State(session)["hoverDelayMs"]==500&&State(session)["animationSpeed"]=="slow"&&State(session)["bounce"]=="bouncy"&&
                 State(session)["error"]=="save"&&files.values["animation-display.json"]==saved,"failed animation saves preserve all confirmed values and the file");
         }
         files.fail=false;session.HandlePage(PageCommand::IslandEnable);session.HandlePage(PageCommand::IslandAutoHideOff);
@@ -227,37 +227,40 @@ void CheckAnimationSettings(){
         Click(hwnd,32,10);Check(State(session)["expanded"]==true,"the hover delay does not delay a real click");
         session.HandlePage(PageCommand::IslandCollapse);session.HandlePage(PageCommand::IslandHoverOn);
         const auto move=[&]{SendMessageW(hwnd,WM_MOUSEMOVE,0,MAKELPARAM(MulDiv(32,dpi,96),MulDiv(10,dpi,96)));};
-        move();Pump(160,hwnd);Check(!State(session)["expanded"].get<bool>(),"one second hover delay does not expand early");
+        move();Pump(160,hwnd);Check(!State(session)["expanded"].get<bool>(),"500 ms hover delay does not expand early");
         session.HandlePage(delay(100));Pump(170,hwnd);
         Check(State(session)["expanded"]==true,"changing the delay while hovered reschedules the real native timer");
         session.HandlePage(PageCommand::IslandCollapse);SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
-        session.HandlePage(delay(1000));move();Pump(820,hwnd);
+        session.HandlePage(delay(500));move();Pump(360,hwnd);
         Check(State(session)["expanded"]==false,"maximum hover delay still waits near the end of the interval");
-        Pump(250,hwnd);Check(State(session)["expanded"]==true,"one second hover delay eventually expands");
+        Pump(250,hwnd);Check(State(session)["expanded"]==true,"maximum hover delay eventually expands");
         session.HandlePage(PageCommand::IslandCollapse);SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
         session.HandlePage(delay(100));move();SendMessageW(hwnd,WM_MOUSELEAVE,0,0);Pump(170);
-        Check(State(session)["expanded"]==false,"leaving cancels the minimum-delay hover timer");
-        session.HandlePage(delay(1000));session.HandlePage(PageCommand::IslandResetAppearance);
-        Check(State(session)["hoverDelayMs"]==1000&&State(session)["animationSpeed"]=="slow"&&State(session)["bounce"]=="bouncy",
+        Check(State(session)["expanded"]==false,"leaving cancels the hover timer");
+        session.HandlePage(delay(0));move();
+        Check(State(session)["expanded"]==true,"zero hover delay expands immediately");
+        session.HandlePage(PageCommand::IslandCollapse);SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
+        session.HandlePage(delay(500));session.HandlePage(PageCommand::IslandResetAppearance);
+        Check(State(session)["hoverDelayMs"]==500&&State(session)["animationSpeed"]=="slow"&&State(session)["bounce"]=="bouncy",
             "appearance reset preserves all animation choices");
         session.Shutdown();
     }
     {
         shell::DynamicIslandSession session(GetModuleHandleW(nullptr),options,&files);
-        Check(session.Restore()&&State(session)["hoverDelayMs"]==1000&&State(session)["animationSpeed"]=="slow"&&State(session)["bounce"]=="bouncy",
+        Check(session.Restore()&&State(session)["hoverDelayMs"]==500&&State(session)["animationSpeed"]=="slow"&&State(session)["bounce"]=="bouncy",
             "animation preferences survive a native session restart");
         session.HandlePage(PageCommand::IslandReset);
-        Check(State(session)["hoverDelayMs"]==300&&State(session)["animationSpeed"]=="normal"&&State(session)["bounce"]=="normal",
+        Check(State(session)["hoverDelayMs"]==150&&State(session)["animationSpeed"]=="normal"&&State(session)["bounce"]=="normal",
             "full reset restores the animation defaults");session.Shutdown();
     }
-    for(const auto& bad:{nlohmann::json(-1),nlohmann::json(99),nlohmann::json(1001),nlohmann::json(320.5),nlohmann::json("320"),nlohmann::json(true),nlohmann::json(nullptr)}){
+    for(const auto& bad:{nlohmann::json(-1),nlohmann::json(501),nlohmann::json(1001),nlohmann::json(320.5),nlohmann::json("320"),nlohmann::json(true),nlohmann::json(nullptr)}){
         Files invalid;invalid.values["animation-display.json"]=nlohmann::json{{"version",1},{"hoverDelayMs",bad},{"animationSpeed",42},{"bounce","invalid"}}.dump();
         const auto before=invalid.values;
         shell::DynamicIslandSession session(GetModuleHandleW(nullptr),options,&invalid);
-        Check(session.Restore()&&State(session)["hoverDelayMs"]==300&&State(session)["animationSpeed"]=="normal"&&State(session)["bounce"]=="normal"&&invalid.values==before,
+        Check(session.Restore()&&State(session)["hoverDelayMs"]==150&&State(session)["animationSpeed"]=="normal"&&State(session)["bounce"]=="normal"&&invalid.values==before,
             "invalid animation fields fall back safely without rewriting preferences");session.Shutdown();
     }
-    for(const auto& sample:{std::pair<unsigned,unsigned>{320,300},{440,450},{125,150},{1000,1000}}){
+    for(const auto& sample:{std::pair<unsigned,unsigned>{320,300},{440,450},{125,150},{500,500},{1000,150}}){
         Files legacy;legacy.values["animation-display.json"]=nlohmann::json{{"version",1},{"hoverDelayMs",sample.first}}.dump();
         const auto original=legacy.values;
         shell::DynamicIslandSession session(GetModuleHandleW(nullptr),options,&legacy);
@@ -571,7 +574,7 @@ void CheckExpandedWidgets(){
         const auto legacy=nlohmann::json{{"version",1},{"expandedLayout",clockLayout},{"screen",1},
             {"leftWidget","temperatureRange"},{"rightWidget","lunar"},{"size","large"},{"shape","standard"},
             {"material","none"},{"topmost",true},{"hideFullscreen",false},{"autoHide",false},{"hoverExpand",true},
-            {"hoverDelayMs",700},{"animationSpeed","fast"},{"bounce","subtle"}};
+            {"hoverDelayMs",450},{"animationSpeed","fast"},{"bounce","subtle"}};
         styleFiles.values[path]=legacy.dump();
         {
             shell::DynamicIslandSession session(GetModuleHandleW(nullptr),styleOptions,&styleFiles);
@@ -2298,6 +2301,20 @@ void Scenario(){
         Check(window.Expanded()&&window.Page()==IslandPage::Music,"idle capsule click opens an empty playback view");
         SaveFrame(window.Frame(),L"idle-expanded.png");
         clickCentre();Check(!window.Expanded(),"clicking the idle view again collapses it");
+        {
+            RECT pullStartRect{};GetWindowRect(window.Handle(),&pullStartRect);
+            const int startX=(pullStartRect.right-pullStartRect.left)/2;
+            const int startY=(pullStartRect.bottom-pullStartRect.top)/2;
+            const int pullPx=IslandPx(120,static_cast<int>(GetDpiForWindow(window.Handle())));
+            SendMessageW(window.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(startX,startY));
+            SendMessageW(window.Handle(),WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(startX,startY+pullPx));
+            RECT pullMidRect{};GetWindowRect(window.Handle(),&pullMidRect);
+            Check((pullMidRect.bottom-pullMidRect.top)>(pullStartRect.bottom-pullStartRect.top),"pulling capsule down expands height immediately while dragging");
+            SendMessageW(window.Handle(),WM_LBUTTONUP,0,MAKELPARAM(startX,startY+pullPx));
+            window.Settle();
+            Check(window.Expanded(),"releasing after pull-down commits expansion");
+            window.Expand(false);window.Settle();
+        }
         SendMessageW(window.Handle(),WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-WHEEL_DELTA)),0);window.Settle();
         Check(window.Expanded()&&window.Page()==IslandPage::Music,"idle capsule wheel opens the same empty playback view");
         const auto beforeEmptyControls=mediaControls;
@@ -2377,6 +2394,104 @@ void Scenario(){
         }
         window.SetTodoSource({});
         window.Stop();Check(window.Frame().pixels.empty(),"stop frees rendered bitmap");
+        {
+            // Self-contained verification for:
+            // 1. No hover EditHint bubble interfering with expanded card interaction
+            // 2. In-island card drag-to-reorder + ESC exit
+            // 3. Coalesced high-frequency WM_MOUSEMOVE pull-down drag
+            // 4. Minimalist 4px sliver + 180ms hover anti-accidental-trigger + instant click wake
+            IslandWindow uxWindow(GetModuleHandleW(nullptr), [](dynamic_island::Action) {});
+            IslandDisplay uxDisplay{};
+            uxDisplay.autoHide = false;
+            uxDisplay.shape = IslandShape::Capsule;
+            uxDisplay.size = IslandSize::Standard;
+            uxDisplay.expandedWidgets = {
+                dynamic_island::ExpandedWidget::Music,
+                dynamic_island::ExpandedWidget::CalendarWeather,
+                dynamic_island::ExpandedWidget::Clock};
+            std::vector<dynamic_island::ExpandedWidget> reordered;
+            uxWindow.SetReorderWidgets([&](std::vector<dynamic_island::ExpandedWidget> next) {
+                reordered = std::move(next);
+            });
+            Check(uxWindow.Start(prefs, uxDisplay), "ux verification island starts cleanly");
+            uxWindow.Expand(true);
+            uxWindow.Settle();
+            RECT expandedRect{};
+            GetClientRect(uxWindow.Handle(), &expandedRect);
+            const int cardY = (expandedRect.bottom - expandedRect.top) * 55 / 100;
+            const int firstCardX = (expandedRect.right - expandedRect.left) * 18 / 100;
+            const int secondCardX = (expandedRect.right - expandedRect.left) * 55 / 100;
+            SendMessageW(uxWindow.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(secondCardX, cardY));
+            Pump(650, uxWindow.Handle());
+            Check(uxWindow.Expanded() && !uxWindow.ReorderMode(), "hovering expanded card stays clean without edit bubble");
+            uxWindow.SetReorderMode(true);
+            Check(uxWindow.ReorderMode(), "reorder mode enters cleanly");
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(firstCardX, cardY));
+            SendMessageW(uxWindow.Handle(), WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(secondCardX + 40, cardY));
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(secondCardX + 40, cardY));
+            Check(reordered.size() == 3 && reordered[0] == dynamic_island::ExpandedWidget::CalendarWeather &&
+                      reordered[1] == dynamic_island::ExpandedWidget::Music,
+                  "dragging first card past second card commits swapped widget order");
+            SendMessageW(uxWindow.Handle(), WM_KEYDOWN, VK_ESCAPE, 0);
+            Check(!uxWindow.ReorderMode(), "ESC exits card reorder mode");
+            uxWindow.SetReorderWidgets({});
+            // High-frequency WM_MOUSEMOVE burst pull-down drag test.
+            uxWindow.Expand(false);
+            uxWindow.Settle();
+            RECT burstStart{};
+            GetWindowRect(uxWindow.Handle(), &burstStart);
+            const int bx = (burstStart.right - burstStart.left) / 2;
+            const int by = (burstStart.bottom - burstStart.top) / 2;
+            const int burstPull = IslandPx(130, static_cast<int>(GetDpiForWindow(uxWindow.Handle())));
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(bx, by));
+            for (int step = 1; step <= 6; ++step) {
+                PostMessageW(uxWindow.Handle(), WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(bx, by + burstPull * step / 6));
+            }
+            Pump(40, uxWindow.Handle());
+            RECT burstMid{};
+            GetWindowRect(uxWindow.Handle(), &burstMid);
+            Check((burstMid.bottom - burstMid.top) > (burstStart.bottom - burstStart.top),
+                  "coalesced WM_MOUSEMOVE pull-down expands smoothly");
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(bx, by + burstPull));
+            uxWindow.Settle();
+            Check(uxWindow.Expanded(), "releasing coalesced pull-down commits expansion");
+            // 4px sliver + 180ms hover anti-accidental-trigger + instant click wake.
+            uxWindow.Expand(false);
+            uxWindow.Settle();
+            uxDisplay.autoHide = true;
+            uxWindow.SetDisplay(uxDisplay);
+            SendMessageW(uxWindow.Handle(), WM_MOUSELEAVE, 0, 0);
+            Pump(4300);
+            uxWindow.Settle();
+            Check(uxWindow.Tucked(), "auto-hide tucks into 4px edge sliver after idle");
+            RECT sliverRect{};
+            GetWindowRect(uxWindow.Handle(), &sliverRect);
+            MONITORINFO mon{sizeof(mon)};
+            GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mon);
+            const int dpiNow = static_cast<int>(GetDpiForWindow(uxWindow.Handle()));
+            Check(sliverRect.bottom > mon.rcMonitor.top && sliverRect.bottom <= mon.rcMonitor.top + IslandPx(6, dpiNow),
+                  "tucked auto-hide leaves minimalist 4px sliver");
+            // Brief hover (<180ms) must NOT accidentally wake the tucked island.
+            SendMessageW(uxWindow.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(20, sliverRect.bottom - sliverRect.top - 2));
+            Pump(70, uxWindow.Handle());
+            SendMessageW(uxWindow.Handle(), WM_MOUSELEAVE, 0, 0);
+            Pump(40);
+            Check(uxWindow.Tucked(), "brief <180ms hover does not accidentally wake tucked sliver");
+            // Sustained hover (>=180ms) wakes the tucked island cleanly.
+            SendMessageW(uxWindow.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(20, sliverRect.bottom - sliverRect.top - 2));
+            Pump(240, uxWindow.Handle());
+            Check(!uxWindow.Tucked(), "sustained >=180ms hover wakes tucked sliver");
+            // Instant click wake from tucked sliver.
+            SendMessageW(uxWindow.Handle(), WM_MOUSELEAVE, 0, 0);
+            Pump(4300);
+            uxWindow.Settle();
+            Check(uxWindow.Tucked(), "island re-tucks after leaving");
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(20, sliverRect.bottom - sliverRect.top - 2));
+            SendMessageW(uxWindow.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(20, sliverRect.bottom - sliverRect.top - 2));
+            Check(!uxWindow.Tucked(), "clicking 4px sliver wakes island immediately");
+            uxWindow.Settle();
+            uxWindow.Stop();
+        }
     }
     {
         int edited=0;

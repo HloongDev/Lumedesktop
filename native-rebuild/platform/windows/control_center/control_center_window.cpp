@@ -1,5 +1,10 @@
 #include "platform/windows/material/acrylic_background.h"
+#include "platform/windows/material/liquid_glass_fallback.h"
+#include "platform/windows/material/popup_transition.h"
+#include "platform/windows/dock/frame_clock.h"
 #include "platform/windows/control_center/control_center_window.h"
+#include "platform/windows/control_center/tray_overflow_window.h"
+#include "platform/windows/control_center/tray_icon_proxy.h"
 #include "platform/windows/dock/dock_popup_bounds.h"
 #include "platform/windows/control_center/system_controls.h"
 #include "platform/windows/control_center/network_controls.h"
@@ -19,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <thread>
 
@@ -28,8 +34,8 @@ namespace {
 using Json = nlohmann::json;
 constexpr wchar_t kClass[]=L"LumeControlCenter", kPasswordClass[]=L"LumeControlCenterPassword";
 constexpr UINT kState=WM_APP+0x6f6, kAction=WM_APP+0x6f8,kDismiss=WM_APP+0x6f9;
-constexpr UINT kBluetoothState=WM_APP+0x6fb;
-constexpr UINT_PTR kRefreshTimer=1,kContactTimer=2,kMaterialStartTimer=3;
+constexpr UINT kTrayState=WM_APP+0x6fa, kBluetoothState=WM_APP+0x6fb, kAnimFrame=WM_APP+0x6fc;
+constexpr UINT_PTR kRefreshTimer=1,kContactTimer=2,kMaterialStartTimer=3,kCloseGuardTimer=4;
 constexpr int kWidth=372,kHeight=380,kGap=12;
 constexpr float kCornerRadius=22.f;
 std::atomic<bool> english{false};
@@ -189,30 +195,39 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     HINSTANCE instance=nullptr;
     std::shared_ptr<cc::PanelWorker> worker;
     std::shared_ptr<cc::PanelWorker> bluetoothWorker;
+    std::shared_ptr<cc::PanelWorker> trayWorker;
     std::function<bool(HWND,const wchar_t*)> openSettings;
     bool settingsFailed=false;
     cc::PanelWorker::Generation workerGeneration=0;
     cc::PanelWorker::Generation bluetoothGeneration=0;
+    cc::PanelWorker::Generation trayGeneration=0;
+    unsigned trayRequest=0;
     std::unique_ptr<WidgetCanvas> canvas;
+    std::unique_ptr<WidgetCanvas> animCanvas;
     LayeredSurface surface;
+    LayeredSurface animSurface;
     WidgetMaterialRuntime material;
     std::unique_ptr<todo_ui::Surface> passwordSurface;
     Json state=Json::object(),bluetoothState=Json::object();
     std::vector<HitTarget> hits;
     std::optional<HitTarget> pressedTarget;
     std::map<std::string,Pending> pending;
-    RECT anchor{};
+    RECT anchor{},finalRect{};
     dock::Edge edge=dock::Edge::Bottom;
     Material look=Material::Liquid;
-    bool closing=false,shown=false,fresh=false,haveState=false,en=false,solidFallback=false;
+    bool closing=false,shown=false,animatingClose=false,waitingForGlassReady=false,fresh=false,haveState=false,en=false,solidFallback=false,trayBusy=false,trayFailed=false;
     int pressed=-1,focus=-1,scroll=0,pickerScroll=0;
     std::string page,picker,dragging,passwordSsid;
     ULONGLONG lastFullRead=0;
     float opacity=1;
     POINT cursor{};
     WidgetBitmap lastFrame;
+    WidgetBitmap animFrame;
     WidgetBitmap inputMask;
+    std::shared_ptr<const WidgetBitmap> frozenFrame;
     std::uint32_t contentGeneration=0;
+    PopupTransition transition;
+    FrameClock clock;
     struct OutsideState {
         std::atomic<HWND> window{nullptr},password{nullptr};
         std::atomic<cc::PanelWorker::Generation> generation{0};
@@ -266,12 +281,54 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         });
         bluetoothWorker->Push(bluetoothGeneration,{std::move(key),std::move(value)});
     }
+    void OpenTray(){
+        trayFailed=false;
+        const POINT trayAnchor{(anchor.left+anchor.right)/2,anchor.top-MulDiv(kGap,static_cast<int>(Dpi()),96)};
+        if(trayWorker){
+            auto items=cc::SnapshotTrayProxyItems();
+            if(!items.empty()){
+                const auto inst=instance;const auto own=owner;const auto mat=look;const bool isEn=en;
+                Close();
+                SharedTrayPopup().Show(inst,own,trayAnchor,mat,std::move(items),isEn);
+                return;
+            }
+        }
+        trayBusy=true;
+        Json request={{"x",trayAnchor.x},{"y",trayAnchor.y},{"request",++trayRequest}};
+        if(!trayWorker){Push("tray",std::move(request));return;}
+        if(!trayGeneration)trayGeneration=trayWorker->Bind([weak=weak_from_this()](auto generation){const auto self=weak.lock();return self&&self->window&&PostMessageW(self->window,kTrayState,static_cast<WPARAM>(generation),0)!=FALSE;});
+        if(!trayWorker->Push(trayGeneration,{"tray",std::move(request)})){trayBusy=false;trayFailed=true;}
+    }
+    void TrayCompleted(const Json& value){
+        if(!trayBusy||!value.contains("trayResult")||value.value("trayRequest",0u)!=trayRequest)return;
+        trayBusy=false;trayFailed=!value.value("trayResult",false);
+        if(!trayFailed){
+            if(value.value("trayCaptured",false)){
+                std::vector<cc::TrayOverflowItem> items;
+                {
+                    std::lock_guard<std::mutex> lock(TraySnapshotMutex());
+                    if(TraySnapshotRequest()==trayRequest)items=std::move(TraySnapshotItems());
+                }
+                const POINT trayAnchor{value.value("x",static_cast<int>((anchor.left+anchor.right)/2)),
+                                       value.value("y",static_cast<int>(anchor.top))};
+                const auto inst=instance;const auto own=owner;const auto mat=look;const bool isEn=en;
+                Close();
+                if(!items.empty())SharedTrayPopup().Show(inst,own,trayAnchor,mat,std::move(items),isEn);
+                return;
+            }
+            Close();
+        }
+    }
+    static std::mutex& TraySnapshotMutex(){static std::mutex m;return m;}
+    static unsigned& TraySnapshotRequest(){static unsigned r=0;return r;}
+    static std::vector<cc::TrayOverflowItem>& TraySnapshotItems(){static std::vector<cc::TrayOverflowItem> items;return items;}
+    static TrayOverflowWindow& SharedTrayPopup(){static TrayOverflowWindow popup;return popup;}
     void ReadState(){
         BindWorker();const auto now=GetTickCount64();const bool full=!lastFullRead||now-lastFullRead>=30000;
         if(full)lastFullRead=now;worker->Push(workerGeneration,{"refresh",full});
     }
     bool Prewarm(){if(!window||closing)return false;if(!haveState&&!workerGeneration)ReadState();return true;}
-    void Dismiss(){POINT point{};lastDismiss=GetCursorPos(&point)&&PtInRect(&anchor,point)?GetTickCount64():0;Close();}
+    void Dismiss(){POINT point{};lastDismiss=GetCursorPos(&point)&&PtInRect(&anchor,point)?GetTickCount64():0;BeginDismiss();}
 
     std::wstring T(const wchar_t* zh,const wchar_t* translated)const{return en?translated:zh;}
     unsigned Dpi()const{return window?GetDpiForWindow(window):GetDpiForSystem();}
@@ -309,20 +366,51 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         const LONG height=std::min<LONG>(MulDiv(kHeight,dpi,96),area.bottom-area.top);
         const bool fits=inside.right-inside.left>=width&&inside.bottom-inside.top>=height;
         const auto origin=DockPopupOrigin(fits?inside:area,anchor,edge,width,height);
+        finalRect={origin.x,origin.y,origin.x+width,origin.y+height};
         SetWindowPos(window,HWND_TOPMOST,origin.x,origin.y,width,height,SWP_NOACTIVATE);
     }
     bool UpdateMaterial(){
-        if(!window||closing||!shown||!UseGlass()||lastFrame.pixels.empty())return false;
+        if(!window||closing||(!shown&&!animatingClose)||!UseGlass()||lastFrame.pixels.empty())return false;
         LumeMaterialParameters parameters{};parameters.size=sizeof(parameters);parameters.owner=window;
         parameters.frosted=look==Material::Frosted;parameters.opticalProfile=look==Material::Frosted?1u:3u;
         parameters.studioScope=lume::platform::windows::glass_scope::Dock; // Opened from the Dock: one glass with it.
-        parameters.opacityEnabled=1;parameters.opacity=opacity;parameters.lightForeground=1;parameters.cornerRadius=kCornerRadius;
+        parameters.lightForeground=1;parameters.cornerRadius=kCornerRadius;
         RECT rect{};GetClientRect(window,&rect);
         parameters.contentEnabled=1;parameters.contentWidth=rect.right*96.f/Dpi();parameters.contentHeight=rect.bottom*96.f/Dpi();
         parameters.contentPixels=lastFrame.pixels.data();parameters.contentPixelWidth=lastFrame.width;parameters.contentPixelHeight=lastFrame.height;parameters.contentGeneration=contentGeneration;
+        if(waitingForGlassReady&&!animatingClose)transition.ApplyHoldStartToMaterial(parameters);
+        else transition.ApplyToMaterial(parameters);
         MaterialContact(window,rect.right*96.f/Dpi(),rect.bottom*96.f/Dpi(),Dpi(),parameters.contactX,parameters.contactY);
-        BOOL animations=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);parameters.reducedMotion=!animations;
+        parameters.reducedMotion=PopupTransition::SystemReducedMotion()?1u:0u;
         return material.State()==WidgetMaterialState::Detached?material.Attach(parameters):material.Update(parameters);
+    }
+    bool ComposeNonGlassFrame(const PopupTransitionSample& s){
+        if(!window||lastFrame.pixels.empty())return false;
+        const BYTE alphaByte=static_cast<BYTE>(std::clamp(std::lround(s.opacity*opacity*255.f),0L,255L));
+        const bool identity=std::abs(s.spreadX-1.f)<0.002f&&std::abs(s.spreadY-1.f)<0.002f&&
+                            std::abs(s.offsetX)<0.25f&&std::abs(s.offsetY)<0.25f;
+        if(identity)return surface.Present(window,lastFrame,nullptr,alphaByte);
+        if(!frozenFrame)frozenFrame=std::make_shared<const WidgetBitmap>(lastFrame);
+        if(!animCanvas)animCanvas=std::make_unique<WidgetCanvas>();
+        RECT client{};GetClientRect(window,&client);const unsigned dpi=Dpi();
+        const float w=client.right*96.f/dpi,h=client.bottom*96.f/dpi;
+        if(!animCanvas->Begin(w,h,dpi))return false;
+        const float drawW=w*s.scale,drawH=h*s.scale;
+        const float drawX=(w-drawW)*0.5f+s.offsetX,drawY=(h-drawH)*0.5f+s.offsetY;
+        animCanvas->ImageFrame(frozenFrame,{drawX,drawY,drawW,drawH},1.f,true);
+        if(!animCanvas->Finish(animFrame))return false;
+        return animSurface.Present(window,animFrame,nullptr,alphaByte);
+    }
+    void OnAnimFrame(){
+        clock.Consumed();
+        if(!window||closing){clock.Pause();return;}
+        const auto sample=transition.SampleNow();
+        if(!UseGlass())ComposeNonGlassFrame(sample);
+        if(sample.finished){
+            clock.Pause();
+            if(animatingClose)Close();
+            else if(UseGlass()&&shown)UpdateMaterial();
+        }
     }
     int HitAt(float x,float y)const{
         for(std::size_t i=hits.size();i>0;--i){const auto& h=hits[i-1];if(x>=h.rect.x&&y>=h.rect.y&&x<h.rect.x+h.rect.width&&y<h.rect.y+h.rect.height)return static_cast<int>(i-1);}
@@ -461,10 +549,11 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         RECT client{};GetClientRect(window,&client);const float width=client.right*96.f/Dpi(),height=client.bottom*96.f/Dpi();
         if(!canvas->Begin(width,height,Dpi()))return false;
         if(look==Material::Acrylic) PaintAcrylic(*canvas,window,glass_scope::Dock,{0,0,width,height},kCornerRadius);
+        else if(Glass()&&solidFallback) DrawLiquidGlassFallback(*canvas,window,glass_scope::Dock,{0,0,width,height},kCornerRadius,true,nullptr,Dpi());
         else canvas->Rounded({0,0,width,height},kCornerRadius,UseGlass()?0x000000:0x1e1e22,UseGlass()?.004f:1.f);
         hits.clear();if(page.empty())Main();else Details(height);
         if(focus>=0&&static_cast<std::size_t>(focus)<hits.size()){const auto r=hits[static_cast<std::size_t>(focus)].rect;canvas->Line(r.x,r.y+r.height-2,r.x+r.width,r.y+r.height-2,0x8ea5ff,1,2);}
-        WidgetBitmap bitmap;if(!canvas->Finish(bitmap))return false;lastFrame=std::move(bitmap);
+        WidgetBitmap bitmap;if(!canvas->Finish(bitmap))return false;lastFrame=std::move(bitmap);frozenFrame.reset();
         if(UseGlass()){
             // The material presents glass and controls in the same frame. The
             // HWND only retains an almost transparent native input surface;
@@ -478,7 +567,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
             if(!UpdateMaterial())return Fallback();
             return true;
         }
-        return surface.Present(window,lastFrame,nullptr,static_cast<BYTE>(std::clamp(opacity,0.f,1.f)*255));
+        return ComposeNonGlassFrame(transition.SampleNow());
     }
     bool Fallback(){
         if(!UseGlass())return false;solidFallback=true;KillTimer(window,kMaterialStartTimer);KillTimer(window,kContactTimer);material.Detach();
@@ -487,7 +576,15 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
     void CheckMaterial(bool expired=false){
         if(!shown||!UseGlass())return;const auto status=material.Status();
         const bool ready=status.frameReady&&status.frames;
-        if(status.failed||(expired&&!ready))Fallback();else if(ready)KillTimer(window,kMaterialStartTimer);
+        if(status.failed||(expired&&!ready)){waitingForGlassReady=false;Fallback();}
+        else if(ready){
+            KillTimer(window,kMaterialStartTimer);
+            if(waitingForGlassReady){
+                waitingForGlassReady=false;
+                if(transition.Active()){transition.RebaseStartNow();UpdateMaterial();clock.Start(window,kAnimFrame);}
+                else UpdateMaterial();
+            }
+        }
     }
     void SetSlider(const std::string& key,float x){
         const auto value=std::clamp(static_cast<int>(std::lround((x-64)*100/225)),0,100);
@@ -564,21 +661,43 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         }else {Push(key,key=="disconnect"?Json{}:hit.value);if(key=="output"||key=="display")picker.clear();}
         Render();
     }
+    void BeginDismiss(){
+        if(!window||closing||(!shown&&!animatingClose))return;
+        if(animatingClose)return;
+        if(PopupTransition::SystemReducedMotion()||lastFrame.pixels.empty()){Close();return;}
+        shown=false;animatingClose=true;StopWatchingOutside();ClosePassword();
+        KillTimer(window,kRefreshTimer);KillTimer(window,kContactTimer);KillTimer(window,kMaterialStartTimer);
+        if(GetCapture()==window)ReleaseCapture();dragging.clear();pressedTarget.reset();
+        RECT client{};GetClientRect(window,&client);
+        const float wDip=client.right*96.f/Dpi(),hDip=client.bottom*96.f/Dpi();
+        transition.BeginClose(PopupMotionPreset::ControlCenter,edge,wDip,hDip,kCornerRadius,false);
+        if(UseGlass()){
+            surface.Compose(window,{finalRect.left,finalRect.top},{finalRect.right-finalRect.left,finalRect.bottom-finalRect.top},{},1);
+            UpdateMaterial();
+        }
+        SetTimer(window,kCloseGuardTimer,550,nullptr);
+        clock.Start(window,kAnimFrame);
+    }
     void Close(){
-        if(!window||closing)return;shown=false;StopWatchingOutside();ShowWindow(window,SW_HIDE);
-        ClosePassword();page.clear();KillTimer(window,kRefreshTimer);KillTimer(window,kContactTimer);KillTimer(window,kMaterialStartTimer);
+        if(!window||closing)return;shown=false;animatingClose=false;waitingForGlassReady=false;clock.Pause();transition.Reset();StopWatchingOutside();ShowWindow(window,SW_HIDE);
+        ClosePassword();page.clear();KillTimer(window,kRefreshTimer);KillTimer(window,kContactTimer);KillTimer(window,kMaterialStartTimer);KillTimer(window,kCloseGuardTimer);
         if(workerGeneration)worker->Unbind(std::exchange(workerGeneration,0));
         StopBluetooth();
         if(GetCapture()==window)ReleaseCapture();dragging.clear();pressedTarget.reset();
-        material.Detach();canvas.reset();surface.Release();lastFrame={};inputMask={};hits.clear();pending.clear();fresh=haveState;
+        material.Detach();ForgetAcrylicWindow(window);canvas.reset();animCanvas.reset();surface.Release();animSurface.Release();lastFrame={};animFrame={};frozenFrame.reset();inputMask={};hits.clear();pending.clear();fresh=haveState;
     }
     bool Show(){
         settingsFailed=false;
-        if(!window||closing)return false;shown=true;solidFallback=false;en=english.load();page.clear();picker.clear();scroll=0;pressed=focus=-1;fresh=haveState;
+        if(!window||closing)return false;clock.Pause();animatingClose=false;shown=true;solidFallback=false;en=english.load();page.clear();picker.clear();scroll=0;pressed=focus=-1;fresh=haveState;
         BindWorker();canvas=std::make_unique<WidgetCanvas>();opacity=1.f;Place();
+        RECT client{};GetClientRect(window,&client);
+        const float wDip=client.right*96.f/Dpi(),hDip=client.bottom*96.f/Dpi();
+        transition.BeginOpen(PopupMotionPreset::ControlCenter,edge,wDip,hDip,kCornerRadius,PopupTransition::SystemReducedMotion());
+        waitingForGlassReady=UseGlass()&&transition.Active()&&material.State()!=WidgetMaterialState::Ready;
         if(!Render()){Close();return false;}
         const auto target=window;ShowWindow(target,SW_SHOW);if(closing||!IsWindow(target))return false;SetForegroundWindow(target);
         if(!shown)return true;WatchOutside();ReadState();SetTimer(target,kRefreshTimer,2000,nullptr);
+        if(transition.Active()&&!waitingForGlassReady)clock.Start(target,kAnimFrame);
         if(UseGlass()){SetTimer(target,kContactTimer,33,nullptr);if(!SetTimer(target,kMaterialStartTimer,1200,nullptr))Fallback();else CheckMaterial();}
         return true;
     }
@@ -595,6 +714,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         switch(message){
         case WM_PAINT:{PAINTSTRUCT paint{};BeginPaint(hwnd,&paint);EndPaint(hwnd,&paint);self->Render();return 0;}
         case WM_ERASEBKGND:return 1;
+        case kAnimFrame:self->OnAnimFrame();return 0;
         case WM_PRINTCLIENT:if(!self->lastFrame.pixels.empty()){const auto& frame=self->lastFrame;BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=static_cast<LONG>(frame.width);info.bmiHeader.biHeight=-static_cast<LONG>(frame.height);info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;SetDIBitsToDevice(reinterpret_cast<HDC>(wp),0,0,frame.width,frame.height,0,0,0,frame.height,frame.pixels.data(),&info,DIB_RGB_COLORS);}return 0;
         case WM_LBUTTONDOWN:{const auto p=point();self->pressed=self->HitAt(static_cast<float>(p.x),static_cast<float>(p.y));self->focus=self->pressed;
             self->pressedTarget.reset();if(self->pressed>=0){const auto hit=self->hits[static_cast<std::size_t>(self->pressed)];self->pressedTarget=hit;if(hit.enabled&&hit.key.rfind("slider:",0)==0){self->dragging=hit.key.substr(7);SetCapture(hwnd);self->SetSlider(self->dragging,static_cast<float>(p.x));}}return 0;}
@@ -606,7 +726,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         case WM_MOUSEWHEEL:if(!self->picker.empty()){self->pickerScroll=std::max(0,self->pickerScroll-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA);self->Render();}
             else if(!self->page.empty()){self->scroll=std::max(0,self->scroll-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA);self->focus=-1;self->Render();}return 0;
         case WM_KEYDOWN:
-            if(wp==VK_ESCAPE){if(!self->picker.empty()){self->picker.clear();self->Render();}else if(!self->page.empty()){self->ChangePage({});self->Render();}else self->Close();}
+            if(wp==VK_ESCAPE){if(!self->picker.empty()){self->picker.clear();self->Render();}else if(!self->page.empty()){self->ChangePage({});self->Render();}else self->BeginDismiss();}
             else if((wp==VK_TAB||(!self->page.empty()&&(wp==VK_UP||wp==VK_DOWN)))&&!self->hits.empty()){
                 const int count=static_cast<int>(self->hits.size());const bool previous=wp==VK_UP||(wp==VK_TAB&&GetKeyState(VK_SHIFT)<0);
                 for(int i=0;i<count;++i){self->focus=self->focus<0?(previous?count-1:0):(self->focus+(previous?count-1:1))%count;
@@ -618,17 +738,24 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
             else if((wp==VK_RETURN||wp==VK_SPACE)&&self->focus>=0&&static_cast<std::size_t>(self->focus)<self->hits.size()){const auto action=self->hits[static_cast<std::size_t>(self->focus)];self->Activate(action);}return 0;
         case WM_ACTIVATE:
             // Disabling the active parent before showing its password popup
-            // can send WA_INACTIVE with no destination. That popup handles its
-            // own focus loss and remains protected by the outside-click watch.
-            if(LOWORD(wp)==WA_INACTIVE&&self->shown){const auto to=reinterpret_cast<HWND>(lp);if(!(self->passwordWindow&&(!to||to==self->passwordWindow)))self->Dismiss();}return 0;
-        case WM_ACTIVATEAPP:if(!wp&&self->shown)self->Dismiss();return 0;
+            // can send WA_INACTIVE with no destination. While capturing tray
+            // icons, Explorer's overflow briefly takes activation before our
+            // native 3-material tray popup replaces it.
+            if(LOWORD(wp)==WA_INACTIVE&&self->shown&&!self->trayBusy){const auto to=reinterpret_cast<HWND>(lp);if(!(self->passwordWindow&&(!to||to==self->passwordWindow)))self->Dismiss();}return 0;
+        case WM_ACTIVATEAPP:if(!wp&&self->shown&&!self->trayBusy)self->Dismiss();return 0;
         case kDismiss:if(self->shown&&static_cast<cc::PanelWorker::Generation>(wp)==self->workerGeneration)self->Dismiss();return 0;
         case WM_TIMER:
-            if(wp==kRefreshTimer&&self->shown)self->ReadState();
+            if(wp==kCloseGuardTimer){KillTimer(hwnd,kCloseGuardTimer);if(self->animatingClose)self->Close();}
+            else if(wp==kRefreshTimer&&self->shown)self->ReadState();
             else if(wp==kContactTimer&&self->shown){POINT cursor{};GetCursorPos(&cursor);if(cursor.x!=self->cursor.x||cursor.y!=self->cursor.y){self->cursor=cursor;if(!self->UpdateMaterial())self->Fallback();}}
             else if(wp==kMaterialStartTimer&&self->shown)self->CheckMaterial(true);return 0;
         case LumeAcrylicChangedMessage:if(self->look==Material::Acrylic)self->Render();return 0;
         case LumeMaterialStatusChangedMessage:self->CheckMaterial();return 0;
+        case kTrayState:if(self->trayGeneration&&static_cast<cc::PanelWorker::Generation>(wp)==self->trayGeneration){
+            auto value=Json::parse(self->trayWorker->Take(self->trayGeneration),nullptr,false);
+            if(value.is_object())self->TrayCompleted(value);
+            if(!self->shown)self->trayWorker->Unbind(std::exchange(self->trayGeneration,0));
+        }return 0;
         case kBluetoothState:if(self->bluetoothGeneration&&static_cast<cc::PanelWorker::Generation>(wp)==self->bluetoothGeneration){
             auto value=Json::parse(self->bluetoothWorker->Take(self->bluetoothGeneration),nullptr,false);
             if(self->shown&&self->page=="bluetooth"&&self->On("bluetooth")&&value.is_object()){
@@ -655,6 +782,32 @@ bool ControlCenterWindow::Create(HINSTANCE instance,HWND owner,RECT anchor,Mater
     if(impl_){impl_->Destroy();impl_.reset();}
     auto state=std::make_shared<Impl>();state->instance=instance;state->owner=owner;state->anchor=anchor;state->edge=edge;state->look=look;state->worker=worker_?worker_:SharedWorker();
     state->bluetoothWorker=worker_?bluetoothWorker_:SharedBluetoothWorker();
+    if(!worker_){
+        cc::EnsureTrayProxyStarted();
+        static const auto tray=std::make_shared<cc::PanelWorker>([](auto,const cc::PanelWorker::Job& job){
+            const auto& value=job.value;
+            const POINT pt{value.value("x",0),value.value("y",0)};
+            const unsigned req=value.value("request",0u);
+            cc::EnsureTrayProxyStarted();
+            // Give apps a brief window to reply to TaskbarCreated on cold start.
+            std::vector<cc::TrayOverflowItem> items;
+            for(int attempt=0;attempt<6;++attempt){
+                items=cc::SnapshotTrayProxyItems();
+                if(!items.empty())break;
+                Sleep(30);
+            }
+            if(!items.empty()){
+                {
+                    std::lock_guard<std::mutex> lock(Impl::TraySnapshotMutex());
+                    Impl::TraySnapshotRequest()=req;
+                    Impl::TraySnapshotItems()=std::move(items);
+                }
+                return Json{{"trayResult",true},{"trayCaptured",true},{"trayRequest",req},{"x",pt.x},{"y",pt.y}}.dump();
+            }
+            return Json{{"trayResult",cc::OpenTrayOverflow(pt)},{"trayCaptured",false},{"trayRequest",req}}.dump();
+        });
+        state->trayWorker=tray;
+    }
     WNDCLASSEXW wc{sizeof(wc)};wc.hInstance=instance;wc.lpfnWndProc=Impl::Proc;wc.lpszClassName=kClass;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     state->openSettings=openSettings_;
     if(!RegisterClassExW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
@@ -669,7 +822,9 @@ bool ControlCenterWindow::Prewarm(HINSTANCE instance,HWND owner,Material look){
     return impl_->Prewarm();
 }
 bool ControlCenterWindow::Toggle(HINSTANCE instance,HWND owner,RECT anchor,Material look,dock::Edge edge){
-    if(IsOpen()){Close();return true;}
+    if(Impl::SharedTrayPopup().IsOpen())Impl::SharedTrayPopup().Close();
+    if(IsOpen()){impl_->BeginDismiss();return true;}
+    if(impl_&&impl_->animatingClose)return true;
     if(GetTickCount64()-lastDismiss.load()<350)return true;
     if(impl_&&impl_->window&&impl_->owner==owner&&impl_->look==look){impl_->anchor=anchor;impl_->edge=edge;return impl_->Show();}
     return Create(instance,owner,anchor,look,true,edge);

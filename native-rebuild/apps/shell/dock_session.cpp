@@ -3,6 +3,11 @@
 #include "apps/shell/dock_session.h"
 #include "platform/windows/control_center/control_center_window.h"
 #include "platform/windows/control_center/system_controls.h"
+#include "platform/windows/control_center/tray_icon_proxy.h"
+#include "platform/windows/control_center/tray_overflow_window.h"
+#include "platform/windows/material/surface_material_prefs.h"
+#include "platform/windows/start_menu/start_menu_window.h"
+#include "platform/windows/start_menu/win_key_hook.h"
 #include "platform/windows/diagnostics/runtime_log.h"
 #include "platform/windows/dock/dock_sources.h"
 #include "platform/windows/dock/dock_summon_edge.h"
@@ -48,6 +53,7 @@ namespace {
 std::atomic_bool openingNotificationArea = false;
 constexpr UINT IconsUpdated = WM_APP + 0x7b1, RecycleDropped = WM_APP + 0x7b5, SummonedDockDismissed = WM_APP + 0x7b6;
 constexpr UINT EdgeSummonRequested = WM_APP + 0x7b7;
+constexpr UINT WinKeyTapRequested = WM_APP + 0x7ba;
 constexpr UINT_PTR SettleTimer = 0x7b2, PollTimer = 0x7b3, PrepareTimer = 0x7b4;
 constexpr UINT_PTR EdgeSummonTimer = 0x7b8;
 constexpr UINT_PTR MotionTimer = 0x7b9;
@@ -221,9 +227,27 @@ struct DockSession::Impl {
     ULONGLONG playingCheckedAt = 0;
     DockSystemTrayStatus trayStatus;
     lume::platform::windows::ControlCenterWindow controlCenter;
+    lume::platform::windows::TrayOverflowWindow trayOverflow;
+    lume::platform::windows::start_menu::StartMenuWindow startMenu;
+    lume::platform::windows::start_menu::WinKeyHook winKeyHook;
+    lume::platform::windows::SurfaceMaterialPrefs surfaceMaterials;
     lume::platform::windows::ControlCenterWindow::Material ControlCenterLook() const {
         using M = lume::platform::windows::ControlCenterWindow::Material;
         return prefs.transparent ? M::None : prefs.acrylic ? M::Acrylic : prefs.frosted ? M::Frosted : M::Liquid;
+    }
+    static SurfaceMaterialMode ToSurfaceMode(lume::platform::windows::ControlCenterWindow::Material m) noexcept {
+        using M = lume::platform::windows::ControlCenterWindow::Material;
+        if (m == M::Frosted) return SurfaceMaterialMode::Frosted;
+        if (m == M::Acrylic) return SurfaceMaterialMode::Acrylic;
+        if (m == M::None) return SurfaceMaterialMode::None;
+        return SurfaceMaterialMode::Liquid;
+    }
+    static lume::platform::windows::ControlCenterWindow::Material FromSurfaceMode(SurfaceMaterialMode m) noexcept {
+        using M = lume::platform::windows::ControlCenterWindow::Material;
+        if (m == SurfaceMaterialMode::Frosted) return M::Frosted;
+        if (m == SurfaceMaterialMode::Acrylic) return M::Acrylic;
+        if (m == SurfaceMaterialMode::None) return M::None;
+        return M::Liquid;
     }
     unsigned iconPixels = 0;
     OrganizerIconCache icons;
@@ -745,7 +769,7 @@ struct DockSession::Impl {
         items = std::move(next);
         if (moved) {
             EndSummon();
-            controlCenter.Close(); collectionPopup.Hide(); launchpad.Hide();
+            controlCenter.Close(); trayOverflow.Close(); startMenu.Close(); collectionPopup.Hide(); launchpad.Hide();
             activeSlot = 0;
         }
         while (docks.size() < desired.size()) docks.push_back(std::make_unique<DockWindow>(instance, Ports(docks.size())));
@@ -867,7 +891,8 @@ struct DockSession::Impl {
         const HWND hit = GetAncestor(WindowFromPoint(point), GA_ROOT);
         return hit && (docks[summonedSlot]->OwnsInputWindow(hit) ||
                        hit == launchpad.Handle() || hit == launchpad.SearchHandle() ||
-                       hit == collectionPopup.Handle() || hit == controlCenter.Handle());
+                       hit == collectionPopup.Handle() || hit == controlCenter.Handle() ||
+                       hit == trayOverflow.Handle() || hit == startMenu.Handle());
     }
     static LRESULT CALLBACK SummonMouse(int code, WPARAM message, LPARAM data) {
         auto* self = current;
@@ -968,6 +993,10 @@ struct DockSession::Impl {
         }
         if (self && message == WM_HOTKEY && w == SummonHotkeyId) { self->BeginShortcutSummon(); return 0; }
         if (self && message == EdgeSummonRequested) { self->BeginEdgeSummon(false); return 0; }
+        if (self && message == WinKeyTapRequested) {
+            if (self->ready && !self->stopped && !self->gameIdle) self->ToggleStartMenu();
+            return 0;
+        }
         if (self && message == WM_TIMER && w == EdgeSummonTimer) { self->BeginEdgeSummon(true); return 0; }
         if (self && message == SummonedDockDismissed) { self->EndSummon(); return 0; }
         if (self && message == DockShellMenuResultMessage) {
@@ -1009,6 +1038,9 @@ struct DockSession::Impl {
         FinishMotionStart();
         if (!value.enabled) {
             ready = false;
+            winKeyHook.Stop();
+            startMenu.Close();
+            trayOverflow.Close();
             launchpad.Stop();
             collectionPopup.Stop();
             StopDocks();
@@ -1021,6 +1053,19 @@ struct DockSession::Impl {
             return false;
         }
         ready = true;
+        surfaceMaterials = LoadSurfaceMaterialPrefs();
+        trayOverflow.UpdateDockMaterial(ControlCenterLook());
+        startMenu.UpdateDockMaterial(ControlCenterLook());
+        if (!options.verification) {
+            control_center::EnsureTrayProxyStarted();
+            startMenu.PrewarmCatalog();
+            if (!winKeyHook.IsRunning()) {
+                const HWND h = helper;
+                winKeyHook.Start([h] {
+                    if (h && IsWindow(h)) PostMessageW(h, WinKeyTapRequested, 0, 0);
+                });
+            }
+        }
         if (!Refresh(true)) return false;
         if (value.launchpadEnabled) {
             launchpad.SetMaterial(value.frosted, value.transparent, value.acrylic);
@@ -1230,9 +1275,55 @@ struct DockSession::Impl {
             send(releases, input + count - releases);
         }
     }
+    void ToggleStartMenu(std::optional<std::size_t> iconIndex = std::nullopt) {
+        launchpad.Hide();
+        controlCenter.Close();
+        trayOverflow.Close();
+        if (options.verification) {
+            OpenWindowsStart(false);
+            return;
+        }
+        RECT anchor{};
+        if (iconIndex && *iconIndex < items.size()) {
+            anchor = ActiveDock().IconBounds(*iconIndex);
+        }
+        if (IsRectEmpty(&anchor)) {
+            anchor = ActiveDock().ScreenBounds();
+        }
+        if (IsRectEmpty(&anchor)) {
+            MONITORINFO mi{sizeof(mi)};
+            POINT pt{};
+            GetCursorPos(&pt);
+            if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
+                anchor = {mi.rcWork.left, mi.rcWork.bottom - 1, mi.rcWork.right, mi.rcWork.bottom};
+            }
+        }
+        surfaceMaterials = LoadSurfaceMaterialPrefs();
+        start_menu::StartMenuWindow::Options smOpts{};
+        smOpts.edge = prefs.edge;
+        smOpts.toggleAnchorRect = anchor;
+        smOpts.dockMaterial = ControlCenterLook();
+        smOpts.materialChoice = surfaceMaterials.startMenu;
+        smOpts.onMaterialChanged = [this](SurfaceMaterialChoice nextChoice) {
+            surfaceMaterials.startMenu = nextChoice;
+            SaveSurfaceMaterialPrefs(surfaceMaterials);
+        };
+        smOpts.onOpenNativeStart = [this] {
+            OpenWindowsStart(false);
+        };
+        startMenu.Toggle(instance, ActiveDock().Handle(), anchor, std::move(smOpts));
+    }
     void OpenNotificationArea(std::size_t index) {
         launchpad.Hide();
         controlCenter.Close();
+        startMenu.Close();
+        if (trayOverflow.IsOpen()) {
+            trayOverflow.Dismiss();
+            return;
+        }
+        if (trayOverflow.ShouldSuppressToggle()) {
+            return;
+        }
         const auto icon = ActiveDock().IconBounds(index);
         if (IsRectEmpty(&icon)) return;
         const auto bounds = ActiveDock().ScreenBounds();
@@ -1250,9 +1341,38 @@ struct DockSession::Impl {
             if (options.openNotificationAreaForTest) options.openNotificationAreaForTest(anchor);
             return;
         }
+        control_center::EnsureTrayProxyStarted();
+        auto trayItems = control_center::SnapshotTrayProxyItems();
+        if (!trayItems.empty()) {
+            surfaceMaterials = LoadSurfaceMaterialPrefs();
+            const auto dockMat = ControlCenterLook();
+            const auto resolvedMat = FromSurfaceMode(ResolveSurfaceMaterial(surfaceMaterials.tray, ToSurfaceMode(dockMat)));
+            TrayOverflowWindow::Options trayOpts{};
+            trayOpts.edge = prefs.edge;
+            trayOpts.toggleAnchorRect = icon;
+            trayOpts.dockMaterial = dockMat;
+            trayOpts.materialChoice = surfaceMaterials.tray;
+            trayOpts.onMaterialChanged = [this](SurfaceMaterialChoice nextChoice) {
+                surfaceMaterials.tray = nextChoice;
+                SaveSurfaceMaterialPrefs(surfaceMaterials);
+            };
+            trayOpts.onOpenNativeFallback = [anchor, placement] {
+                if (openingNotificationArea.exchange(true)) return;
+                std::thread([anchor, placement] {
+                    try { control_center::OpenTrayOverflow(anchor, placement); }
+                    catch (...) { diag::Log("dock-notification-area", "Explorer request failed"); }
+                    openingNotificationArea = false;
+                }).detach();
+            };
+            trayOpts.onRefreshItems = [] { return control_center::SnapshotTrayProxyItems(); };
+            if (trayOverflow.Show(instance, ActiveDock().Handle(), anchor, resolvedMat,
+                                  std::move(trayItems), false, std::move(trayOpts))) {
+                return;
+            }
+        }
         if (openingNotificationArea.exchange(true)) return;
         try {
-            // Explorer may take time to create the overflow. Keep the Dock's UI thread free.
+            // Fallback to Explorer's native overflow if no tray items were captured yet.
             std::thread([anchor, placement] {
                 try { control_center::OpenTrayOverflow(anchor, placement); }
                 catch (...) { diag::Log("dock-notification-area", "Explorer request failed"); }
@@ -1272,6 +1392,8 @@ struct DockSession::Impl {
         case dock::Kind::NotificationArea: OpenNotificationArea(index); return;
         case dock::Kind::SystemTray: {
             launchpad.Hide();
+            trayOverflow.Close();
+            startMenu.Close();
             auto anchor = ActiveDock().IconBounds(index);
             const auto bounds = ActiveDock().ScreenBounds();
             if (dock::Vertical(prefs.edge)) { anchor.left = bounds.left; anchor.right = bounds.right; }
@@ -1280,7 +1402,7 @@ struct DockSession::Impl {
             return;
         }
         case dock::Kind::Launchpad: ToggleLaunchpad(); return;
-        case dock::Kind::StartMenu: OpenWindowsStart(false); return;
+        case dock::Kind::StartMenu: ToggleStartMenu(index); return;
         case dock::Kind::Lume:
             launchpad.Hide();
             ActiveDock().RecordAppClick(index, lumePath);
@@ -1537,6 +1659,7 @@ struct DockSession::Impl {
         const auto item = index < items.size() ? std::optional<dock::Item>{items[index]} : std::nullopt;
         pendingMenu.reset();
         if (item && item->kind == dock::Kind::SystemTray) controlCenter.Close();
+        if (item && item->kind == dock::Kind::NotificationArea) trayOverflow.Close();
         if (item && item->kind == dock::Kind::StartMenu) {
             collectionPopup.Hide();
             OpenWindowsStart(true);

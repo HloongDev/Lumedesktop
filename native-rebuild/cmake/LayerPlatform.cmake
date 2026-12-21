@@ -20,6 +20,8 @@ add_library(lume-platform-windows STATIC
   platform/windows/wallpaper/system_wallpaper.cpp
   platform/windows/native_home_window.cpp
   platform/windows/local_settings_file_store.cpp
+  platform/windows/compat_rules.cpp
+  platform/windows/material/surface_material_prefs.cpp
   platform/windows/todo/windows_local_time.cpp
 )
 target_include_directories(lume-platform-windows PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -65,7 +65,12 @@ bool Tray(HWND window, DWORD shell) {
         (Class(window, L"Shell_TrayWnd") || Class(window, L"Shell_SecondaryTrayWnd"));
 }
 bool AutoHide(DWORD shell) {
-    const HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
+    HWND primary = nullptr;
+    const DWORD self = GetCurrentProcessId();
+    for (HWND w = FindWindowExW(nullptr, nullptr, L"Shell_TrayWnd", nullptr); w;
+         w = FindWindowExW(nullptr, w, L"Shell_TrayWnd", nullptr)) {
+        if (Process(w) != self) { primary = w; break; }
+    }
     if (!Tray(primary, shell) || IsHungAppWindow(primary)) return true;
     APPBARDATA data{}; data.cbSize = sizeof(data); data.hWnd = primary;
     return (SHAppBarMessage(ABM_GETSTATE, &data) & ABS_AUTOHIDE) != 0;

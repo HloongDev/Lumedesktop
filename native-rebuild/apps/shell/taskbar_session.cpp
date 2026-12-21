@@ -187,6 +187,7 @@ struct TaskbarSession::Impl {
         if (object != OBJID_WINDOW || child != CHILDID_SELF || !target) return;
         wchar_t name[64]{};
         DWORD targetProcess = 0; GetWindowThreadProcessId(target, &targetProcess);
+        if (targetProcess == GetCurrentProcessId()) return;
         if (GetClassNameW(target, name, 64) &&
             (!wcscmp(name, L"Shell_TrayWnd") || !wcscmp(name, L"Shell_SecondaryTrayWnd")))
             recoveryOwner->ArmRecovery(eventTime, event);

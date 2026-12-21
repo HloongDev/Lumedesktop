@@ -1,6 +1,7 @@
 #include "platform/windows/organizer/organizer_icon_client.h"
 #include "platform/windows/organizer/organizer_icon_protocol.h"
 #include "platform/windows/diagnostics/runtime_log.h"
+#include "platform/windows/msix_app_resolve.h"
 #include <objbase.h>
 #include <ole2.h>
 #include <oleauto.h>
@@ -161,6 +162,26 @@ std::atomic_uint desktopLaunches{0};
 }  // namespace
 
 bool OpenDesktopApplication(const std::wstring& target) {
+    if (IsWindowsAppsPath(target)) {
+        if (const auto resolved = ResolveMsixApp(target)) {
+            if (!resolved->aumid.empty()) {
+                const std::wstring aumid = resolved->aumid;
+                try {
+                    std::thread([aumid] {
+                        const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                        const bool needUninit = SUCCEEDED(hr);
+                        if (!LaunchMsixAppByAumid(aumid)) {
+                            OpenOrganizerTarget(L"shell:AppsFolder\\" + aumid);
+                        }
+                        if (needUninit) CoUninitialize();
+                    }).detach();
+                    return true;
+                } catch (...) {
+                    return OpenOrganizerTarget(L"shell:AppsFolder\\" + aumid);
+                }
+            }
+        }
+    }
     if (!DrivePath(target) || (!HasExtension(target, L".exe") && !HasExtension(target, L".lnk")))
         return OpenOrganizerTarget(target);
 

@@ -129,3 +129,6 @@ inline constexpr LumeStudioSettings LumeStudioSettingsDefaults={
 // Null restores the defaults of the scope. Values outside the ranges above are
 // clamped. Returns 0 when the structure size is not understood. Any thread.
 using LumeMaterialSetStudioSettingsFn=int (__cdecl*)(uint32_t scope,const LumeStudioSettings*);
+// Optional process-wide power state hint: frozen pauses background glass wakes
+// during lock-screen/fullscreen-game; trimNow requests an immediate IDXGIDevice3::Trim().
+using LumeMaterialSetPowerStateFn=int (__cdecl*)(uint32_t frozen,uint32_t trimNow);

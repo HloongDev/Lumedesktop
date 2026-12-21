@@ -1,4 +1,6 @@
 #include "platform/windows/dock/dock_sources.h"
+#include "platform/windows/compat_rules.h"
+#include "platform/windows/msix_app_resolve.h"
 #include "platform/windows/dock/dock_animation_targets.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/organizer/organizer_drop_target.h"
@@ -91,6 +93,7 @@ bool TaskbarWindow(HWND window) {
     if (GetWindow(window, GW_OWNER) && !(extended & WS_EX_APPWINDOW)) return false;
     if ((extended & WS_EX_TOOLWINDOW) && !(extended & WS_EX_APPWINDOW)) return false;
     if ((extended & WS_EX_NOACTIVATE) && !(extended & WS_EX_APPWINDOW)) return false;
+    if (CompatRules::EvaluateHwnd(window).ignoreFloatingWindow) return false;
     DWORD cloaked = 0;
     if (SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked) {
         // Keep the same Dock item while its real window is hidden behind
@@ -199,7 +202,12 @@ std::vector<Window> Windows() {
 }
 }  // namespace
 
-std::string PathKey(std::string_view path) { return OrganizerPathKey(path); }
+std::string PathKey(std::string_view path) {
+    if (const auto canonical = CanonicalMsixKey(OrganizerWide(path))) {
+        return OrganizerUtf8(*canonical);
+    }
+    return OrganizerPathKey(path);
+}
 std::string SearchKey(std::string_view text) { return OrganizerSearchKey(text); }
 bool IsWindowsSettings(const std::string& path) {
     return !WindowsSettingsImage().empty() && _wcsicmp(OrganizerWide(path).c_str(), WindowsSettingsImage().c_str()) == 0;
@@ -360,7 +368,7 @@ bool BringForward(HWND window, bool animateActivation) {
     const auto restore = [animateActivation](HWND hwnd) {
         if (!IsIconic(hwnd)) return;
         // Let the app's own UI thread perform its restore, as with a title-bar command.
-        if (animateActivation) {
+        if (animateActivation || CompatRules::EvaluateHwnd(hwnd).preferScRestore) {
             SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 250, nullptr);
             if (!IsIconic(hwnd)) return;
         }

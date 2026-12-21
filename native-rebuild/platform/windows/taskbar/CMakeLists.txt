@@ -1,5 +1,5 @@
 add_library(lume-taskbar-windows STATIC
-  taskbar_payload.cpp taskbar_frameworks.cpp taskbar_core_process.cpp taskbar_port.cpp taskbar_visibility.cpp taskbar_watch.cpp taskbar_runtime.cpp taskbar_desktop_recovery.cpp)
+  taskbar_payload.cpp taskbar_frameworks.cpp taskbar_core_process.cpp taskbar_port.cpp taskbar_visibility.cpp taskbar_watch.cpp taskbar_runtime.cpp taskbar_desktop_recovery.cpp watchdog_guard.cpp)
 target_include_directories(lume-taskbar-windows PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../..")
 if(LUME_SIGNED_TASKBAR_SOURCE)
   set(_taskbar_manifest "${lume_taskbar_source}/SHA256SUMS.txt")
