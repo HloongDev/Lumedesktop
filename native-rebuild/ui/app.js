@@ -39,6 +39,7 @@ import {mountExpandedWidgetPicker} from './expanded-widgets.js';
 import {mountTodoBoards} from './todo-board.js';
 import {mountIslandNotifications,syncIslandNotifications} from './island-notifications.js';
 import {mountIslandTools} from './island-tools.js';
+import {mountAgentReminders} from './agent-reminders.js';
 import {mountGlassSettings} from './glass-settings.js';
 import {
   selectedWallpaper,
@@ -189,6 +190,9 @@ function sendIslandNotificationCommand(command){
   return true;
 }
 const unmountIslandNotifications=mountIslandNotifications(content,{getState:()=>state,send:sendIslandNotificationCommand});
+const agentReminders=mountAgentReminders(content,{
+  send:bridge.agentReminders,showNotice,refreshChoices:unmountChoice.refresh,
+});
 const islandTools=mountIslandTools(content,{send:({version,scope,action,...fields})=>bridge.islandTools(action,fields)});
 const unmountExpandedWidgets=mountExpandedWidgetPicker(content,{
   getState:()=>state,
@@ -444,6 +448,7 @@ function preloadWallpaperAssets() {
   wallpaperPreloader.warm([...wallpaperPreloadTargets(state),...wallpaperHomePreloadTargets(state)]);
 }
 function updateVisibility() {
+  agentReminders.setVisible(state.view==='dynamicIsland'&&tab==='agent'&&state.visible&&!document.hidden);
   islandTools.setVisible(state.view==='dynamicIsland'&&tab==='tools'&&state.visible&&!document.hidden);
   const visible = document.visibilityState === "visible" && state.visible;
   unmountWallpaperImages.setVisible(visible);
@@ -868,6 +873,9 @@ document.addEventListener("visibilitychange", updateVisibility);
 window.addEventListener("focus", dailyUpdateReminder.tryShow);
 const unsubscribe = bridge.subscribe((message) => {
   interactionMotion.capture();
+  if(message.type==='agent-reminders-state'||message.type==='agent-reminders-changed'){
+    agentReminders.receive(message);return;
+  }
   if(message.type==='island-tools-state') {
     state={...state,islandTools:message,islandToolsStatus:message.error?'error':'ready'};
     islandTools.receive(message);return;
@@ -993,7 +1001,7 @@ const unsubscribe = bridge.subscribe((message) => {
   } else dispatch({ type: "host", message });
 });
 window.addEventListener("beforeunload", () => {
-  islandTools.dispose();glass.dispose();
+  agentReminders.dispose();islandTools.dispose();glass.dispose();
   clearTimeout(islandNotificationTimeout);unmountIslandNotifications();
   interactionMotion.dispose();
   wallpaperPreloader.dispose();rememberedHomeView=null;

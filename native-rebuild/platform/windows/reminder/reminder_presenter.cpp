@@ -197,7 +197,8 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
             bellPath.AddBezier(bx,by-6,bx+6,by-6,bx+4,by+1,bx+6,by+4);
             bellPath.AddLine(bx+6,by+4,bx-6,by+4);
             graphics.DrawPath(&bell,&bellPath); graphics.DrawArc(&bell,bx-2,by+4,4.f,4.f,0.f,180.f);
-            text(L"Lume · 日程提醒",{x+32,top,width-2*x-68,28},255);
+            const auto& notice=entry.notice;
+            text(notice.dismissOnly ? notice.status : L"Lume · 日程提醒",{x+32,top,width-2*x-68,28},255);
             entry.close = {width-x-28,top,28,28};
             if (entry.hover==1 || entry.pressed==1) Round(graphics,entry.close,6,Color(fg,entry.pressed==1?38:20));
             Gdiplus::Pen cross(color,1.5f);
@@ -211,8 +212,8 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
             const float footerY=std::max(top+28.f,height-top-30.f);
             entry.open={width-x-74,footerY,74,30};
             Round(graphics,entry.open,6,Color(fg,entry.pressed==2?55:entry.hover==2?42:30),Color(fg,56));
-            text(L"查看日程",{entry.open.X+10,footerY,58,30},255);
-            text(entry.notice.status,{x,footerY,std::max(0.f,entry.open.X-x-10),30},217);
+            text(notice.dismissOnly ? (notice.english ? L"Dismiss" : L"知道了") : L"查看日程",{entry.open.X+10,footerY,58,30},255);
+            if (!notice.dismissOnly) text(notice.status,{x,footerY,std::max(0.f,entry.open.X-x-10),30},217);
         }
         POINT origin{}; SIZE size{r.right,r.bottom};
         BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
@@ -272,7 +273,10 @@ struct ReminderPresenter::Impl : std::enable_shared_from_this<Impl> {
         case WM_CLOSE:
             if (!entry->actionPending) entry->actionPending=PostMessageW(window,kAction,1,0)!=FALSE;
             return 0;
-        case kAction: self->Act(entry,wp==2); return 0;
+        case WM_TIMER:
+            if (wp==1 && entry->notice.dismissOnly) { KillTimer(window,1); self->Act(entry,false); return 0; }
+            break;
+        case kAction: self->Act(entry,wp==2 && !entry->notice.dismissOnly); return 0;
         }
         return DefWindowProcW(window,message,wp,lp);
     }
@@ -310,6 +314,7 @@ bool ReminderPresenter::Show(const ReminderNotice& notice, const ReminderAppeara
     // Attention can change inside the commit callback or rendering. A delivered
     // key may be consumed silently, but its hidden window must never reappear.
     if (self->allowed && !self->allowed()) { self->Remove(entry); return true; }
+    if (notice.dismissOnly) SetTimer(entry->window,1,10000,nullptr);
     entry->ready=true; self->Layout();
     if (presented && entry->window && IsWindowVisible(entry->window)) presented();
     return true;
@@ -317,10 +322,11 @@ bool ReminderPresenter::Show(const ReminderNotice& notice, const ReminderAppeara
 void ReminderPresenter::UpdateAppearance(const ReminderAppearance& appearance) {
     const auto self=impl_; if (self->stopped) return; self->appearance=appearance; self->Layout();
 }
-void ReminderPresenter::Keep(const std::vector<ReminderNotice>& active) {
+void ReminderPresenter::Keep(const std::vector<ReminderNotice>& active, bool preserveDismissOnly) {
     const auto self=impl_; if (self->stopped) return;
     const auto snapshot=self->entries; bool removed=false;
     for (const auto& entry:snapshot) {
+        if (preserveDismissOnly && entry->notice.dismissOnly) continue;
         const auto found=std::find_if(active.begin(),active.end(),[&](const auto& notice){return Same(entry->notice,notice);});
         if (found==active.end()) { self->Remove(entry); removed=true; }
         else { entry->notice=*found; if (entry->window) InvalidateRect(entry->window,nullptr,FALSE); }

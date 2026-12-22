@@ -1,6 +1,7 @@
 import {islandStyleWidgets} from './island-styles.js';
 import {isGeoWeatherCity} from './weather-location.js';
 import {validIslandToolsCommand,validIslandToolsState} from './island-tools-protocol.js';
+import {validAgentCommand,validAgentState} from './agent-reminders-protocol.js';
 import {validGlassSettingsCommand,validGlassSettingsState} from './glass-settings-protocol.js';
 import {validTodoBoardCommand,validTodoBoardState} from "./todo-board.js";
 import {
@@ -362,6 +363,8 @@ function validResourceSnapshot(m) {
     Array.isArray(m.processes) && m.processes.length <= 4096 && m.processes.every(validResourceProcess);
 }
 export function validHostMessage(m) {
+  if(m?.type==='agent-reminders-state')return validAgentState(m);
+  if(m?.type==='agent-reminders-changed')return m.version===1 && exactKeys(m,['version','type']);
   if(m?.type==='island-tools-state')return validIslandToolsState(m);
   if(m?.type==='glass-settings-state')return validGlassSettingsState(m);
   if(m?.type==='island-notifications-state')return validIslandNotificationState(m);
@@ -590,6 +593,9 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
     },
     islandTools(action,fields={}) {
       return postScoped('island-tools',action,fields,validIslandToolsCommand);
+    },
+    agentReminders(action,fields={}) {
+      return postScoped('agent-reminders',action,fields,validAgentCommand);
     },
     // Every component's own liquid glass settings.
     glassSettings(action,fields={}) {

@@ -267,5 +267,36 @@ int main() {
            "restart reconstructs unhandled queue and suppresses previously displayed keys");
     queueNext.Shutdown();
     Pump();
+    Fixture agent;
+    auto ports=agent.Ports();
+    ports.cliPath="cli-reminders.json";
+    unsigned attempts=0, changes=0;
+    ports.cliChanged=[&]{++changes;};
+    ports.cliIsland=[&](const CliReminder& job){++attempts;return job.message=="Hello";};
+    CliReminders scheduled(agent.files,ports.cliPath,agent.time);
+    scheduled.Execute(R"(["add","--message","Hello","--after","3s","--id","hello"])",agent.now);
+    scheduled.Execute(R"(["add","--message","Test","--after","5s","--channel","popup","--id","test"])",agent.now);
+    LocalReminderRuntime cli(instance,agent.files,"test-ledger.json",std::move(ports));
+    Expect(cli.Start() && cli.NextAt()==agent.now+3000 && cli.HasWork(),"CLI shares the local reminder timer");
+    const auto snapshot=cli.HandleAgentReminders(LR"({"version":1,"scope":"agent-reminders","action":"snapshot"})");
+    Expect(snapshot && snapshot->find(L"hello")!=std::wstring::npos && changes==0,"page reads the active queue");
+    const auto pause=cli.HandleAgentReminders(LR"({"version":1,"scope":"agent-reminders","action":"configure","paused":true,"defaultChannel":"auto"})");
+    Pump();
+    Expect(pause && !cli.TimerArmed() && !cli.NextAt(),"pause disarms only the CLI schedule");
+    const auto resume=cli.HandleAgentReminders(LR"({"version":1,"scope":"agent-reminders","action":"configure","paused":false,"defaultChannel":"auto"})");
+    Pump();
+    Expect(resume && cli.NextAt()==agent.now+3000,"resume schedules the next wake");
+    agent.now+=3000;
+    cli.Refresh();
+    Expect(attempts==1 && cli.NextAt()==agent.now+2000 && !cli.PresenterCount(),"auto prefers island");
+    agent.now+=2000;
+    cli.Refresh();cli.Refresh();
+    Expect(attempts==1 && !cli.TimerArmed() && cli.PresenterCount()==1,"popup survives unrelated todo refreshes");
+    Expect(changes==2,"queue change events follow successful deliveries only");
+    SendMessageW(cli.PresenterHandle(0),WM_TIMER,1,0);Pump();
+    Expect(!cli.HasWork() && agent.opened.empty(),"CLI popup closes without opening a fake task");
+    cli.Shutdown();
+    Expect(!cli.HandleAgentReminders(LR"({"version":1,"scope":"agent-reminders","action":"snapshot"})"),
+           "closed runtime rejects page commands");
     std::cout << "local_reminder_runtime_test passed\n";
 }

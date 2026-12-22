@@ -86,6 +86,7 @@ public:
     void PollNotifications();
     bool UpdateRemindersEnabled() const;
     bool ShowUpdateNotice(const std::string& version);
+    bool ShowCliReminder(const std::string& id, const std::wstring& title, const std::wstring& message);
     std::optional<std::wstring> HandleTools(std::wstring_view);
     // The management host gates history updates on its visible, ready lifetime.
     void SetToolsVisible(bool);

@@ -33,7 +33,7 @@ inline bool OwnedFile(std::wstring_view name, std::wstring_view folder) {
         return Strip(name, L".bin") && Digits(name);
 
     static constexpr std::wstring_view files[]{
-        L"application-settings.json", L"diagnostics.json", L"glass-settings.json", L"update-notification.json",
+        L"application-settings.json", L"diagnostics.json", L"glass-settings.json", L"update-notification.json", L"cli-reminders.json",
         L"dock-preferences.json", L"organizer-preferences.json", L"radial-preferences.json",
         L"desktop-icons-preferences.json", L"taskbar-state.json", L"minimize-animation-preferences.json",
         L"dynamic-island-preferences.json", L"dynamic-island-preferences.json.tools",

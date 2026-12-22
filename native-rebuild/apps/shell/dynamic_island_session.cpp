@@ -42,6 +42,7 @@ struct HistorySourceName {
     const wchar_t* english;
 };
 constexpr HistorySourceName HistorySources[] = {
+    {"lume", L"本地提醒", L"Local reminder"},
     {"update", L"更新提醒", L"Update"},
     {"todo", L"待办提醒", L"To-do"},
     {"pomodoro", L"番茄钟", L"Pomodoro"},
@@ -1413,6 +1414,12 @@ void DynamicIslandSession::RecordPomodoroReminder(pomodoro::Phase phase) {
 }
 bool DynamicIslandSession::UpdateRemindersEnabled() const {
     return !impl_->stopped && impl_->notificationsEnabled && impl_->notificationPreferences.Snapshot().updateEnabled;
+}
+bool DynamicIslandSession::ShowCliReminder(const std::string& id, const std::wstring& title, const std::wstring& message) {
+    if (impl_->stopped || !impl_->notificationsEnabled || impl_->NotificationContext().locked) return false;
+    IslandNotification notice{"cli-"+id, title, message, {}, "lume"};
+    notice.requireImmediate = true;
+    return impl_->PresentNotification(std::move(notice));
 }
 bool DynamicIslandSession::ShowUpdateNotice(const std::string& version) {
     if (!UpdateRemindersEnabled() || version.empty() || version.size() > 80 || impl_->NotificationContext().locked) return false;

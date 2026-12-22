@@ -33,6 +33,7 @@
 #include "apps/shell/diagnostic_job_session.h"
 #include "apps/shell/self_check.h"
 #include "core/application_settings/application_settings.h"
+#include "platform/windows/application_settings/application_settings_ports.h"
 #include "platform/windows/diagnostics/runtime_log.h"
 #include "apps/shell/island_adapter.h"
 #include "apps/shell/island_media_adapter.h"
@@ -562,7 +563,22 @@ struct DesktopApplication::State {
                 this->options.verification ? this->options.verificationReminderAllowed : std::function<bool()>{},
                 // With the dynamic island on, reminders appear in it instead of the popup.
                 [this](const ReminderNotice& notice){return !exiting&&dynamicIsland.ShowNotice(notice.taskId,notice.title,notice.time);},
-                [this](const ReminderNotice& notice){if(!exiting)dynamicIsland.RecordTodoReminder(notice.title,notice.time,notice.taskId);}}) {
+                [this](const ReminderNotice& notice){if(!exiting)dynamicIsland.RecordTodoReminder(notice.title,notice.time,notice.taskId);},
+                this->options.applicationSettings.dataDirectory.empty() ? std::string{} :
+                    this->options.applicationSettings.dataDirectory+"/cli-reminders.json",
+                [this](const CliReminder& job){return !exiting && dynamicIsland.ShowCliReminder(job.id,Wide(job.title),Wide(job.message));},
+                [this](const CliReminder& job){return !exiting && diagnosticTray && diagnosticTray->ShowNotice(Wide(job.title),Wide(job.message),false);},
+                [this]{return applicationSettings.Preferences().language=="en";},
+                [this]{
+                    const auto shell=std::filesystem::path(ApplicationSettingsExecutablePath());
+                    const auto cli=shell.parent_path()/L"LumeNotify.exe";
+                    std::error_code ec;
+                    return shell.is_absolute() && std::filesystem::is_regular_file(cli,ec) &&
+                        CopyText(AgentReminderPrompt(Utf8(cli.wstring()),applicationSettings.Preferences().language=="en"));
+                },
+                [this]{
+                    if(ready&&visible&&!exiting)Post(LR"({"version":1,"type":"agent-reminders-changed"})");
+                }}) {
         applicationSettings.SetUpdateObserver([this](bool manual,const application_settings::ManifestResult& result){
             if(exiting)return;
             updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");
@@ -629,6 +645,7 @@ struct DesktopApplication::State {
                 Post(*notificationReply);updateNotifications.Wake();
             }
             else if(const auto toolsReply=dynamicIsland.HandleTools(message))Post(*toolsReply);
+            else if(const auto agentReply=reminders.HandleAgentReminders(message))Post(*agentReply);
             else if(const auto glassReply=glassSettings.Handle(message))Post(*glassReply);
             else if(const auto boardReply=todoBoard.Handle(message))Post(*boardReply);
             else if(const auto replies=NotesReply(message)) {
@@ -1093,9 +1110,9 @@ struct DesktopApplication::State {
     static const char* JobAction(DiagnosticJob kind) {
         return kind==DiagnosticJob::Copy?"copy":kind==DiagnosticJob::Report?"create":"self-check";
     }
-    static bool CopyText(const std::string& text) {
+    bool CopyText(const std::string& text) {
         const auto wide=Wide(text);
-        if(wide.empty()||!OpenClipboard(nullptr))return false;
+        if(wide.empty()||!OpenClipboard(window.Handle()))return false;
         bool copied=false;
         EmptyClipboard();
         if(const auto memory=GlobalAlloc(GMEM_MOVEABLE,(wide.size()+1)*sizeof(wchar_t))) {

@@ -5,6 +5,9 @@
 add_executable(LumeLauncher WIN32 apps/launcher/main.cpp platform/windows/lume_app.rc)
 
 add_executable(LumeShell WIN32 apps/shell/main.cpp platform/windows/lume_app.rc)
+add_executable(LumeNotify apps/notify/main.cpp)
+target_link_libraries(LumeNotify PRIVATE lume-native-reminder lume-platform-windows)
+add_dependencies(LumeShell LumeNotify)
 
 # Metadata alone does not register identity. A trusted signed identity package
 # can be supplied to the installer for normal per-user registration.
@@ -63,7 +66,7 @@ if(MINGW)
 endif()
 lume_enable_native_warnings(LumeSetupShutdown)
 
-foreach(target IN ITEMS LumeLauncher LumeShell LumeMusicHost)
+foreach(target IN ITEMS LumeLauncher LumeShell LumeMusicHost LumeNotify)
   if(MINGW)
     target_link_options(${target} PRIVATE -static)
   endif()

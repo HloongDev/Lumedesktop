@@ -113,7 +113,7 @@ try {
       profile:{id:'test-user',displayName:'测试用户',avatarUrl:'',vip:true,vipExpiresAt:'2030-01-01T00:00:00Z'}}));
     assert.deepEqual(await page.locator('link[rel="stylesheet"]').evaluateAll(links=>links.map(link=>link.getAttribute('href'))),
       ['reference.css','titlebar.css','app.css','clock.css','calendar.css','radial.css','settings-frame.css','dynamic-island.css',
-        'island-notifications.css','island-tools.css','todo-board.css','lume-icons.css','application-settings.css','music.css','interaction-motion.css','settings-choice.css','theme.css']);
+        'island-notifications.css','island-tools.css','agent-reminders.css','todo-board.css','lume-icons.css','application-settings.css','music.css','interaction-motion.css','settings-choice.css','theme.css']);
     await page.locator('[data-titlebar-settings]').click();
     const updateReminders=page.getByRole('switch',{name:'更新提醒'});
     assert.equal(await updateReminders.isChecked(),true,'旧快照默认开启更新提醒');

@@ -14,11 +14,12 @@ public:
         std::function<void()> heartbeat = {});
     bool ShowDiagnosticNotice(bool english);
     // A warning balloon; clicking it opens Settings > Report a problem.
-    bool ShowNotice(const std::wstring& title, const std::wstring& text);
+    bool ShowNotice(const std::wstring& title, const std::wstring& text, bool diagnostic = true);
     HWND Window() const { return window_; }
     ~ApplicationTray();
 private:
     HWND window_ = nullptr;
+    bool diagnosticNotice_ = false;
     std::function<void(TrayAction)> handler_;
     std::function<void(const std::wstring&)> loginCallback_;
     std::function<void()> heartbeat_;

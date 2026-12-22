@@ -251,6 +251,8 @@ target_link_libraries(lume-page-window PRIVATE lume-core lume-window-surface lum
 lume_enable_native_warnings(lume-page-window)
 
 add_library(lume-native-reminder STATIC
+  platform/windows/reminder/cli_reminders.cpp
+  platform/windows/reminder/cli_transport.cpp
   platform/windows/reminder/reminder_attention.cpp
   platform/windows/reminder/reminder_presenter.cpp
   platform/windows/reminder/local_reminder_runtime.cpp

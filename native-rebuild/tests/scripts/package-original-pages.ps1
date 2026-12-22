@@ -259,7 +259,7 @@ foreach ($entry in (Get-Content -LiteralPath (Join-Path $packageRoot 'acceptance
     $probeHashes[$entry.target] = $entry.sha256
 }
 New-Item -ItemType Directory -Force -Path $stage, $outputRoot, $extractRoot, (Split-Path $output -Parent) | Out-Null
-$products = @('LumeLauncher.exe', 'LumeShell.exe', 'LumeIconHost.exe', 'LumeGlass.dll', 'LumeGlass.NOTICE',
+$products = @('LumeLauncher.exe', 'LumeShell.exe', 'LumeNotify.exe', 'LumeIconHost.exe', 'LumeGlass.dll', 'LumeGlass.NOTICE',
   'WebView2Loader.dll', 'WebView2-LICENSE.txt', 'WebView2-NOTICE.txt',
   'LumeMinimizeHost32.exe', 'LumeMinimizeHost64.exe', 'LumeMinimizeHook32.dll', 'LumeMinimizeHook64.dll',
   'LumeMinimize.NOTICE.md', 'LumeMinimize.SOURCES.md')

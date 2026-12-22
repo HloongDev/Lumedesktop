@@ -1,6 +1,8 @@
 #include "platform/windows/reminder/local_reminder_runtime.h"
 #include "core/todo/todo_model.h"
 #include "platform/windows/reminder/reminder_attention.h"
+#include "platform/windows/reminder/cli_transport.h"
+#include "platform/windows/widget_ui/window_layer_policy.h"
 #include <unordered_map>
 #include <algorithm>
 #include <cwchar>
@@ -10,7 +12,6 @@
 
 namespace lume::platform::windows {
 namespace {
-constexpr wchar_t kClass[] = L"LumeLocalReminderRuntime";
 constexpr UINT kRefresh = WM_APP + 0x392;
 constexpr UINT_PTR kTimer = 1;
 constexpr UINT_PTR kAttentionTimer = 2;
@@ -61,6 +62,7 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
     LocalReminderPorts ports;
     ReminderAppearance appearance;
     std::unique_ptr<ReminderPresenter> presenter;
+    std::optional<CliReminders> cli;
     HWND window = nullptr;
     HWINEVENTHOOK attentionHook = nullptr;
     bool attentionTimerArmed = false;
@@ -74,10 +76,38 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
     std::optional<State> lastState;
 
     Impl(HINSTANCE i, settings::IFileStore& files, std::string path, LocalReminderPorts p, ReminderAppearance a)
-        : instance(i), ledger(files, std::move(path)), ports(std::move(p)), appearance(a) {}
+        : instance(i), ledger(files, std::move(path)), ports(std::move(p)), appearance(a) {
+        if (ports.time && !ports.cliPath.empty()) cli.emplace(files,ports.cliPath,*ports.time);
+    }
     ~Impl() { Stop(); }
     bool Allowed() const {
         return ports.canPresent ? ports.canPresent() : ReminderMayPresent(QueryReminderAttention());
+    }
+    bool DeliverCli(const CliReminder& job) {
+        if (stopped || window_layer::balancedIdle) return false;
+        const bool automatic = job.channel=="auto";
+        if ((automatic || job.channel=="island") && ports.cliIsland && ports.cliIsland(job)) return true;
+        if ((automatic || job.channel=="popup") && Allowed() && presenter->CanShow()) {
+            const bool english = ports.english && ports.english();
+            const ReminderNotice notice{"cli-"+job.id,job.nextAt,Wide(job.message),LocalText(*ports.time,job.nextAt),
+                Wide(job.title),true,english};
+            return presenter->Show(notice,appearance,[this]{return Allowed();});
+        }
+        if ((!automatic && job.channel!="tray") || !ports.cliTray) return false;
+        const auto state = QueryReminderAttention();
+        return state.foregroundKnown && state.notificationsAccepted && !state.fullscreen && ports.cliTray(job);
+    }
+    bool HandleCli(HWND client, const COPYDATASTRUCT* packet) {
+        if (!started || stopped || refreshing || !cli) return false;
+        const auto request = cli_transport::Read(packet,cli_transport::Request);
+        if (request.empty() || !cli_transport::Sibling(client,L"LumeNotify.exe")) return false;
+        bool changed = false;
+        const auto reply = cli->Execute(request, ports.now(), &changed);
+        if (changed) {
+            Queue();
+            if (ports.cliChanged) ports.cliChanged();
+        }
+        return cli_transport::Send(client,window,cli_transport::Reply,reply);
     }
     void WatchAttention() {
         const bool needed = presenter && presenter->Count() > 0;
@@ -167,7 +197,7 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
             std::vector<ReminderNotice> active;
             for (const auto& task : snapshot.tasks)
                 if (Active(task) && *task.reminderAt <= now) active.push_back(Notice(task, *ports.time, now));
-            presenter->Keep(active);
+            presenter->Keep(active,true);
             pending = plan.due.size();
             if (!plan.expired.empty() && !ledger.MarkHandled(plan.expired)) {
                 error = LocalReminderError::LedgerWriteFailed;
@@ -223,6 +253,16 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
                 }
             }
         }
+        if (!stopped && cli) {
+            bool delivered = false;
+            const auto due = cli->Tick(now,[&](const CliReminder& job) {
+                if (!DeliverCli(job)) return false;
+                delivered = true;
+                return true;
+            });
+            if (due && (!nextAt || *due<*nextAt)) nextAt=due;
+            if (delivered && ports.cliChanged) ports.cliChanged();
+        }
         if (!stopped) { WatchAttention(); Arm(now); }
         refreshing = false;
         if (!stopped) Changed();
@@ -232,13 +272,13 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
         if (started) return true;
         if (!ports.read || !ports.time || !ports.now) { error = LocalReminderError::InvalidPorts; return false; }
         WNDCLASSEXW wc{};
-        wc.cbSize = sizeof(wc); wc.hInstance = instance; wc.lpfnWndProc = Proc; wc.lpszClassName = kClass;
+        wc.cbSize = sizeof(wc); wc.hInstance = instance; wc.lpfnWndProc = Proc; wc.lpszClassName = cli_transport::RuntimeClass;
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
             error = LocalReminderError::WindowCreationFailed; return false;
         }
         // Broadcasts do not reach message-only windows. This top-level window
         // is never shown and has no taskbar button or input surface.
-        if (!CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kClass, L"", WS_POPUP,
+        if (!CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cli_transport::RuntimeClass, L"", WS_POPUP,
                              0, 0, 0, 0, nullptr, nullptr, instance, this)) {
             error = LocalReminderError::WindowCreationFailed; return false;
         }
@@ -285,6 +325,8 @@ struct LocalReminderRuntime::Impl : std::enable_shared_from_this<Impl> {
         switch (message) {
         case WM_NCDESTROY:
             self->window = nullptr; SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); break;
+        case WM_COPYDATA:
+            return self->HandleCli(reinterpret_cast<HWND>(wp),reinterpret_cast<const COPYDATASTRUCT*>(lp));
         case kRefresh: self->posted = false; self->Refresh(); return 0;
         case kAttention: self->CheckAttention(); return 0;
         case WM_TIMER:
@@ -314,6 +356,14 @@ LocalReminderRuntime::LocalReminderRuntime(HINSTANCE i, settings::IFileStore& fi
     : impl_(std::make_shared<Impl>(i, files, std::move(path), std::move(ports), appearance)) {}
 LocalReminderRuntime::~LocalReminderRuntime() { Shutdown(); }
 bool LocalReminderRuntime::Start() { const auto self = impl_; return self->Start(); }
+std::optional<std::wstring> LocalReminderRuntime::HandleAgentReminders(std::wstring_view message) {
+    const auto self = impl_;
+    if (!self->started || self->stopped || self->refreshing || !self->cli) return {};
+    bool changed = false;
+    const auto reply = self->cli->HandlePage(message, self->ports.now(), self->ports.copyAgentPrompt, changed);
+    if (changed) self->Queue();
+    return reply;
+}
 void LocalReminderRuntime::Refresh() { const auto self = impl_; self->Refresh(); }
 void LocalReminderRuntime::UpdateAppearance(const ReminderAppearance& appearance) {
     const auto self = impl_;

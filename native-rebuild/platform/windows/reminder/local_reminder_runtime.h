@@ -1,5 +1,6 @@
 #pragma once
 #include "core/reminder/reminder_ledger.h"
+#include "platform/windows/reminder/cli_reminders.h"
 #include "platform/windows/reminder/reminder_presenter.h"
 #include <optional>
 
@@ -18,6 +19,13 @@ struct LocalReminderPorts {
     std::function<bool(const ReminderNotice&)> deliver;
     // Called after the standalone reminder becomes visible.
     std::function<void(const ReminderNotice&)> presented{};
+    // Optional local CLI. Only the owning shell supplies a persistence path.
+    std::string cliPath;
+    std::function<bool(const CliReminder&)> cliIsland;
+    std::function<bool(const CliReminder&)> cliTray;
+    std::function<bool()> english;
+    std::function<bool()> copyAgentPrompt;
+    std::function<void()> cliChanged;
 };
 enum class LocalReminderError {
     None, InvalidPorts, WindowCreationFailed, LedgerLoadFailed,
@@ -36,6 +44,7 @@ public:
     // Success means the event receiver started; inspect Error/LedgerError for
     // recoverable delivery failures. Shutdown is terminal for this instance.
     bool Start();
+    std::optional<std::wstring> HandleAgentReminders(std::wstring_view message);
     void Refresh();
     void UpdateAppearance(const ReminderAppearance&);
     void Shutdown();
