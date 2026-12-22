@@ -36,9 +36,7 @@ export function validApplicationSettingsCommand(action, fields) {
     return exact(fields, ["value"]) && ["zh-CN", "zh-TW", "en"].includes(fields.value);
   if (action === "uiTheme")
     return exact(fields, ["value"]) && ["dark-violet", "light-blue"].includes(fields.value);
-  if (action === "updateReminders")
-    return exact(fields, ["value"]) && typeof fields.value === "boolean";
-  if (action === "autostart")
+  if (["autostart", "updateReminders", "wallpaperEnabled"].includes(action))
     return exact(fields, ["value"]) && typeof fields.value === "boolean";
   return ["snapshot", "checkUpdate", "downloadUpdate", "installUpdate",
     "chooseWallpaperDirectory", "chooseDataDirectory", "chooseGame"].includes(action) && exact(fields, []);
@@ -70,7 +68,12 @@ export function validApplicationSettingsState(message) {
     if (!Array.isArray(message.gamePrograms)||message.gamePrograms.length>16||!message.gamePrograms.every(p=>text(p,2048)&&p.length>0))return false;
     base.push("gamePrograms");
   }
-  const settingsKeys=Object.hasOwn(message||{},"updateReminders")?[...base,"updateReminders"]:base;
+  const settingsKeys=[...base];
+  for (const key of ["updateReminders","wallpaperEnabled"]) {
+    if (!Object.hasOwn(message||{},key)) continue;
+    if (typeof message[key]!=="boolean") return false;
+    settingsKeys.push(key);
+  }
   const withPaths = [...settingsKeys, "dataDirectory", "wallpaperDirectory"];
   for (const key of ["pendingDataDirectory", "dataDirectoryError"])
     if (Object.hasOwn(message||{},key)) withPaths.push(key);
@@ -91,7 +94,6 @@ export function validApplicationSettingsState(message) {
     !["zh-CN", "zh-TW", "en"].includes(message.language) ||
     !validPerformanceSettings(message.performanceSettings) ||
     !["autostart", "busy"].every((key) => typeof message[key] === "boolean") ||
-    (Object.hasOwn(message||{},"updateReminders")&&typeof message.updateReminders!=="boolean") ||
     !errorCode(message.error)) return false;
   const update = message.update;
   return exact(update, ["status", "version", "progress"]) &&

@@ -940,6 +940,30 @@ void BalancedDuringImport(const fs::path& base) {
         "mode jobs do not wait for or cancel the independent network worker");
     Expect(fixture.Persisted().size()==1,"network operation finishes normally after mode changes");
 }
+void DisabledWallpapers(const fs::path& root) {
+    auto options=ImportOptions(root/"disabled");
+    options.root.clear();
+    options.enabled=false;
+    std::atomic<int> fetches=0;
+    options.verificationCatalogFetch=[&](const auto&,const auto&){++fetches;return lume::wallpaper::CatalogResult{};};
+    Session session(GetModuleHandleW(nullptr),options,[](const auto&){});
+    const auto idle=[&]{return !session.HasWork()&&session.State().empty()&&fetches==0;};
+    Expect(session.Restore()&&idle()&&session.MediaDirectory().empty(),"disabled restore needs no library");
+    lume::ui::WallpaperPageCommand refresh;refresh.action=Action::Refresh;
+    session.HandlePage(refresh);
+    session.HandleDroppedFiles({(root/"ignored.png").wstring()});
+    auto policy=options.performanceSettings;
+    policy.batteryBehavior="pause";
+    Expect(session.SetPerformanceSettings(policy)&&idle()&&!fs::exists(root/"disabled"),
+        "disabled mode accepts policy changes without creating a library or fetching a catalog");
+    for(int i=0;i<2;++i) {
+        session.SetEnabled(true,(root/"disabled").u8string());
+        Expect(fs::path(session.MediaDirectory())==root/"disabled"/"media","enable maps the resolved library");
+        Expect(Wait([&]{return !session.HasWork()&&!session.State().empty();}),"enable starts a fresh session");
+        session.SetEnabled(false);
+        Expect(idle()&&fs::exists(root/"disabled"/"media"),"disable releases the snapshot and keeps files");
+    }
+}
 void SessionLifecycle(const fs::path& root) {
     std::filesystem::create_directories(root);
     lume::wallpaper::CatalogCache cache(root.u8string());
@@ -1252,6 +1276,7 @@ int main(int argc,char** argv) {
         fs::remove_all(base);return failures?1:0;
     }
     run("session-lifecycle",SessionLifecycle);
+    run("disabled-wallpapers",DisabledWallpapers);
     run("desktop-coverage",DesktopCoverage);
     run("sign-in-frame-cleanup",SignInFrameCleanup);
     run("multi-file-import",MultiFileImport);

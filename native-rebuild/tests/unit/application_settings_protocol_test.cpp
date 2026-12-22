@@ -45,6 +45,10 @@ int main() {
     }
     Check(ParseApplicationSettingsPageJson(
         LR"({"version":1,"scope":"app-settings","action":"autostart","value":true})").has_value(), "autostart is boolean");
+    const auto wallpaper = ParseApplicationSettingsPageJson(
+        LR"({"version":1,"scope":"app-settings","action":"wallpaperEnabled","value":false})");
+    Check(wallpaper && wallpaper->action == ApplicationSettingsAction::WallpaperEnabled && !wallpaper->flag,
+          "wallpaper switch is a typed boolean command");
     for (const auto* value : {L"true", L"false"}) {
         const auto command = ParseApplicationSettingsPageJson(std::wstring(
             L"{\"version\":1,\"scope\":\"app-settings\",\"action\":\"updateReminders\",\"value\":") + value + L"}");
@@ -59,6 +63,7 @@ int main() {
         LR"({"version":1,"scope":"app-settings","action":"autostart","value":1})",
         LR"({"version":1,"scope":"app-settings","action":"autostart","value":null})",
         LR"({"version":1,"scope":"app-settings","action":"updateReminders","value":1})",
+        LR"({"version":1,"scope":"app-settings","action":"wallpaperEnabled","value":0})",
         LR"({"version":1,"scope":"app-settings","action":"updateReminders","value":null})",
         LR"({"version":1,"scope":"app-settings","action":"language"})",
         LR"({"version":1,"scope":"app-settings","action":"snapshot","value":false})",

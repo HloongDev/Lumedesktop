@@ -93,7 +93,7 @@ const diagnostics = {
   }),
   text: diagnosticReportText,
 };
-let state = initialState(),
+let state = initialState(window.location.hash !== "#desktopBeauty"),
   musicDesktopState = {enabled:false,pending:false},
   unavailableTitle = "",
   tab = "settings",
@@ -240,6 +240,18 @@ const applicationSettings = mountApplicationSettings(content, {
     dailyUpdateReminder.observe(update, busy, updateReminders);
   },
   onAccountBusyChange: (busy) => titlebar.setAccountBusy(busy),
+  wallpaperEnabled:state.wallpaperEnabled,
+  onWallpaperEnabled: enabled => {
+    if (enabled === state.wallpaperEnabled) return;
+    state = reduce(state,{type:"wallpaper-enabled",enabled});
+    if (!enabled) {
+      wallpaperPreloader.dispose();
+      wallpaperScroll.reset();
+      rememberedHomeView=wallpaperPendingRemove=wallpaperPreviewIntent=null;
+    }
+    if (state.view !== "applicationSettings") render();
+    else updateVisibility();
+  },
   onBack: () => dispatch({ type: "back" }),
   onLanguage: (language) => {
     setLanguage(language);
@@ -452,8 +464,9 @@ function updateVisibility() {
   agentReminders.setVisible(state.view==='dynamicIsland'&&tab==='agent'&&state.visible&&!document.hidden);
   islandTools.setVisible(state.view==='dynamicIsland'&&tab==='tools'&&state.visible&&!document.hidden);
   const visible = document.visibilityState === "visible" && state.visible;
-  unmountWallpaperImages.setVisible(visible);
-  wallpaperPreloader.setVisible(visible);
+  const showWallpapers=visible && state.wallpaperEnabled;
+  unmountWallpaperImages.setVisible(showWallpapers);
+  wallpaperPreloader.setVisible(showWallpapers);
   if(!visible)radialShortcut.cancel();
   const previewItem=selectedWallpaper(state);
   const canPreview=visible && state.view==="wallpaperDetail" && ["video","image"].includes(previewItem?.kind) &&
@@ -480,7 +493,7 @@ function updateVisibility() {
     previewItem?.id!==wallpaperPreviewLease.selectionId)) stopWallpaperPreview();
   if (canPreview && wallpaperPreviewIntent?.wantsPlay && !wallpaperPreviewIntent.failed &&
     wallpaperPreviewIntent.selectionId===previewItem.id && !wallpaperPreviewLease) beginWallpaperPreview(previewItem);
-  if (visible) preloadWallpaperAssets();
+  if (showWallpapers) preloadWallpaperAssets();
 }
 function releaseHiddenPageResources() {
   // Hidden manager pages do not need decoded hero images. Browser disk cache
@@ -569,7 +582,7 @@ function continueWallpaperPreview() {
   playWallpaperPreviewAttempt(lease,media,source,candidate);
 }
 function ensureWallpaperCatalog() {
-  if (!["home","wallpaperOfficial","wallpaperDetail","search"].includes(state.view) || state.wallpaperCatalogRequested ||
+  if (!state.wallpaperEnabled || !["home","wallpaperOfficial","wallpaperDetail","search"].includes(state.view) || state.wallpaperCatalogRequested ||
     ["loading","saving","unavailable"].includes(state.wallpaperStatus) || state.wallpaper.catalogStatus==="loading") return;
   state=reduce(state,{type:"wallpaper-catalog-requested"});
   if (state.wallpaper.catalogStatus==="idle" || state.wallpaper.catalogStatus==="failed") requestWallpaper("refresh");
@@ -610,6 +623,7 @@ function closeWallpaperSelectMenus() {
 }
 function wallpaperAction(button) {
   const action=button.dataset.wallpaperAction;
+  if (action==="preferences") return showApplicationSettings("performance");
   if (action==="preview") {
     if (wallpaperPreview.playing || wallpaperPreviewLease) {
       if (wallpaperPreviewIntent) wallpaperPreviewIntent.wantsPlay=false;
@@ -879,6 +893,7 @@ content.addEventListener(
 document.addEventListener("visibilitychange", updateVisibility);
 window.addEventListener("focus", dailyUpdateReminder.tryShow);
 const unsubscribe = bridge.subscribe((message) => {
+  if(!state.wallpaperEnabled && message.type.startsWith("wallpaper-"))return;
   interactionMotion.capture();
   if(message.type==='agent-reminders-state'||message.type==='agent-reminders-changed'){
     agentReminders.receive(message);return;
@@ -992,7 +1007,9 @@ const unsubscribe = bridge.subscribe((message) => {
     tab = isIsland ? (showIslandNotifications ? 'notifications' : 'home') : message.page==="todayTodo" ? "todo" : message.page==="dock" ? "dock" : "settings";
     if(showIslandStyle)state={...state,islandStyleWidget:message.section};
     if (state.view !== message.page) {
-      state = {...state, view:message.page, history:["icons","taskbar","minimize","radial","dock","dynamicIsland"].includes(message.page)?["home","desktopBeauty"]:["home","desktopBeauty","widgets"]};
+      const history=state.wallpaperEnabled ? ["home","desktopBeauty"] : ["desktopBeauty"];
+      if(!["icons","taskbar","minimize","radial","dock","dynamicIsland"].includes(message.page))history.push("widgets");
+      state = {...state, view:message.page, history};
     }
     render();
     if(showIslandNotifications)sendIslandNotificationCommand({version:1,scope:'island-notifications',action:'snapshot'});

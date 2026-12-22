@@ -16,6 +16,8 @@ test('独立设置模块验证固定快照，不接受旧更新协议或凭据',
   assert.equal(isApplicationSettingsSnapshot({...message,updateReminders:true}),true);
   assert.equal(isApplicationSettingsSnapshot({...message,updateReminders:false,interfaceScale:70}),true);
   assert.equal(isApplicationSettingsSnapshot({...message,updateReminders:'yes'}),false);
+  assert.equal(isApplicationSettingsSnapshot({...message,wallpaperEnabled:false}),true);
+  assert.equal(isApplicationSettingsSnapshot({...message,wallpaperEnabled:0}),false);
   for(const fields of [{language:'fr'},{uiTheme:'bright-red'},
     {performanceSettings:{...message.performanceSettings,algorithm:'unknown'}},{autostart:null},{busy:'true'},{revision:-1},
     {revision:Infinity},{error:'<script>'},{token:'secret'},{update:{status:'latest',version:'',progress:0}},

@@ -207,6 +207,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
     std::wstring verificationReadyScript;
     CommandHandler handler;
     WallpaperHandler wallpaperHandler;
+    bool wallpaperEnabled = true;
     WallpaperDropHandler wallpaperDropHandler;
     MusicDropHandler musicDropHandler;
     ApplicationCommandHandler applicationHandler;
@@ -534,6 +535,13 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         } catch (...) { return S_OK; }
         return hr;
     }
+    HRESULT MapWallpaperMedia() {
+        if (!lifecycleView || wallpaperMediaDirectory.empty()) return S_OK;
+        constexpr auto host = L"lume-wallpaper.local";
+        if (!wallpaperEnabled) return lifecycleView->ClearVirtualHostNameToFolderMapping(host);
+        return lifecycleView->SetVirtualHostNameToFolderMapping(host, wallpaperMediaDirectory.c_str(),
+            COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS);
+    }
     void AttachController(ICoreWebView2Controller* created) {
         if (closing) { if (created) created->Close(); return; }
         controller.CopyFrom(created);
@@ -547,10 +555,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         Startup("controller-ready");
         const auto& root = uiDirectory;
         hr = mapped->SetVirtualHostNameToFolderMapping(L"lume.local", root.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS);
-        if(SUCCEEDED(hr)&&!wallpaperMediaDirectory.empty()) {
-            hr=mapped->SetVirtualHostNameToFolderMapping(L"lume-wallpaper.local",
-                wallpaperMediaDirectory.c_str(),COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS);
-        }
+        if (SUCCEEDED(hr) && wallpaperEnabled) hr = MapWallpaperMedia();
         if (FAILED(hr)) { Fail(L"无法加载本地界面资源", hr); return; }
         const auto fontWeak = weak_from_this();
         auto fontResource = Handler<ICoreWebView2WebResourceRequestedEventHandler,
@@ -621,7 +626,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
                                 !PostMessageW(self->hwnd,kLifecycleCleanupMessage,
                                     lifecycleCommand->generation,0)) handled=false;
                         }
-                        if(self->wallpaperHandler&&self->wallpaperCommands.size()<32) {
+                        if(self->wallpaperEnabled&&self->wallpaperHandler&&self->wallpaperCommands.size()<32) {
                             if(!handled) if(const auto wallpaper=ui::ParseWallpaperPageJson(data)) {
                                 handled=true;
                                 self->wallpaperCommands.push_back(*wallpaper);
@@ -665,7 +670,9 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         hr = view->add_NavigationCompleted(completed.Get(), &completedToken);
         if (FAILED(hr)) { Fail(L"无法监听页面加载", hr); return; } completedRegistered = true;
         Layout(); controller->put_IsVisible(TRUE);
-        hr = view->Navigate(kPageUrl);
+        // Choose the first view before the page can restore a cached wallpaper.
+        const auto url = std::wstring(kPageUrl) + (wallpaperEnabled ? L"" : L"#desktopBeauty");
+        hr = view->Navigate(url.c_str());
         if (FAILED(hr)) Fail(L"无法打开 Lume 页面", hr);
     }
     void Initialize() {
@@ -845,6 +852,7 @@ int WebViewPageWindow::Run(HINSTANCE instance,CommandHandler handler,bool verifi
     if (FAILED(initialized)) return 1;
     state_ = std::make_shared<State>(); state_->handler = std::move(handler); state_->verification = verification;
     state_->wallpaperHandler=wallpaperHandler_;
+    state_->wallpaperEnabled=wallpaperEnabled_;
     state_->wallpaperDropHandler=wallpaperDropHandler_;
     state_->musicDropHandler=musicDropHandler_;
     state_->wallpaperMediaDirectory=wallpaperMediaDirectory_;
@@ -921,6 +929,14 @@ int WebViewPageWindow::Run(HINSTANCE instance,CommandHandler handler,bool verifi
 void WebViewPageWindow::ConfigureThreadWake(UINT message,std::function<void()> handler) {
     wakeMessage_=message;
     wakeHandler_=std::move(handler);
+}
+void WebViewPageWindow::SetWallpaperEnabled(bool enabled, std::wstring mediaDirectory) {
+    wallpaperEnabled_ = enabled;
+    if (enabled && !mediaDirectory.empty()) wallpaperMediaDirectory_ = std::move(mediaDirectory);
+    if (!state_ || state_->closing || state_->wallpaperEnabled == enabled) return;
+    state_->wallpaperEnabled = enabled;
+    state_->wallpaperMediaDirectory = wallpaperMediaDirectory_;
+    if (FAILED(state_->MapWallpaperMedia())) diag::Log("webview", "wallpaper media mapping failed");
 }
 void WebViewPageWindow::ConfigureWallpaper(WallpaperHandler handler,std::wstring mediaDirectory,
     WallpaperDropHandler dropHandler) {

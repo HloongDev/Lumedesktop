@@ -19,6 +19,7 @@ DecodedPreferences DecodePreferences(std::string_view bytes) noexcept {
         const bool hasScale = json.contains("interfaceScale");
         const bool hasTheme = json.contains("uiTheme");
         const bool hasUpdateReminders = json.contains("updateReminders");
+        const bool hasWallpaperEnabled = json.contains("wallpaperEnabled");
         const bool hasPerformanceSettings = json.contains("performanceSettings");
         const bool hasBalancedMode = json.contains("balancedMode");
         if ((json["version"] >= 3 && (!hasScale || !hasDirectory)) ||
@@ -31,10 +32,14 @@ DecodedPreferences DecodePreferences(std::string_view bytes) noexcept {
         const auto baseKeys = current ? 3u : 4u;
         if (json.size() != baseKeys + (hasGames ? 1u : 0u) + (hasDirectory ? 1u : 0u) +
                 (hasScale ? 1u : 0u) + (hasTheme ? 1u : 0u) + (hasUpdateReminders ? 1u : 0u) +
-                (hasPerformanceSettings ? 1u : 0u) || !json.at("language").is_string() ||
+                (hasPerformanceSettings ? 1u : 0u) + (hasWallpaperEnabled ? 1u : 0u) || !json.at("language").is_string() ||
             (!current && !json.at("balancedMode").is_boolean()) || !json.at("autostart").is_boolean())
             return {{}, "preferences-invalid"};
         Preferences preferences;
+        if (hasWallpaperEnabled) {
+            if (!current || !json.at("wallpaperEnabled").is_boolean()) return {{}, "preferences-invalid"};
+            preferences.wallpaperEnabled = json.at("wallpaperEnabled").get<bool>();
+        }
         preferences.language = json["language"].get<std::string>();
         if (!current) {
             preferences.balancedMode = json["balancedMode"].get<bool>();
@@ -119,6 +124,7 @@ std::string EncodePreferences(const Preferences& preferences) {
             {"restartAfterLockScreen", performance.restartAfterLockScreen},
             {"displayPausePolicy", performance.displayPausePolicy}, {"algorithm", performance.algorithm}}}};
     if (!preferences.gamePrograms.empty()) json["gamePrograms"]=preferences.gamePrograms;
+    if (!preferences.wallpaperEnabled) json["wallpaperEnabled"] = false;
     return json.dump();
 }
 std::wstring SerializeSnapshot(const Snapshot& state) {
@@ -133,6 +139,7 @@ std::wstring SerializeSnapshot(const Snapshot& state) {
             {"displayPausePolicy", performance.displayPausePolicy}, {"algorithm", performance.algorithm}}},
         {"autostart", state.preferences.autostart},
         {"updateReminders", state.preferences.updateReminders},
+        {"wallpaperEnabled", state.preferences.wallpaperEnabled},
         {"interfaceScale", state.preferences.interfaceScale}, {"gamePrograms", state.preferences.gamePrograms},
         {"uiTheme", state.preferences.uiTheme},
         {"dataDirectory", state.dataDirectory}, {"wallpaperDirectory", state.wallpaperDirectory},

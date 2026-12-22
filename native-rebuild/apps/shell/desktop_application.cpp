@@ -91,12 +91,15 @@ MinimizeAnimationScope AnimationScope(const DesktopApplicationOptions& options) 
     return scope;
 }
 WallpaperSessionOptions WallpaperOptions(const DesktopApplicationOptions& options,
-    const application_settings::Preferences::PerformanceSettings& performanceSettings,
+    const ApplicationSettingsSession& applicationSettings,
     std::function<void(std::string,std::string)> downloaded,
     std::function<void(std::string,std::string,std::function<void(std::string)>)> authorize) {
     auto wallpaper=options.wallpaperOptions;
+    const auto settings=applicationSettings.Preferences();
+    if(wallpaper.root.empty())wallpaper.root=applicationSettings.WallpaperDirectory();
     wallpaper.verification=options.verification;
-    wallpaper.performanceSettings=performanceSettings;
+    wallpaper.performanceSettings=settings.performanceSettings;
+    wallpaper.enabled=settings.wallpaperEnabled;
     if(!wallpaper.downloadCompleted)wallpaper.downloadCompleted=std::move(downloaded);
     if(!options.verification)wallpaper.authorizeDownload=std::move(authorize);
     return wallpaper;
@@ -523,6 +526,8 @@ struct DesktopApplication::State {
                 if(!applicationSettings.HasWork()) {
                     const auto settings=applicationSettings.Preferences();
                     window.SetInterfaceScale(settings.interfaceScale);
+                    wallpaper.SetEnabled(settings.wallpaperEnabled,applicationSettings.WallpaperDirectory());
+                    window.SetWallpaperEnabled(settings.wallpaperEnabled,wallpaper.MediaDirectory());
                     SetGamePreferences(settings);
                 }
                 Post(message);
@@ -531,7 +536,7 @@ struct DesktopApplication::State {
             [this](const application_settings::Preferences::PerformanceSettings& settings) {
                 return wallpaper.SetPerformanceSettings(settings);
             }),
-        wallpaper(instance,WallpaperOptions(this->options,applicationSettings.PerformanceSettings(),
+        wallpaper(instance,WallpaperOptions(this->options,applicationSettings,
             [this](std::string id,std::string source){if(!exiting)account.RecordWallpaperDownload(std::move(id),std::move(source));},
             [this](std::string id,std::string source,std::function<void(std::string)> completed){
                 if(exiting){completed("WALLPAPER_CANCELLED");return;}
@@ -1465,7 +1470,9 @@ struct DesktopApplication::State {
         do {
             if(showManager) {
                 opening=false;visible=true;ready=false;dock.Refresh();
-                window.SetInterfaceScale(applicationSettings.Preferences().interfaceScale);
+                const auto settings=applicationSettings.Preferences();
+                window.SetInterfaceScale(settings.interfaceScale);
+                window.SetWallpaperEnabled(settings.wallpaperEnabled);
                 result=window.Run(instance,[this](ui::PageCommand command){Dispatch(command);return std::wstring{};},options.verification,options.readyScript);
                 if(BuiltInMusicEnabled()) {
                     ui::MusicPageCommand closeMusic;
@@ -1701,18 +1708,6 @@ int RunDesktopApplication(HINSTANCE instance){
             // Retry on a subsequent launch if this worker could not start.
         }
     }
-    // The wallpaper folder is resolved once, before any window exists: an
-    // explicit choice from Settings wins, otherwise it follows the program.
-    std::string wallpaperDirectory;
-    if(!options.applicationSettings.preferencesPath.empty()){
-        lume::platform::windows::LocalSettingsFileStore settingsFile;
-        std::string bytes;
-        if(settingsFile.Read(options.applicationSettings.preferencesPath,bytes)){
-            const auto decoded=lume::application_settings::DecodePreferences(bytes);
-            if(decoded.error.empty())wallpaperDirectory=decoded.preferences.wallpaperDirectory;
-        }
-    }
-    options.wallpaperOptions.root=lume::platform::windows::GetWallpaperRootPath(wallpaperDirectory);
     int result=1;
     {lume::shell::DesktopApplication app(instance,std::move(options));result=app.Run();}
     lume::platform::windows::diag::Log("app","exited, code "+std::to_string(result));

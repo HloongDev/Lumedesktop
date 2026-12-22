@@ -1769,15 +1769,31 @@ struct WallpaperSession::Impl {
 WallpaperSession::WallpaperSession(HINSTANCE instance,WallpaperSessionOptions options,Notify notify)
     :impl_(std::make_unique<Impl>(instance,std::move(options),std::move(notify))){}
 WallpaperSession::~WallpaperSession(){Shutdown();}
-bool WallpaperSession::Restore(){return impl_->Restore();}
+bool WallpaperSession::Restore(){return !impl_->options.enabled||impl_->Restore();}
+void WallpaperSession::SetEnabled(bool enabled,std::string root) {
+    if(impl_->options.enabled==enabled)return;
+    // Shutdown retires the actor and outstanding download callbacks permanently.
+    // A disabled launch has no resolved library until the first enable.
+    if(!enabled)Shutdown();
+    if(enabled&&!root.empty())impl_->options.root=std::move(root);
+    impl_->options.enabled=enabled;
+    impl_->options.performanceSettings=impl_->performanceSettings;
+    impl_=std::make_unique<Impl>(impl_->instance,std::move(impl_->options),std::move(impl_->notify));
+    if(enabled)Restore();
+}
 void WallpaperSession::SetGameIdle(bool){}
 bool WallpaperSession::SetPerformanceSettings(
     const application_settings::Preferences::PerformanceSettings& settings) {
+    if(!impl_->options.enabled) {
+        if(!application_settings::IsValidPerformanceSettings(settings))return false;
+        impl_->performanceSettings=settings;
+        return true;
+    }
     return impl_->SetPerformanceSettings(settings);
 }
 bool WallpaperSession::SetBalancedMode(bool enabled){return impl_->SetBalancedMode(enabled);}
 void WallpaperSession::HandlePage(const ui::WallpaperPageCommand& command,HWND owner) {
-    if(impl_->stopping)return;
+    if(!impl_->options.enabled||impl_->stopping)return;
     if(command.action==Action::Cancel) {
         ++impl_->operationCancellation;impl_->cancel=true;
         impl_->Complete([self=impl_.get(),command]{self->Command(command,{},0);});
@@ -1791,7 +1807,7 @@ void WallpaperSession::HandlePage(const ui::WallpaperPageCommand& command,HWND o
     });
 }
 void WallpaperSession::HandleDroppedFiles(std::vector<std::wstring> paths) {
-    if(impl_->stopping||paths.empty())return;
+    if(!impl_->options.enabled||impl_->stopping||paths.empty())return;
     const auto requestCancellation=impl_->operationCancellation.load();
     std::vector<std::string> imported;
     imported.reserve(paths.size());

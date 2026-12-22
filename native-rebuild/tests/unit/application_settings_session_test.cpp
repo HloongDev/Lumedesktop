@@ -226,7 +226,8 @@ void VerifyRuntimeErrorAtPageBoundary() {
           Json(session.State()).at("error") == "", "confirmed explicit balanced reapply clears the UI error");
 }
 void VerifyPreferenceSaveOnExit() {
-    for (const auto action : {ApplicationSettingsAction::Language, ApplicationSettingsAction::BalancedMode,
+    for (const auto action : {ApplicationSettingsAction::WallpaperEnabled,
+                              ApplicationSettingsAction::Language, ApplicationSettingsAction::BalancedMode,
                               ApplicationSettingsAction::Autostart, ApplicationSettingsAction::UpdateReminders}) {
         auto file = std::make_shared<File>();
         file->value = {ReadStatus::Loaded, EncodePreferences({"zh-CN", false, true})};
@@ -261,10 +262,19 @@ void VerifyPreferenceSaveOnExit() {
               "unchecked autostart accepted before exit survives restart");
         Check(action != ApplicationSettingsAction::UpdateReminders || !saved.preferences.updateReminders,
               "turning off update reminders before exit survives restart");
+        Check(saved.preferences.wallpaperEnabled == (action != ApplicationSettingsAction::WallpaperEnabled),
+              "wallpapers stay enabled for old snapshots and respect a saved opt-out");
+        int resolutions = 0;
+        options.wallpaperDirectory = [&](const std::string&) { ++resolutions; return "fixture"; };
         ApplicationSettingsSession restored(GetModuleHandleW(nullptr), options, {}, [](bool) { return true; });
+        Check(saved.preferences.wallpaperEnabled
+                  ? resolutions == 1 && restored.WallpaperDirectory() == "fixture"
+                  : resolutions == 0 && restored.WallpaperDirectory().empty(),
+              "disabled startup never probes or migrates the wallpaper library");
         Check(restored.Preferences().language == saved.preferences.language &&
               restored.Preferences().balancedMode == saved.preferences.balancedMode &&
               restored.Preferences().autostart == saved.preferences.autostart &&
+              restored.Preferences().wallpaperEnabled == saved.preferences.wallpaperEnabled &&
               restored.Preferences().updateReminders == saved.preferences.updateReminders,
               "new settings session reads all final preferences");
     }
