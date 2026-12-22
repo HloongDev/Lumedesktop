@@ -162,6 +162,7 @@ struct WgcLiveCapture::Impl {
     std::thread permissionThread;
 
     ID3D11Device* cachedDevice = nullptr;
+    std::uint64_t cachedDeviceGeneration = 0;
     IDirect3DDevice winDevice{nullptr};
     std::map<std::uint64_t, std::unique_ptr<ActiveSession>> sessions;
     std::map<std::uint64_t, RetainedTexture> retained;
@@ -218,12 +219,21 @@ struct WgcLiveCapture::Impl {
         });
     }
 
-    bool EnsureWinDevice(ID3D11Device* device) noexcept {
-        if (!device) return false;
-        if (winDevice && cachedDevice == device) return true;
+    bool EnsureWinDevice(ID3D11Device* device, std::uint64_t deviceGeneration) noexcept {
+        if (!device || FAILED(device->GetDeviceRemovedReason())) {
+            CloseActiveSessions();
+            retained.clear();
+            cachedDevice = nullptr;
+            cachedDeviceGeneration = 0;
+            winDevice = nullptr;
+            return false;
+        }
+        if (winDevice && cachedDevice == device && cachedDeviceGeneration == deviceGeneration) return true;
         CloseActiveSessions();
         retained.clear();
+        failedUntil.clear();
         cachedDevice = device;
+        cachedDeviceGeneration = deviceGeneration;
         winDevice = WrapD3D11Device(device);
         return static_cast<bool>(winDevice);
     }
@@ -279,7 +289,7 @@ struct WgcLiveCapture::Impl {
         }
     }
 
-    void SyncTargets(ID3D11Device* device, const std::vector<std::uint64_t>& handles) {
+    void SyncTargets(ID3D11Device* device, std::uint64_t deviceGeneration, const std::vector<std::uint64_t>& handles) {
         for (auto it = retained.begin(); it != retained.end();) {
             const HWND hwnd = reinterpret_cast<HWND>(it->first);
             if (!hwnd || !IsWindow(hwnd)) it = retained.erase(it);
@@ -322,7 +332,7 @@ struct WgcLiveCapture::Impl {
             return;
         }
 
-        if (!EnsureWinDevice(device)) {
+        if (!EnsureWinDevice(device, deviceGeneration)) {
             SetStatus(LiveCaptureStatus::Unsupported);
             return;
         }
@@ -419,7 +429,18 @@ struct WgcLiveCapture::Impl {
         if (outNextDelayMs) *outNextDelayMs = 0;
         ID3D11Device* device = renderer.EnsureDevice();
         ID3D11DeviceContext* context = renderer.Context();
+        const std::uint64_t deviceGeneration = renderer.DeviceGeneration();
         if (!enabled || paused.load(std::memory_order_acquire) || !device || !context || sessions.empty()) {
+            return false;
+        }
+        if (cachedDevice != device || cachedDeviceGeneration != deviceGeneration ||
+            FAILED(device->GetDeviceRemovedReason())) {
+            CloseActiveSessions();
+            retained.clear();
+            failedUntil.clear();
+            cachedDevice = nullptr;
+            cachedDeviceGeneration = 0;
+            winDevice = nullptr;
             return false;
         }
 
@@ -550,6 +571,7 @@ struct WgcLiveCapture::Impl {
         failedUntil.clear();
         winDevice = nullptr;
         cachedDevice = nullptr;
+        cachedDeviceGeneration = 0;
     }
 };
 
@@ -593,8 +615,8 @@ void WgcLiveCapture::SetHoveredHandle(std::uint64_t handle) noexcept {
     impl_->hoveredHandle.store(handle, std::memory_order_release);
 }
 
-void WgcLiveCapture::SyncTargets(ID3D11Device* device, const std::vector<std::uint64_t>& handles) {
-    impl_->SyncTargets(device, handles);
+void WgcLiveCapture::SyncTargets(ID3D11Device* device, std::uint64_t deviceGeneration, const std::vector<std::uint64_t>& handles) {
+    impl_->SyncTargets(device, deviceGeneration, handles);
 }
 
 bool WgcLiveCapture::ConsumeFrames(StageCardRenderer& renderer, unsigned* outNextDelayMs) {

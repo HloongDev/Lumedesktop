@@ -61,7 +61,7 @@ public:
     void SetPaused(bool paused);
     void SetHoveredHandle(std::uint64_t handle) noexcept;
 
-    void SyncTargets(ID3D11Device* device, const std::vector<std::uint64_t>& handles);
+    void SyncTargets(ID3D11Device* device, std::uint64_t deviceGeneration, const std::vector<std::uint64_t>& handles);
 
     // Drains pending WGC frames on the UI thread into downsampled, mipmapped GPU SRVs.
     bool ConsumeFrames(StageCardRenderer& renderer, unsigned* outNextDelayMs = nullptr);

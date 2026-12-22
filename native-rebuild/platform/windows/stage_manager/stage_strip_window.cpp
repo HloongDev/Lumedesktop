@@ -397,7 +397,11 @@ struct StageStripWindow::Impl {
         liveCapture->SetHoveredHandle(hoveredRep);
         liveCapture->SetEnabled(prefs.livePreview);
         liveCapture->SetPaused(!EffectivelyShown());
-        liveCapture->SyncTargets(prefs.livePreview ? cardRenderer.EnsureDevice() : nullptr, liveHandles);
+        ID3D11Device* gpuDevice = prefs.livePreview ? cardRenderer.EnsureDevice() : nullptr;
+        liveCapture->SyncTargets(
+            gpuDevice,
+            gpuDevice ? cardRenderer.DeviceGeneration() : 0,
+            liveHandles);
         if (!prefs.livePreview) {
             cardRenderer.TrimDevice();
         }
@@ -1078,8 +1082,15 @@ struct StageStripWindow::Impl {
 
         // 1) Hardware D3D11 pass onto visualWindow (WS_EX_TRANSPARENT, never blocks desktop clicks).
         bool gpuReady = false;
+        bool deviceRecreated = false;
         if (!drawList.empty()) {
+            const std::uint64_t genBefore = cardRenderer.DeviceGeneration();
             gpuReady = cardRenderer.Render(canvasPixelW, canvasPixelH, scale, drawList, gpuBitmap);
+            deviceRecreated = (genBefore != 0 && cardRenderer.DeviceGeneration() != genBefore);
+        }
+        if (deviceRecreated) {
+            canvas.reset();
+            SyncCaptureTargets();
         }
         if (!gpuReady) {
             gpuBitmap.width = canvasPixelW;
@@ -1584,6 +1595,11 @@ struct StageStripWindow::Impl {
         case WM_DISPLAYCHANGE:
         case WM_DPICHANGED:
             if (self->running) {
+                if (message == WM_DISPLAYCHANGE && self->cardRenderer.IsDeviceLost()) {
+                    if (self->liveCapture) self->liveCapture->Release();
+                    self->cardRenderer.Release();
+                    self->canvas.reset();
+                }
                 self->Relayout();
                 self->UpdateOverlapState();
                 self->SyncCaptureTargets();

@@ -290,12 +290,31 @@ struct StageCardRenderer::Impl {
     ComPtr<ID3D11Texture2D> stagingTex;
 
     std::map<std::uint64_t, CachedTexture> textures;
+    std::uint64_t deviceGeneration = 0;
+    ULONGLONG retryAfterMs = 0;
     bool initialized = false;
     bool failed = false;
 
+    bool IsDeviceRemoved() const noexcept {
+        return device && FAILED(device->GetDeviceRemovedReason());
+    }
+
     bool EnsureInitialized() {
-        if (initialized) return true;
-        if (failed) return false;
+        if (initialized) {
+            if (!IsDeviceRemoved()) return true;
+            Release();
+        }
+        if (failed) {
+            if (GetTickCount64() < retryAfterMs) return false;
+            failed = false;
+        }
+
+        auto markInitFailed = [&]() -> bool {
+            Release();
+            failed = true;
+            retryAfterMs = GetTickCount64() + 1500;
+            return false;
+        };
 
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
         D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
@@ -308,7 +327,7 @@ struct StageCardRenderer::Impl {
                                    levels, static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION,
                                    &device, &chosen, &context);
         }
-        if (FAILED(hr) || !device || !context) { failed = true; return false; }
+        if (FAILED(hr) || !device || !context) return markInitFailed();
 
         // Enable D3D11 multithread protection because WgcLiveCapture shares this device
         // with Windows.Graphics.Capture's free-threaded frame pool.
@@ -320,14 +339,14 @@ struct StageCardRenderer::Impl {
         ComPtr<ID3DBlob> vsBlob, psBlob, errBlob;
         hr = D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, nullptr, nullptr, nullptr,
                         "VSMain", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vsBlob, &errBlob);
-        if (FAILED(hr)) { failed = true; return false; }
+        if (FAILED(hr)) return markInitFailed();
         hr = D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, nullptr, nullptr, nullptr,
                         "PSMain", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &psBlob, &errBlob);
-        if (FAILED(hr)) { failed = true; return false; }
+        if (FAILED(hr)) return markInitFailed();
 
         if (FAILED(device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &vs)) ||
             FAILED(device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &ps))) {
-            failed = true; return false;
+            return markInitFailed();
         }
 
         ComPtr<ID3DBlob> bVsBlob, bPsBlob;
@@ -344,7 +363,7 @@ struct StageCardRenderer::Impl {
         cbDesc.Usage = D3D11_USAGE_DYNAMIC;
         cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(device->CreateBuffer(&cbDesc, nullptr, &cbuffer))) { failed = true; return false; }
+        if (FAILED(device->CreateBuffer(&cbDesc, nullptr, &cbuffer))) return markInitFailed();
 
         D3D11_BUFFER_DESC blitCbDesc{};
         blitCbDesc.ByteWidth = 16;
@@ -361,7 +380,7 @@ struct StageCardRenderer::Impl {
         sampDesc.MaxAnisotropy = 16;
         sampDesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
         sampDesc.MaxLOD = D3D11_FLOAT32_MAX;
-        if (FAILED(device->CreateSamplerState(&sampDesc, &sampler))) { failed = true; return false; }
+        if (FAILED(device->CreateSamplerState(&sampDesc, &sampler))) return markInitFailed();
 
         D3D11_SAMPLER_DESC linDesc = sampDesc;
         linDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -377,14 +396,15 @@ struct StageCardRenderer::Impl {
         blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
         blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
         blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        if (FAILED(device->CreateBlendState(&blendDesc, &blend))) { failed = true; return false; }
+        if (FAILED(device->CreateBlendState(&blendDesc, &blend))) return markInitFailed();
 
         D3D11_RASTERIZER_DESC rastDesc{};
         rastDesc.FillMode = D3D11_FILL_SOLID;
         rastDesc.CullMode = D3D11_CULL_NONE;
         rastDesc.DepthClipEnable = TRUE;
-        if (FAILED(device->CreateRasterizerState(&rastDesc, &rasterizer))) { failed = true; return false; }
+        if (FAILED(device->CreateRasterizerState(&rastDesc, &rasterizer))) return markInitFailed();
 
+        ++deviceGeneration;
         initialized = true;
         return true;
     }
@@ -468,8 +488,9 @@ struct StageCardRenderer::Impl {
         return entry.srv.Get();
     }
 
-    bool Render(unsigned pixelWidth, unsigned pixelHeight, float dpiScale,
-                const std::vector<PerspectiveCardDraw>& cards, WidgetBitmap& output) {
+    bool RenderOnce(unsigned pixelWidth, unsigned pixelHeight, float dpiScale,
+                    const std::vector<PerspectiveCardDraw>& cards, bool allowLiveSrv,
+                    WidgetBitmap& output) {
         if (pixelWidth == 0 || pixelHeight == 0) return false;
         if (!EnsureInitialized() || !EnsureRenderTarget(pixelWidth, pixelHeight)) return false;
 
@@ -506,9 +527,10 @@ struct StageCardRenderer::Impl {
         for (const auto& card : cards) {
             if (card.opacity <= 0.002f || card.width <= 1.0f || card.height <= 1.0f) continue;
 
-            if (!card.liveSrv && card.snapshot) usedSnapshotKeys.insert(card.textureKey);
-            ID3D11ShaderResourceView* srv = card.liveSrv
-                ? card.liveSrv
+            ID3D11ShaderResourceView* liveSrv = allowLiveSrv ? card.liveSrv : nullptr;
+            if (!liveSrv && card.snapshot) usedSnapshotKeys.insert(card.textureKey);
+            ID3D11ShaderResourceView* srv = liveSrv
+                ? liveSrv
                 : GetOrUploadTexture(card.textureKey, card.snapshot.get());
             context->PSSetShaderResources(0, 1, &srv);
 
@@ -537,11 +559,14 @@ struct StageCardRenderer::Impl {
             cb.shadowDirX = card.tiltYDeg >= 0.0f ? 1.0f : -1.0f;
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
-            if (SUCCEEDED(context->Map(cbuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-                std::memcpy(mapped.pData, &cb, sizeof(cb));
-                context->Unmap(cbuffer.Get(), 0);
-                context->Draw(4, 0);
+            if (FAILED(context->Map(cbuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                ID3D11ShaderResourceView* nullSrv = nullptr;
+                context->PSSetShaderResources(0, 1, &nullSrv);
+                return false;
             }
+            std::memcpy(mapped.pData, &cb, sizeof(cb));
+            context->Unmap(cbuffer.Get(), 0);
+            context->Draw(4, 0);
         }
 
         ID3D11ShaderResourceView* nullSrv = nullptr;
@@ -572,11 +597,31 @@ struct StageCardRenderer::Impl {
         return true;
     }
 
+    bool Render(unsigned pixelWidth, unsigned pixelHeight, float dpiScale,
+                const std::vector<PerspectiveCardDraw>& cards, WidgetBitmap& output) {
+        if (pixelWidth == 0 || pixelHeight == 0) return false;
+        // If the GPU driver was updated or reset (DXGI_ERROR_DEVICE_REMOVED/RESET),
+        // recreate the D3D11 device before drawing and skip stale live SRVs from the old device.
+        const bool lostBeforeDraw = initialized && IsDeviceRemoved();
+        if (lostBeforeDraw) {
+            Release();
+        }
+        if (RenderOnce(pixelWidth, pixelHeight, dpiScale, cards, !lostBeforeDraw, output)) {
+            return true;
+        }
+        if (IsDeviceRemoved()) {
+            Release();
+            return RenderOnce(pixelWidth, pixelHeight, dpiScale, cards, false, output);
+        }
+        return false;
+    }
+
     bool DownsampleTexture(ID3D11Texture2D* srcTex,
                            unsigned srcX, unsigned srcY, unsigned srcW, unsigned srcH,
                            unsigned dstW, unsigned dstH,
                            ID3D11RenderTargetView* dstRtv) {
-        if (!EnsureInitialized() || !srcTex || !dstRtv || !blitVs || !blitPs || !blitCbuffer || !linearSampler ||
+        if (!EnsureInitialized() || IsDeviceRemoved() || !srcTex || !dstRtv ||
+            !blitVs || !blitPs || !blitCbuffer || !linearSampler ||
             srcW == 0 || srcH == 0 || dstW == 0 || dstH == 0) {
             return false;
         }
@@ -690,6 +735,14 @@ ID3D11Device* StageCardRenderer::EnsureDevice() {
 
 ID3D11DeviceContext* StageCardRenderer::Context() noexcept {
     return impl_->context.Get();
+}
+
+bool StageCardRenderer::IsDeviceLost() const noexcept {
+    return impl_->IsDeviceRemoved();
+}
+
+std::uint64_t StageCardRenderer::DeviceGeneration() const noexcept {
+    return impl_->deviceGeneration;
 }
 
 bool StageCardRenderer::DownsampleTexture(ID3D11Texture2D* srcTex,

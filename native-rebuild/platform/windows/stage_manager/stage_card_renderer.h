@@ -62,6 +62,8 @@ public:
 
     ID3D11Device* EnsureDevice();
     ID3D11DeviceContext* Context() noexcept;
+    bool IsDeviceLost() const noexcept;
+    std::uint64_t DeviceGeneration() const noexcept;
     // GPU-downsamples a sub-rectangle of `srcTex` into `dstRtv` (max ~512x340) so WGC live
     // textures never retain multi-megabyte full-resolution 2.5K/4K buffers in VRAM.
     bool DownsampleTexture(ID3D11Texture2D* srcTex,
