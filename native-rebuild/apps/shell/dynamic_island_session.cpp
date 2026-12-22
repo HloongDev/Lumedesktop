@@ -42,6 +42,7 @@ struct HistorySourceName {
     const wchar_t* english;
 };
 constexpr HistorySourceName HistorySources[] = {
+    {"lume", L"本地提醒", L"Local reminder"},
     {"update", L"更新提醒", L"Update"},
     {"todo", L"待办提醒", L"To-do"},
     {"pomodoro", L"番茄钟", L"Pomodoro"},
@@ -514,6 +515,9 @@ struct DynamicIslandSession::Impl {
         const auto flag=[&](const char* key,bool& out){const auto it=json.find(key);if(it!=json.end()&&it->is_boolean())out=it->get<bool>();};
         flag("hideFullscreen",display.hideFullscreen);
         flag("topmost",display.topmost);flag("hoverExpand",display.hoverExpand);flag("autoHide",display.autoHide);
+        const auto edge=json.find("idleEdgePx");
+        if(edge!=json.end()&&edge->is_number_unsigned()&&edge->get<std::uint64_t>()<=20)
+            display.idleEdgePx=edge->get<unsigned>();
         flag("autoPopupEnabled",display.autoPopupEnabled);
         // Legacy chat-message preferences are intentionally no longer consumed.
         const auto layout=json.find("expandedLayout");
@@ -597,7 +601,7 @@ struct DynamicIslandSession::Impl {
         const auto path=DisplayPath();if(path.empty())return true;
         auto json=nlohmann::json{{"version",1},{"screen",next.screen},{"hideFullscreen",next.hideFullscreen},
             {"topmost",next.topmost},{"hoverExpand",next.hoverExpand},{"autoHide",next.autoHide},{"size",SizeName(next.size)},
-            {"autoPopupEnabled",next.autoPopupEnabled},
+            {"idleEdgePx",next.idleEdgePx},{"autoPopupEnabled",next.autoPopupEnabled},
             {"expandedLayout",dynamic_island::EncodeExpandedLayout(next.expandedWidgets)},
             {"material",MaterialName(next.material)},{"shape",ShapeName(next.shape)},{"clockStyle",ClockStyleName(next.clockStyle)},
             {"calendarStyle",CalendarStyleName(next.calendarStyle)},
@@ -1026,7 +1030,7 @@ struct DynamicIslandSession::Impl {
             {"screen",DisplayedScreen()},{"screens",std::move(ids)},{"screenNames",std::move(names)},
             {"remaining",model.RemainingSeconds()},{"hideFullscreen",display.hideFullscreen},
             {"topmost",display.topmost},{"hover",display.hoverExpand},{"autoHide",display.autoHide},{"size",SizeName(display.size)},
-            {"autoPopupEnabled",display.autoPopupEnabled},
+            {"idleEdgePx",display.idleEdgePx},{"autoPopupEnabled",display.autoPopupEnabled},
             {"material",MaterialName(display.material)},{"shape",ShapeName(display.shape)},{"clockStyle",ClockStyleName(display.clockStyle)},
             {"calendarStyle",CalendarStyleName(display.calendarStyle)},
             {"countdownStyle",CountdownStyleName(display.countdownStyle)},
@@ -1174,6 +1178,11 @@ struct DynamicIslandSession::Impl {
             const bool saved=CommitDisplay(value);if(saved){load=widget::LoadState::Loaded;Paint();}
             return State(true,saved);
         }
+        if(number>=static_cast<int>(PageCommand::IslandIdleEdgeFirst)&&number<=static_cast<int>(PageCommand::IslandIdleEdgeLast)){
+            auto value=display;value.idleEdgePx=static_cast<unsigned>(number-static_cast<int>(PageCommand::IslandIdleEdgeFirst));
+            const bool saved=CommitDisplay(value);if(saved){load=widget::LoadState::Loaded;Paint();}
+            return State(true,saved);
+        }
         if(number>=static_cast<int>(PageCommand::IslandHoverDelayFirst)&&number<=static_cast<int>(PageCommand::IslandHoverDelayLast)){
             auto value=display;value.hoverDelayMs=SnapIslandHoverDelay(100+number-static_cast<int>(PageCommand::IslandHoverDelayFirst));
             const bool saved=CommitDisplay(value);if(saved){load=widget::LoadState::Loaded;Paint();}
@@ -1240,6 +1249,7 @@ struct DynamicIslandSession::Impl {
             value.animationSpeed=defaults.animationSpeed;
             value.bounce=defaults.bounce;
             value.autoHide=defaults.autoHide;
+            value.idleEdgePx=defaults.idleEdgePx;
             value.autoPopupEnabled=defaults.autoPopupEnabled;
             if(dynamic_island::HasExpandedWidget(value.expandedWidgets,dynamic_island::ExpandedWidget::Countdown)){
                 if(value.countdownStyle==IslandCountdownStyle::Violet){
@@ -1404,6 +1414,12 @@ void DynamicIslandSession::RecordPomodoroReminder(pomodoro::Phase phase) {
 }
 bool DynamicIslandSession::UpdateRemindersEnabled() const {
     return !impl_->stopped && impl_->notificationsEnabled && impl_->notificationPreferences.Snapshot().updateEnabled;
+}
+bool DynamicIslandSession::ShowCliReminder(const std::string& id, const std::wstring& title, const std::wstring& message) {
+    if (impl_->stopped || !impl_->notificationsEnabled || impl_->NotificationContext().locked) return false;
+    IslandNotification notice{"cli-"+id, title, message, {}, "lume"};
+    notice.requireImmediate = true;
+    return impl_->PresentNotification(std::move(notice));
 }
 bool DynamicIslandSession::ShowUpdateNotice(const std::string& version) {
     if (!UpdateRemindersEnabled() || version.empty() || version.size() > 80 || impl_->NotificationContext().locked) return false;

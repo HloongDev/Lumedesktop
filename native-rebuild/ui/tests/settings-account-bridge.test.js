@@ -88,6 +88,8 @@ test("application settings bridge validates exact types and rejects arbitrary up
   assert.equal(bridge.applicationSettings("updateReminders", { value: true }), true);
   assert.equal(bridge.applicationSettings("updateReminders", { value: false }), true);
   assert.equal(bridge.applicationSettings("updateReminders", { value: 1 }), false);
+  assert.equal(bridge.applicationSettings("wallpaperEnabled", { value: 0 }), false);
+  assert.equal(bridge.applicationSettings("wallpaperEnabled", { value: false }), true);
   assert.equal(bridge.applicationSettings("language", { value: "en-US" }), false);
   assert.equal(bridge.applicationSettings("performanceSettings", {
     value: { ...performanceSettings, fullscreenBehavior: "true" },
@@ -95,7 +97,7 @@ test("application settings bridge validates exact types and rejects arbitrary up
   assert.equal(bridge.applicationSettings("autostart", { value: 1 }), false);
   assert.equal(bridge.applicationSettings("installUpdate", { path: "C:\\anything.exe" }), false);
   assert.equal(bridge.applicationSettings("checkUpdate", { url: "https://example.com" }), false);
-  assert.equal(sent.length, 9);
+  assert.equal(sent.length, 10);
   assert.deepEqual(sent[0], { version: 1, scope: "app-settings", action: "snapshot" });
 });
 

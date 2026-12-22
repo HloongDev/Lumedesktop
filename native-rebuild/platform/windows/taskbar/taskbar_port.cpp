@@ -2,6 +2,7 @@
 #include "platform/windows/taskbar/taskbar_core_process.h"
 #include "platform/windows/taskbar/taskbar_frameworks.h"
 #include "platform/windows/taskbar/taskbar_visibility.h"
+#include "platform/windows/widget_ui/window_layer_policy.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
@@ -68,13 +69,18 @@ struct WindowsTaskbarPort::Impl {
             if (Conflict()) return Error::Conflict;
             std::atomic_bool recoveryCancellation{false};
             const auto& cancellation = recovery ? recoveryCancellation : cancel;
-            const bool arm64 = mode == taskbar::Mode::Windows11Arm64;
-            const auto staged = StageTaskbarPayload(paths, arm64, cancellation, launch.executable);
+            const auto staged = StageTaskbarPayload(paths, arm64, cancellation, launch.executable, styles.enabled);
             if (staged != Error::None) return staged;
-            // The verified child overwrites a per-host report in place. Matching
-            // child and Explorer identities reject content from earlier runs.
-            launch.diagnosticsFile = paths.cacheRoot /
-                (L"core-status-" + std::to_wstring(GetCurrentProcessId()) + L".json");
+            if (styles.enabled) {
+                portable = launch.executable;
+                fullscreen = Fullscreen(styles);
+                const auto result = WriteTaskbarStyles(portable, styles, fullscreen);
+                if (result != Error::None) return result;
+            } else {
+                // Only Lume's patched core reports per-taskbar effect confirmation.
+                launch.diagnosticsFile = paths.cacheRoot /
+                    (L"core-status-" + std::to_wstring(GetCurrentProcessId()) + L".json");
+            }
             // An already-installed core must still restore Explorer during
             // shutdown. Missing-framework deployment, however, is cancellable:
             // closing Lume must not begin or wait for a new installation.
@@ -107,7 +113,7 @@ struct WindowsTaskbarPort::Impl {
         const auto read = Function<Version>(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
         if (!read || read(&version) != 0 || version.dwMajorVersion < 10) return fail(Error::Unsupported);
         SYSTEM_INFO info{}; GetNativeSystemInfo(&info);
-        const bool arm64 = info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64;
+        arm64 = info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64;
         if (version.dwBuildNumber < 22000) mode = taskbar::Mode::Classic;
         else if (arm64) mode = taskbar::Mode::Windows11Arm64;
         else if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) mode = taskbar::Mode::Windows11X64;
@@ -115,13 +121,13 @@ struct WindowsTaskbarPort::Impl {
         output = mode;
         if (transparency) {
             if (!core->HasProcess() && Conflict()) return fail(Error::Conflict);
-            if (mode == taskbar::Mode::Classic) {
+            if (mode == taskbar::Mode::Classic && !styles.enabled) {
                 get = Function<Composition>(GetModuleHandleW(L"user32.dll"), "GetWindowCompositionAttribute");
                 set = Function<Composition>(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute");
                 if (!get || !set) return fail(Error::Unsupported);
             } else {
                 std::filesystem::path executable;
-                const auto error = StageTaskbarPayload(paths, arm64, cancel, executable);
+                const auto error = StageTaskbarPayload(paths, arm64, cancel, executable, styles.enabled);
                 if (error != Error::None) return fail(error);
                 // Framework installation runs on the taskbar worker for the
                 // actual launch user, before any appearance/recovery mutation.
@@ -129,6 +135,23 @@ struct WindowsTaskbarPort::Impl {
                 if (frameworks != Error::None) return fail(frameworks);
             }
         }
+        return Error::None;
+    }
+    static bool Fullscreen(const taskbar::Styles& value) {
+        if (value.fullscreen.accent == "inherit") return false;
+        const auto context = window_layer::Capture();
+        return context.allDisplays || !context.fullscreen.empty();
+    }
+    Error ConfigureStyles(const taskbar::Styles& value) {
+        if (!value.enabled && !styles.enabled) return Error::None;
+        if (value.enabled && core->Ready()) {
+            const bool next = Fullscreen(value);
+            if (value == styles && next == fullscreen) return Error::None;
+            const auto result = WriteTaskbarStyles(portable, value, next);
+            if (result != Error::None) return result;
+            fullscreen = next;
+        }
+        styles = value;
         return Error::None;
     }
     Error StartCore() {
@@ -142,6 +165,9 @@ struct WindowsTaskbarPort::Impl {
     TaskbarPaths paths;
     const std::atomic_bool& cancel;
     taskbar::Mode mode = taskbar::Mode::Unknown;
+    taskbar::Styles styles;
+    std::filesystem::path portable;
+    bool arm64 = false, fullscreen = false;
     Composition get = nullptr, set = nullptr;
     HANDLE ownership = nullptr;
     std::unique_ptr<TaskbarCoreProcess> core;
@@ -268,10 +294,18 @@ taskbar::RestoreResult WindowsTaskbarPort::RestoreAppearance(const taskbar::Appe
     return impl_->set && impl_->set(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(original.window)), &attribute)
         ? taskbar::RestoreResult::Restored : taskbar::RestoreResult::Failed;
 }
+Error WindowsTaskbarPort::ConfigureStyles(const taskbar::Styles& value) { return impl_->ConfigureStyles(value); }
 Error WindowsTaskbarPort::StartCore() { return impl_->StartCore(); }
 void WindowsTaskbarPort::ResetCoreFailure() { impl_->core->ResetFailure(); }
+void WindowsTaskbarPort::ResetDynamicState() { impl_->core->ResetDynamicState(); }
 bool WindowsTaskbarPort::CoreAlive() const { return impl_->core->Ready(); }
-taskbar::TransparencyStatus WindowsTaskbarPort::Transparency() const { return impl_->core->Transparency(); }
+taskbar::TransparencyStatus WindowsTaskbarPort::Transparency() const {
+    if (!impl_->styles.enabled) return impl_->core->Transparency();
+    taskbar::TransparencyStatus status;
+    status.stage = "translucenttb";
+    status.effectStatus = impl_->core->Ready() ? "configured" : "initializing";
+    return status;
+}
 bool WindowsTaskbarPort::CoreReloadResolved() const { return impl_->core->ReloadResolved(); }
 Error WindowsTaskbarPort::StopCore(bool recover) { return impl_->StopCore(recover); }
 std::uintptr_t WindowsTaskbarPort::ExitSignal() const { return impl_->core->ExitSignal(); }

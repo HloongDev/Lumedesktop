@@ -179,6 +179,11 @@ int main(){
           hoverMode=true;
         }
         const delay=section.querySelector('[data-island-hover-delay]');
+        const edge=section.querySelector('[data-island-idle-edge]');
+        if(edge&&edge.value!=='0'){
+          if(edge.disabled||edge.getAttribute('aria-disabled')==='true')return;
+          edge.value='0';edge.dispatchEvent(new Event('input',{bubbles:true}));edge.dispatchEvent(new Event('change',{bubbles:true}));return;
+        }
         if(delay){
           if(delay.disabled||delay.getAttribute('aria-disabled')==='true')return;
           if(delay.value!=='1000'){
@@ -288,6 +293,7 @@ int main(){
     {
         std::ifstream persisted(root/L"island-display.json",std::ios::binary);
         const auto display=nlohmann::json::parse(persisted,nullptr,false);
+        Check(display.is_object()&&display.value("idleEdgePx",6)==0,"real manager persists a zero idle edge across reopen");
         Check(display.is_object()&&display.value("expandedLayout",0u)==PerformanceLayout&&display.value("clockStyle",std::string{})=="pixel"&&display.value("countdownStyle",std::string{})=="violet"&&
               display.value("leftWidget",std::string{})=="temperatureRange"&&display.value("rightWidget",std::string{})=="lunar",
               "real manager five-widget selection and clock style persist without changing compact widget selections");

@@ -328,6 +328,25 @@ void CheckSquidwardPresentation(layer::Context& policy) {
     Check(IslandWindows().empty() && voiceStarts == 6 && voiceStops == 6,
         "shutdown leaves no mirrored windows or outstanding voice leases");
 }
+void CheckCliReminder() {
+    Files files;
+    shell::IslandReminderTick context;
+    shell::DynamicIslandSessionOptions options;
+    options.preferencesPath = "client.json";
+    options.notificationContext = [&] { return context; };
+    options.notificationAllowed = [&] { return !context.locked; };
+    shell::DynamicIslandSession session(GetModuleHandleW(nullptr), options, &files);
+    const auto show = [&] { return session.ShowCliReminder("agent", L"休息", L"起身走走"); };
+    Check(session.Restore() && !show(), "CLI can fall back when the island is disabled");
+    session.HandlePage(PageCommand::IslandEnable);
+    context.locked = true;
+    Check(!show(), "a locked island never accepts a CLI message");
+    context.locked = false;
+    Check(show() && !show(), "the island accepts one CLI notice without replacing a busy notice");
+    const auto history = Json::parse(files.values.at("client-reminder-history.json"));
+    Check(history["entries"].size() == 1 && history["entries"][0]["kind"] == "lume" &&
+          history["entries"][0]["body"] == "起身走走", "only displayed CLI messages enter reminder history");
+}
 void CheckReminderHistory() {
     Files files;
     shell::IslandReminderTick context;
@@ -584,6 +603,7 @@ void Scenario() {
     Check(defaultVoiceCalls == 0, "ordinary care, weather and default work reminders never request voice playback");
     CheckSquidwardPresentation(policy);
     CheckNotificationDispatcher();
+    CheckCliReminder();
     CheckReminderHistory();
     layer::Stop(); layer::contextReader = {}; CoUninitialize();
 }

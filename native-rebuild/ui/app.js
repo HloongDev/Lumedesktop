@@ -3,6 +3,7 @@ import { prepareInitialView } from "./startup.js";
 import {mountSettingsSelect} from './settings-frame.js';
 import {mountSettingsChoice} from './settings-choice.js';
 import {mountSettingsRanges} from './settings-range.js';
+import {editTaskbarStyle} from './system-feature-state.js';
 import {mountInteractionMotion} from './interaction-motion.js';
 import {
   initialState,
@@ -30,7 +31,7 @@ import {
 import {updateClockPreview} from './clock.js';
 import {mountRadialShortcut} from './radial.js';
 import {mountDockSummonShortcut,syncDockControls} from './dock.js';
-import {islandStatus,syncIslandControls,validIslandHoverDelay,previewIslandHoverDelay} from './dynamic-island.js';
+import {islandStatus,syncIslandControls,previewIslandRange} from './dynamic-island.js';
 import {createComponentSettingsController} from './component-settings.js';
 import {createComponentSettingsCommands} from './component-settings-commands.js';
 import {mountOrganizerTitleEditor} from './organizer.js';
@@ -39,6 +40,7 @@ import {mountExpandedWidgetPicker} from './expanded-widgets.js';
 import {mountTodoBoards} from './todo-board.js';
 import {mountIslandNotifications,syncIslandNotifications} from './island-notifications.js';
 import {mountIslandTools} from './island-tools.js';
+import {mountAgentReminders} from './agent-reminders.js';
 import {mountGlassSettings} from './glass-settings.js';
 import {
   selectedWallpaper,
@@ -91,7 +93,7 @@ const diagnostics = {
   }),
   text: diagnosticReportText,
 };
-let state = initialState(),
+let state = initialState(window.location.hash !== "#desktopBeauty"),
   musicDesktopState = {enabled:false,pending:false},
   unavailableTitle = "",
   tab = "settings",
@@ -189,6 +191,9 @@ function sendIslandNotificationCommand(command){
   return true;
 }
 const unmountIslandNotifications=mountIslandNotifications(content,{getState:()=>state,send:sendIslandNotificationCommand});
+const agentReminders=mountAgentReminders(content,{
+  send:bridge.agentReminders,showNotice,refreshChoices:unmountChoice.refresh,
+});
 const islandTools=mountIslandTools(content,{send:({version,scope,action,...fields})=>bridge.islandTools(action,fields)});
 const unmountExpandedWidgets=mountExpandedWidgetPicker(content,{
   getState:()=>state,
@@ -235,6 +240,18 @@ const applicationSettings = mountApplicationSettings(content, {
     dailyUpdateReminder.observe(update, busy, updateReminders);
   },
   onAccountBusyChange: (busy) => titlebar.setAccountBusy(busy),
+  wallpaperEnabled:state.wallpaperEnabled,
+  onWallpaperEnabled: enabled => {
+    if (enabled === state.wallpaperEnabled) return;
+    state = reduce(state,{type:"wallpaper-enabled",enabled});
+    if (!enabled) {
+      wallpaperPreloader.dispose();
+      wallpaperScroll.reset();
+      rememberedHomeView=wallpaperPendingRemove=wallpaperPreviewIntent=null;
+    }
+    if (state.view !== "applicationSettings") render();
+    else updateVisibility();
+  },
   onBack: () => dispatch({ type: "back" }),
   onLanguage: (language) => {
     setLanguage(language);
@@ -413,7 +430,7 @@ function render() {
     }
   }
   wallpaperScroll.restore(content,state);
-  componentSettings.syncScopes(['radial','dock','dynamicIsland',...(state.view==='weather'?['weather']:[])],state);
+  componentSettings.syncScopes(['radial','dock','dynamicIsland','taskbar',...(state.view==='weather'?['weather']:[])],state);
   glass.sync();
   unmountChoice.refresh();
   syncDropZone();
@@ -444,10 +461,12 @@ function preloadWallpaperAssets() {
   wallpaperPreloader.warm([...wallpaperPreloadTargets(state),...wallpaperHomePreloadTargets(state)]);
 }
 function updateVisibility() {
+  agentReminders.setVisible(state.view==='dynamicIsland'&&tab==='agent'&&state.visible&&!document.hidden);
   islandTools.setVisible(state.view==='dynamicIsland'&&tab==='tools'&&state.visible&&!document.hidden);
   const visible = document.visibilityState === "visible" && state.visible;
-  unmountWallpaperImages.setVisible(visible);
-  wallpaperPreloader.setVisible(visible);
+  const showWallpapers=visible && state.wallpaperEnabled;
+  unmountWallpaperImages.setVisible(showWallpapers);
+  wallpaperPreloader.setVisible(showWallpapers);
   if(!visible)radialShortcut.cancel();
   const previewItem=selectedWallpaper(state);
   const canPreview=visible && state.view==="wallpaperDetail" && ["video","image"].includes(previewItem?.kind) &&
@@ -474,7 +493,7 @@ function updateVisibility() {
     previewItem?.id!==wallpaperPreviewLease.selectionId)) stopWallpaperPreview();
   if (canPreview && wallpaperPreviewIntent?.wantsPlay && !wallpaperPreviewIntent.failed &&
     wallpaperPreviewIntent.selectionId===previewItem.id && !wallpaperPreviewLease) beginWallpaperPreview(previewItem);
-  if (visible) preloadWallpaperAssets();
+  if (showWallpapers) preloadWallpaperAssets();
 }
 function releaseHiddenPageResources() {
   // Hidden manager pages do not need decoded hero images. Browser disk cache
@@ -563,7 +582,7 @@ function continueWallpaperPreview() {
   playWallpaperPreviewAttempt(lease,media,source,candidate);
 }
 function ensureWallpaperCatalog() {
-  if (!["home","wallpaperOfficial","wallpaperDetail","search"].includes(state.view) || state.wallpaperCatalogRequested ||
+  if (!state.wallpaperEnabled || !["home","wallpaperOfficial","wallpaperDetail","search"].includes(state.view) || state.wallpaperCatalogRequested ||
     ["loading","saving","unavailable"].includes(state.wallpaperStatus) || state.wallpaper.catalogStatus==="loading") return;
   state=reduce(state,{type:"wallpaper-catalog-requested"});
   if (state.wallpaper.catalogStatus==="idle" || state.wallpaper.catalogStatus==="failed") requestWallpaper("refresh");
@@ -604,6 +623,7 @@ function closeWallpaperSelectMenus() {
 }
 function wallpaperAction(button) {
   const action=button.dataset.wallpaperAction;
+  if (action==="preferences") return showApplicationSettings("performance");
   if (action==="preview") {
     if (wallpaperPreview.playing || wallpaperPreviewLease) {
       if (wallpaperPreviewIntent) wallpaperPreviewIntent.wantsPlay=false;
@@ -646,6 +666,12 @@ function wallpaperAction(button) {
 function request(scope, key, ...values) {
   if ((scope === 'clock' ? state.status : state[`${scope}Status`]) === 'saving') return;
   if (['taskbar','minimize','radial','dock','dynamicIsland'].includes(scope) && state[`${scope}Status`]==='loading') return;
+  if(scope==='taskbar' && key==='style'){
+    const styles=editTaskbarStyle(state,...values);
+    if(!styles)return;
+    key='styles';
+    values=[styles];
+  }
   if (bridge.send(scope, key, ...values))
     dispatch({ type: "request", scope, key, value:values[0] });
   else dispatch({ type: "unavailable", scope });
@@ -804,9 +830,9 @@ document.addEventListener("keydown",event=>{
   }
 });
 content.addEventListener("input", (event) => {
-  if(event.target.matches('[data-island-hover-delay]')){
+  if(event.target.matches('[data-island-hover-delay],[data-island-idle-edge]')){
     if(event.target.disabled||event.target.getAttribute('aria-disabled')==='true')syncIslandControls(content,state);
-    else previewIslandHoverDelay(event.target,event.target.valueAsNumber);
+    else previewIslandRange(event.target,event.target.valueAsNumber);
     return;
   }
   if(componentCommands.input(event.target))return;
@@ -828,11 +854,12 @@ content.addEventListener("change", (event) => {
     if(edge!==(state.dock.edge??'bottom'))request('dock','edge',edge);
     return;
   }
-  if(event.target.matches('[data-island-hover-delay]')){
+  if(event.target.matches('[data-island-hover-delay],[data-island-idle-edge]')){
     const slider=event.target,value=slider.valueAsNumber;
-    if(slider.disabled||slider.getAttribute('aria-disabled')==='true'||!validIslandHoverDelay(value)){syncIslandControls(content,state);return;}
-    if(value!==(state.dynamicIsland.hoverDelayMs??300)){
-      slider.dataset.submitted=String(value);request('dynamicIsland','hoverDelayMs',value);
+    if(slider.disabled||slider.getAttribute('aria-disabled')==='true'||!previewIslandRange(slider,value)){syncIslandControls(content,state);return;}
+    const key=slider.hasAttribute('data-island-idle-edge')?'idleEdgePx':'hoverDelayMs';
+    if(value!==state.dynamicIsland[key]){
+      slider.dataset.submitted=String(value);request('dynamicIsland',key,value);
     }
     return;
   }
@@ -866,7 +893,11 @@ content.addEventListener(
 document.addEventListener("visibilitychange", updateVisibility);
 window.addEventListener("focus", dailyUpdateReminder.tryShow);
 const unsubscribe = bridge.subscribe((message) => {
+  if(!state.wallpaperEnabled && message.type.startsWith("wallpaper-"))return;
   interactionMotion.capture();
+  if(message.type==='agent-reminders-state'||message.type==='agent-reminders-changed'){
+    agentReminders.receive(message);return;
+  }
   if(message.type==='island-tools-state') {
     state={...state,islandTools:message,islandToolsStatus:message.error?'error':'ready'};
     islandTools.receive(message);return;
@@ -976,7 +1007,9 @@ const unsubscribe = bridge.subscribe((message) => {
     tab = isIsland ? (showIslandNotifications ? 'notifications' : 'home') : message.page==="todayTodo" ? "todo" : message.page==="dock" ? "dock" : "settings";
     if(showIslandStyle)state={...state,islandStyleWidget:message.section};
     if (state.view !== message.page) {
-      state = {...state, view:message.page, history:["icons","taskbar","minimize","radial","dock","dynamicIsland"].includes(message.page)?["home","desktopBeauty"]:["home","desktopBeauty","widgets"]};
+      const history=state.wallpaperEnabled ? ["home","desktopBeauty"] : ["desktopBeauty"];
+      if(!["icons","taskbar","minimize","radial","dock","dynamicIsland"].includes(message.page))history.push("widgets");
+      state = {...state, view:message.page, history};
     }
     render();
     if(showIslandNotifications)sendIslandNotificationCommand({version:1,scope:'island-notifications',action:'snapshot'});
@@ -992,7 +1025,7 @@ const unsubscribe = bridge.subscribe((message) => {
   } else dispatch({ type: "host", message });
 });
 window.addEventListener("beforeunload", () => {
-  islandTools.dispose();glass.dispose();
+  agentReminders.dispose();islandTools.dispose();glass.dispose();
   clearTimeout(islandNotificationTimeout);unmountIslandNotifications();
   interactionMotion.dispose();
   wallpaperPreloader.dispose();rememberedHomeView=null;

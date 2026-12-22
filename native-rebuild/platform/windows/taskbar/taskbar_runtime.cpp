@@ -45,7 +45,7 @@ struct TaskbarRuntime::Impl {
         const auto nextState = controller->Snapshot();
         taskbar::TransparencyStatus transparency;
         if (nextState.preferences.enabled && nextState.preferences.transparentTaskbar) {
-            if (nextState.mode == taskbar::Mode::Classic) {
+            if (nextState.mode == taskbar::Mode::Classic && !nextState.preferences.styles.enabled) {
                 transparency.effectStatus = nextState.running && nextState.error == taskbar::Error::None ? "applied" : "pending";
                 transparency.stage = "classic-accent";
                 transparency.taskbarType = "classic";
@@ -126,10 +126,11 @@ struct TaskbarRuntime::Impl {
         bool settle = false;
         for (;;) {
             std::optional<taskbar::Preferences> request;
-            bool stop = false, demand = false, reveal = false;
+            bool stop = false, demand = false, reveal = false, reset = false;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 stop = stopped; request = pending; pending.reset();
+                reset = resetRequested; resetRequested = false;
                 if (pendingDemand) { demandValue = *pendingDemand; pendingDemand.reset(); }
                 demand = demandValue;
                 if (revealUntil && GetTickCount64() >= revealUntil) {
@@ -175,6 +176,7 @@ struct TaskbarRuntime::Impl {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (stopped || pending || pendingDemand) continue;
             }
+            if (reset && ok && port->CoreAlive()) port->ResetDynamicState();
             const std::optional<taskbar::Error> watchError = watchFailed && ok && wantsActive
                 ? std::optional<taskbar::Error>{taskbar::Error::Watch} : std::nullopt;
             Publish(false, watchError);
@@ -207,7 +209,7 @@ struct TaskbarRuntime::Impl {
                 // event (TranslucentTB blocks it with an Explorer hook). Keep the
                 // classic accent maintained, as the 1.0.1 helper did.
                 if (state.running && state.mode == taskbar::Mode::Classic && state.preferences.enabled &&
-                    state.preferences.transparentTaskbar)
+                    state.preferences.transparentTaskbar && !state.preferences.styles.enabled)
                     due = GetTickCount64() + ClassicMaintainMs;
                 if (state.running && state.preferences.enabled && state.preferences.autoHideTaskbar &&
                     state.preferences.hideBehavior == taskbar::HideBehavior::FullyHidden)
@@ -285,7 +287,7 @@ struct TaskbarRuntime::Impl {
     std::optional<taskbar::Preferences> pending;
     std::optional<taskbar::Preferences> accepted;
     std::optional<bool> pendingDemand;
-    bool demandValue = false;
+    bool demandValue = false, resetRequested = false;
     ULONGLONG revealUntil = 0;
     std::thread worker;
     HANDLE requestEvent = nullptr;
@@ -306,6 +308,12 @@ bool TaskbarRuntime::Restore() {
 }
 bool TaskbarRuntime::RequireAutoHide(bool value) { return impl_->Start({}, value); }
 bool TaskbarRuntime::RevealForTray(unsigned milliseconds) { return milliseconds && impl_->Start({}, {}, milliseconds); }
+bool TaskbarRuntime::ResetDynamicState() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->stopped || !impl_->status.CanResetDynamicState()) return false;
+    impl_->resetRequested = true;
+    return SetEvent(impl_->requestEvent) != FALSE;
+}
 bool TaskbarRuntime::Shutdown() { return impl_->Shutdown(); }
 TaskbarRuntimeStatus TaskbarRuntime::Snapshot() const { return impl_->Snapshot(); }
 }  // namespace lume::platform::windows

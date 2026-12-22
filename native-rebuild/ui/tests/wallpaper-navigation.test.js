@@ -1,7 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createWallpaperScrollMemory} from "../wallpaper-navigation.js";
-import {initialState} from "../state.js";
+import {initialState,reduce} from "../state.js";
+import {catalog,search} from "../pages.js";
+
+test("turning off wallpapers clears stale navigation and keeps desktop search available",()=>{
+  let state=initialState();
+  assert.equal(state.view,"home");
+  for(const view of ["wallpaperLocal","wallpaperDetail","applicationSettings"])
+    state=reduce(state,{type:"navigate",view});
+  state.wallpaper.library=[{id:"example",title:"Example wallpaper"}];
+  state=reduce(state,{type:"wallpaper-enabled",enabled:false});
+  assert.equal(state.view,"applicationSettings");
+  assert.deepEqual(state.wallpaper.library,[]);
+  state=reduce(state,{type:"back"});
+  assert.equal(state.view,initialState(false).view);
+  assert.equal(state.view,"desktopBeauty");
+  assert.doesNotMatch(catalog(state,false),/data-view="wallpaper/);
+  assert.match(catalog(state,false),/SearchInput/);
+  assert.doesNotMatch(search({...state,query:"Example"}),/Example wallpaper/);
+  for(const view of ["home","wallpaperOfficial","wallpaperLocal","wallpaperDetail"])
+    assert.equal(reduce(state,{type:"navigate",view}),state);
+  state=reduce(state,{type:"wallpaper-enabled",enabled:true});
+  assert.match(catalog(state,false),/data-view="wallpaperLocal"/);
+  assert.equal(reduce(state,{type:"navigate",view:"home"}).view,"home");
+});
 
 function fixture() {
   const grid={scrollTop:0};

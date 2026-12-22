@@ -37,7 +37,7 @@ bool WallpaperExternalApplicationForegroundNative(HWND activeWindow);
 bool WallpaperForegroundApplicationEligible(bool visible,bool iconic,bool sameProcess,bool shellSurface,DWORD exStyle);
 }
 struct WallpaperSessionOptions {
-    // Required library root; verification callers must supply an isolated fixture root.
+    // Required when enabled. Verification callers supply an isolated fixture root.
     std::string root;
     std::wstring executable;
     bool verification=false;
@@ -70,6 +70,7 @@ struct WallpaperSessionOptions {
         const std::function<void(const lume::wallpaper::CatalogResult&)>&)> verificationCatalogFetch;
     // Isolated cleanup fixtures supply Windows' wallpaper references without changing them.
     std::function<std::optional<std::vector<std::wstring>>()> verificationSystemWallpaperPaths;
+    bool enabled=true;
 };
 class WallpaperSession final {
 public:
@@ -79,6 +80,8 @@ public:
     WallpaperSession(const WallpaperSession&)=delete;
     WallpaperSession& operator=(const WallpaperSession&)=delete;
     bool Restore();
+    // UI thread, after the settings worker has committed the new preference.
+    void SetEnabled(bool enabled,std::string root={});
     // Call from a background settings worker, not the UI/actor thread.
     // An actor-confirmed unchanged policy need not wait for restored players.
     // Actual changes stay ordered: queued work expires after 2s, started work

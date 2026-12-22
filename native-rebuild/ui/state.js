@@ -9,8 +9,19 @@ const emptyWallpaperEngagement = (revision = -1) => ({
 const leavingWallpaperEngagement = (state,view) => state.view==="wallpaperDetail" && view!=="wallpaperDetail"
   ? emptyWallpaperEngagement(state.wallpaperEngagement.revision) : state.wallpaperEngagement;
 
-export const initialState = () => ({
-  view: "home",
+const wallpaperViews = ["home", "wallpaperLocal", "wallpaperOfficial", "wallpaperDetail"];
+const initialWallpapers = () => ({
+  wallpaper:{revision:-1,status:"idle",error:"",loadStatus:"fresh",playerAvailable:false,
+    catalogStatus:"idle",catalogError:"",catalog:[],library:[],likedIds:[],displays:[],
+    download:{id:"",status:"idle",received:0,total:0,error:""},downloadQueue:[],pauseFullscreen:false},
+  wallpaperStatus:"loading",wallpaperRequestRevision:null,wallpaperCatalogRequested:false,
+  wallpaperEngagement:emptyWallpaperEngagement(),
+  wallpaperBrowse:{local:{kind:"all",query:"",page:1},official:{kind:"video",query:"",page:1}},
+  wallpaperSelection:null,wallpaperDisplay:"",wallpaperSearchPage:1,wallpaperPanel:null,wallpaperApplyTarget:"display",
+});
+export const initialState = (wallpaperEnabled = true) => ({
+  wallpaperEnabled,
+  view: wallpaperEnabled ? "home" : "desktopBeauty",
   history: [],
   slide: 0,
   query: "",
@@ -68,14 +79,8 @@ export const initialState = () => ({
   dock:{enabled:false,running:false,material:"liquid-glass",reflection:false,...dockReflectionDefaults,screen:1,screenCount:1,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:dockAnimationDurationDefault,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,showNotificationArea:true,summonEnabled:false,summonMode:dockSummonModeDefault,summonShortcutCode:dockSummonShortcutDefault,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:0,added:0},
   dockStatus:"loading",dockError:"",dockLoadStatus:"fresh",dockMaterialStatus:"inactive",
   ...initialIslandState(),
-  wallpaper:{revision:-1,status:"idle",error:"",loadStatus:"fresh",playerAvailable:false,
-    catalogStatus:"idle",catalogError:"",catalog:[],library:[],likedIds:[],displays:[],
-    download:{id:"",status:"idle",received:0,total:0,error:""},downloadQueue:[],pauseFullscreen:false},
-  wallpaperStatus:"loading",wallpaperRequestRevision:null,wallpaperCatalogRequested:false,
-  wallpaperEngagement:emptyWallpaperEngagement(),
+  ...initialWallpapers(),
   wallpaperAccount:{revision:-1,status:"signed-out",id:""},
-  wallpaperBrowse:{local:{kind:"all",query:"",page:1},official:{kind:"video",query:"",page:1}},
-  wallpaperSelection:null,wallpaperDisplay:"",wallpaperSearchPage:1,wallpaperPanel:null,wallpaperApplyTarget:"display",
   status: "loading",
   visible: true,
   fullscreen: false,
@@ -118,6 +123,12 @@ export function reduce(state, event) {
   const featureState=reduceIslandState(state,event) ?? reduceSystemFeatureState(state,event);
   if(featureState!==undefined)return featureState;
   switch (event.type) {
+    case "wallpaper-enabled":
+      if (event.enabled === state.wallpaperEnabled) return state;
+      if (event.enabled) return {...state, wallpaperEnabled:true};
+      return {...state,...initialWallpapers(),wallpaperEnabled:false,slide:0,
+        view:wallpaperViews.includes(state.view) ? "desktopBeauty" : state.view,
+        history:state.history.filter(view=>!wallpaperViews.includes(view))};
     case "wallpaper-catalog-requested":
       return {...state,wallpaperCatalogRequested:true};
     case "wallpaper-select":
@@ -152,6 +163,7 @@ export function reduce(state, event) {
       return {...state,wallpaperBrowse:{...state.wallpaperBrowse,[key]:{...state.wallpaperBrowse[key],page:event.page}}};
     }
     case "navigate":
+      if(!state.wallpaperEnabled && wallpaperViews.includes(event.view))return state;
       if(event.view==="musicDesktop"&&state.view==="musicDesktop")return state;
       return views.includes(event.view)
         ? {
@@ -165,7 +177,7 @@ export function reduce(state, event) {
         : state;
     case "back":
       {
-        const view=state.history.at(-1) || "home";
+        const view=state.history.at(-1) || (state.wallpaperEnabled ? "home" : "desktopBeauty");
         return {
         ...state,
         view,

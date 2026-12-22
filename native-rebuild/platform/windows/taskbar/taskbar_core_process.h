@@ -51,6 +51,7 @@ public:
     ~TaskbarCoreProcess();
     taskbar::Error Start(bool recovery = false);
     void ResetFailure();
+    bool ResetDynamicState() const;
     taskbar::Error Stop(bool recoverPreviousProcess);
     bool Alive() const;
     bool Ready() const;

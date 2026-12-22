@@ -47,10 +47,10 @@ function installFixture({island,settings,language}) {
         if(pending!==null)throw new Error('Duplicate island setting request while saving');
         const [, , key, value]=command.split('|');
         pending={key,value:value==='true'};
-      } else if(typeof command==='string'&&/^v1\|dynamicIsland\|(hoverDelayMs|animationSpeed|bounce)\|[^|]+$/.test(command)) {
+      } else if(typeof command==='string'&&/^v1\|dynamicIsland\|(idleEdgePx|hoverDelayMs|animationSpeed|bounce)\|[^|]+$/.test(command)) {
         if(pending!==null)throw new Error('Duplicate animation request while saving');
         const [, , key, value]=command.split('|');
-        pending={key,value:key==='hoverDelayMs'?Number(value):value};
+        pending={key,value:['idleEdgePx','hoverDelayMs'].includes(key)?Number(value):value};
       } else if(command?.scope==='app-settings'&&command.action==='snapshot') {
         queueMicrotask(()=>receive({...settings,language,revision:++revision}));
       }
@@ -326,7 +326,7 @@ test('real settings entry: display, expansion and animation settings follow nati
   t.diagnostic(`Screenshots and layout evidence: ${harness.output}`);
 });
 
-test('real settings entry: playback popup waits for native confirmation and preserves focus',{
+test('real settings entry: idle edge and playback popup wait for native confirmation and preserve focus',{
   skip:process.env.LUME_UI_BROWSER_TESTS!=='1',timeout:30000,
 },async t=>{
   const output=fileURLToPath(new URL('../../../build-artifacts/island-auto-popup/browser',import.meta.url));
@@ -340,6 +340,19 @@ test('real settings entry: playback popup waits for native confirmation and pres
         await page.goto(harness.origin);
         await page.locator('[data-island-screen-options]').waitFor();
         await page.locator('[data-tab="settings"]').click();
+        const edge=page.locator('[data-island-idle-edge]');
+        assert.equal(await edge.inputValue(),'6');
+        await edge.press('Home');
+        assert.equal(await edge.getAttribute('aria-valuetext'),'0 px');
+        assert.equal(await edge.getAttribute('aria-disabled'),'true');
+        await page.evaluate(()=>window.islandScreensFixture.reply());
+        assert.equal(await edge.inputValue(),'0');
+        await page.screenshot({path:path.join(output,`edge-${language}.png`)});
+        await edge.press('End');
+        assert.equal(await edge.inputValue(),'20');
+        await page.evaluate(()=>window.islandScreensFixture.reply(true));
+        assert.equal(await edge.inputValue(),'0');
+        assert.ok(await edge.evaluate(element=>element.closest('.setting-range').scrollWidth<=element.closest('.setting-range').clientWidth+1));
         const popup=page.getByRole('switch',{name:language==='zh-CN'?'播放弹出':'Pop up on playback',exact:true});
         const commands=()=>page.evaluate(()=>window.islandScreensFixture.commands.filter(
           command=>typeof command==='string'&&command.startsWith('v1|dynamicIsland|autoPopupEnabled|')));

@@ -34,6 +34,7 @@ function installNativeFixture(initialSettings={}) {
     diagnostics(fields={}) {diagnostic={...diagnostic,...fields,revision:diagnostic.revision+1};receive(diagnostic);},
     setAvatar(avatarUrl) {account={...account,revision:account.revision+1,profile:{...account.profile,avatarUrl}};receive(account);},
     settingsSnapshot(fields={}) {settings={...settings,...fields,revision:settings.revision+1};receive(settings);},
+    wallpaperSnapshot(fields={}) {receive({...wallpaper,...fields,revision:++wallpaper.revision});},
     accountSnapshot(fields={}) {account={...account,...fields,revision:account.revision+1};receive(account);}};
   window.chrome={webview:{
     addEventListener(type,listener) {if(type==='message')listeners.add(listener);},
@@ -73,6 +74,69 @@ let browser;
 const results=[],errors=[],remoteRequests=[];
 try {
   browser=await chromium.launch({headless:true,channel:'msedge'});
+  for(const language of ['zh-CN','en']) {
+    const page=await browser.newPage({viewport:{width:1060,height:720},reducedMotion:'reduce'});
+    page.setDefaultTimeout(5000);
+    page.on('pageerror',e=>errors.push(e.message));
+    const covers=[];
+    await page.route('https://**',route=>{covers.push(route.request().url());return route.abort();});
+    await page.addInitScript(()=>localStorage.setItem('lume.home.hero',JSON.stringify({
+      id:'cached',url:'https://static.lumedesktop.com/disabled-cover.jpg'})));
+    await page.addInitScript(installNativeFixture,{language,wallpaperEnabled:false});
+    await page.goto(`http://127.0.0.1:${server.address().port}/#desktopBeauty`);
+    await page.waitForFunction(()=>harness.commands.includes('v1|ready'));
+    assert.equal(await page.locator('.styles-home h1').textContent(),language==='en'?'Desktop styles':'桌面美化');
+    assert.equal(await page.locator('.HomeHero,.HomeModuleTabs').count(),0);
+    await page.screenshot({path:path.join(output,`styles-home-${language}.png`)});
+    await page.locator('.SearchInput').fill(language==='en'?'clock':'时钟');
+    await page.locator('.SearchInput').press('Enter');
+    await page.locator('.SearchResultsLayout').waitFor();
+    assert.doesNotMatch(await page.locator('.availability').textContent(),/壁纸|wallpaper/i);
+    assert.equal(await page.evaluate(()=>harness.commands.some(c=>c?.scope==='wallpaper')),false);
+    assert.deepEqual(covers,[]);
+    await page.locator('[data-titlebar-settings]').click();
+    const toggle=page.locator('[data-setting="wallpaperEnabled"]');
+    const wallpapers=page.getByRole('button',{name:language==='en'?'Wallpapers':'壁纸设置',exact:true});
+    const folder=page.locator('[data-settings-path="wallpaper"]');
+    assert.equal(await page.locator('[data-settings-panel="general"] [data-setting="wallpaperEnabled"]').count(),0);
+    await wallpapers.click();
+    assert.equal(await page.locator('[data-settings-heading]').textContent(),language==='en'?'Wallpapers':'壁纸设置');
+    assert.equal(await toggle.isChecked(),false);
+    assert.equal(await folder.isVisible(),false);
+    const options=page.locator('#wallpaper-options');
+    assert.equal(await options.isVisible(),false);
+    await page.screenshot({path:path.join(output,`wallpapers-off-${language}.png`)});
+    await toggle.click();
+    assert.ok(await page.evaluate(()=>harness.commands.some(c=>c.action==='wallpaperEnabled'&&c.value===true)));
+    await page.evaluate(()=>harness.settingsSnapshot({error:'preferences-save'}));
+    assert.equal(await toggle.isChecked(),false,'a failed save keeps wallpapers disabled');
+    assert.equal(await options.isVisible(),false);
+    await toggle.click();
+    await page.evaluate(()=>harness.settingsSnapshot({wallpaperEnabled:true,error:''}));
+    assert.equal(await options.locator('[data-performance-setting]').count(),8);
+    assert.equal(await folder.isVisible(),true);
+    await page.screenshot({path:path.join(output,`wallpapers-on-${language}.png`)});
+    await page.evaluate(()=>harness.settingsSnapshot({wallpaperEnabled:false}));
+    assert.equal(await toggle.isVisible(),true);
+    assert.equal(await options.isVisible(),false);
+    await page.evaluate(()=>harness.settingsSnapshot({wallpaperEnabled:true}));
+    await page.locator('[data-settings-back]').click();
+    await page.locator('.SearchResultsLayout [data-action="back"]').click();
+    await page.evaluate(()=>{
+      const url='https://lume-wallpaper.local/imported.png';
+      harness.wallpaperSnapshot({library:[{id:'local',title:'Local art',kind:'image',thumbnail:url,url,bytes:2048,missing:false}]});
+    });
+    await page.locator('[data-view="wallpaperLocal"]').click();
+    await page.locator('.wallpaper-card[data-wallpaper-id="local"]').click();
+    await page.locator('[data-wallpaper-panel="settings"]').click();
+    await page.locator('[data-wallpaper-action="preferences"]').click();
+    assert.equal(await toggle.isVisible(),true,'the wallpaper sidebar opens the same global settings');
+    await toggle.click();
+    await page.evaluate(()=>harness.settingsSnapshot({wallpaperEnabled:false}));
+    await page.locator('[data-settings-back]').click();
+    await page.locator('.styles-home h1').waitFor();
+    await page.close();
+  }
   for(const viewport of [{width:1536,height:864},{width:1280,height:720},{width:960,height:540},{width:800,height:600},{width:680,height:864}]) {
     // Exercise settings state deterministically; shared transitions have their own real-browser suite.
     const page=await browser.newPage({viewport,reducedMotion:'reduce'});
@@ -113,7 +177,7 @@ try {
       profile:{id:'test-user',displayName:'测试用户',avatarUrl:'',vip:true,vipExpiresAt:'2030-01-01T00:00:00Z'}}));
     assert.deepEqual(await page.locator('link[rel="stylesheet"]').evaluateAll(links=>links.map(link=>link.getAttribute('href'))),
       ['reference.css','titlebar.css','app.css','clock.css','calendar.css','radial.css','settings-frame.css','dynamic-island.css',
-        'island-notifications.css','island-tools.css','todo-board.css','lume-icons.css','application-settings.css','music.css','interaction-motion.css','settings-choice.css','theme.css']);
+        'island-notifications.css','island-tools.css','agent-reminders.css','todo-board.css','lume-icons.css','application-settings.css','music.css','interaction-motion.css','settings-choice.css','theme.css']);
     await page.locator('[data-titlebar-settings]').click();
     const updateReminders=page.getByRole('switch',{name:'更新提醒'});
     assert.equal(await updateReminders.isChecked(),true,'旧快照默认开启更新提醒');
@@ -126,7 +190,7 @@ try {
     await page.evaluate(()=>harness.settingsSnapshot({gamePrograms:['C:/Games/Example.exe']}));
     assert.equal(await page.locator('[data-game-settings]').count(),0);
     await page.locator('[data-settings-section="performance"]').click();
-    assert.equal(await page.locator('[data-performance-setting="fullscreenBehavior"]').isVisible(),true);
+    assert.equal(await page.locator('[data-performance-setting="fullscreenBehavior"] + [role="combobox"]').isVisible(),true);
     await page.locator('[data-settings-section="general"]').click();
     await page.evaluate(()=>harness.settingsSnapshot({gamePrograms:[]}));
     for(const section of ['general','user',...(DIAGNOSTICS_ENABLED?['diagnostics']:[]),'support','about']) {
@@ -146,7 +210,7 @@ try {
       assert.equal(back.width,46);assert.equal(back.height,35);assert.equal(back.y,0);
       if(section==='general') {
         const surface=await page.locator(`[data-settings-panel="${section}"]`).evaluate(panel=>({
-          descriptions:panel.querySelectorAll('.application-settings__description').length,
+          descriptions:panel.querySelectorAll('.application-settings__description:not(.application-settings__directory-note)').length,
           cards:[...panel.querySelectorAll('.application-settings__field')].map(card=>{
             const box=card.getBoundingClientRect(),style=getComputedStyle(card);
             return {width:box.width,radius:parseFloat(style.borderRadius),background:style.backgroundColor};
@@ -156,8 +220,8 @@ try {
             const box=control.getBoundingClientRect();return {width:box.width,height:box.height};
           }),
         }));
-        assert.equal(surface.descriptions,0,'general omits the explanatory small text');
-        assert.equal(surface.cards.length,7);
+        assert.equal(surface.descriptions,0,'wallpaper descriptions belong in the wallpaper section');
+        assert.equal(surface.cards.length,5);
         for(const card of surface.cards){assert.ok(Math.abs(card.width-surface.width)<1);assert.equal(card.radius,viewport.width<=820?22:26);assert.equal(card.background,'rgb(25, 27, 32)');}
         for(const control of surface.switches){assert.equal(control.width,34);assert.equal(control.height,20);}
         geometry.surface=surface;
@@ -318,7 +382,7 @@ try {
   assert.equal(await restored.locator('[data-settings-heading]').textContent(),'General');
   await restored.locator('[data-settings-section="performance"]').click();
   assert.equal(await restored.locator('[data-performance-setting="fullscreenBehavior"]').inputValue(),'ignore');
-  assert.match(await restored.locator('[data-settings-message]').textContent(),/performance settings/i);
+  assert.match(await restored.locator('[data-settings-message]').textContent(),/wallpaper playback settings/i);
   await restored.screenshot({path:path.join(output,'960-en-restored-error.png')});
   await restored.close();
   const fixedTheme=await browser.newPage({viewport:{width:1280,height:720},reducedMotion:'reduce',colorScheme:'light'});

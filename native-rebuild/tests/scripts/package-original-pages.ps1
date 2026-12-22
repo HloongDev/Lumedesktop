@@ -259,7 +259,7 @@ foreach ($entry in (Get-Content -LiteralPath (Join-Path $packageRoot 'acceptance
     $probeHashes[$entry.target] = $entry.sha256
 }
 New-Item -ItemType Directory -Force -Path $stage, $outputRoot, $extractRoot, (Split-Path $output -Parent) | Out-Null
-$products = @('LumeLauncher.exe', 'LumeShell.exe', 'LumeIconHost.exe', 'LumeGlass.dll', 'LumeGlass.NOTICE',
+$products = @('LumeLauncher.exe', 'LumeShell.exe', 'LumeNotify.exe', 'LumeIconHost.exe', 'LumeGlass.dll', 'LumeGlass.NOTICE',
   'WebView2Loader.dll', 'WebView2-LICENSE.txt', 'WebView2-NOTICE.txt',
   'LumeMinimizeHost32.exe', 'LumeMinimizeHost64.exe', 'LumeMinimizeHook32.dll', 'LumeMinimizeHook64.dll',
   'LumeMinimize.NOTICE.md', 'LumeMinimize.SOURCES.md')
@@ -405,6 +405,17 @@ foreach ($relative in $taskbarFiles) {
         (Get-FileHash -LiteralPath $builtFile).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
         throw "Stale pinned taskbar payload: $relative"
     }
+    $destination = Join-Path $stage ('taskbar-runtime/' + $relative)
+    New-Item -ItemType Directory -Force -Path (Split-Path $destination -Parent) | Out-Null
+    Copy-Item -LiteralPath $builtFile -Destination $destination
+}
+foreach ($line in Get-Content -LiteralPath (Join-Path $releaseRoot 'taskbar-portable.txt')) {
+    if ($line -notmatch '^([0-9A-F]{64}) \*(portable/(?:x64|arm64)/(?:Assets/)?[\w.-]+\.(?:exe|dll|pri|jpeg))$') {
+        throw "Invalid portable taskbar manifest entry: $line"
+    }
+    $hash, $relative = $Matches[1], $Matches[2]
+    $builtFile = Join-Path $releaseRoot ('taskbar-runtime/' + $relative)
+    if ((Get-FileHash -LiteralPath $builtFile).Hash -ne $hash) { throw "Stale TranslucentTB file: $relative" }
     $destination = Join-Path $stage ('taskbar-runtime/' + $relative)
     New-Item -ItemType Directory -Force -Path (Split-Path $destination -Parent) | Out-Null
     Copy-Item -LiteralPath $builtFile -Destination $destination

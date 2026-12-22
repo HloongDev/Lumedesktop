@@ -1,5 +1,7 @@
 #include "apps/shell/dynamic_island_session.h"
 #include "platform/windows/dynamic_island/island_window.h"
+#include "platform/windows/dynamic_island/island_idle_edge.h"
+#include "platform/windows/lume_window_ids.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/dynamic_island/island_preview.h"
 #include "platform/windows/dynamic_island/notification_icon.h"
@@ -154,6 +156,102 @@ void AutoPopupScenario() {
     }
     CoUninitialize();
     std::cout<<"PASS native media automatic popup, live toggle, and manual expansion\n";
+}
+void IdleEdgeScenario(){
+    using namespace platform::windows;
+    Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"initialize idle edge fixture COM");
+    {
+        Files files;shell::DynamicIslandSessionOptions options;options.preferencesPath="edge.json";
+        const auto command=[](int px){return ui::ParsePageCommand(L"v1|dynamicIsland|idleEdgePx|"+std::to_wstring(px));};
+        for(const auto& raw:{R"({"version":1})",R"({"version":1,"idleEdgePx":-1})",R"({"version":1,"idleEdgePx":21})",
+            R"({"version":1,"idleEdgePx":"0"})",R"({"version":1,"idleEdgePx":3.5})",R"({"version":1,"idleEdgePx":18446744073709551615})"}){
+            files.values["edge-display.json"]=raw;
+            shell::DynamicIslandSession session(GetModuleHandleW(nullptr),options,&files);
+            Check(session.Restore()&&State(session)["idleEdgePx"]==6&&files.values["edge-display.json"]==raw,
+                "missing or invalid idle edge leaves the old file untouched and uses six");
+        }
+        {
+            shell::DynamicIslandSession session(GetModuleHandleW(nullptr),options,&files);
+            Check(session.Restore()&&session.HandlePage(command(0))&&State(session)["idleEdgePx"]==0,"zero edge saves");
+            files.fail=true;
+            session.HandlePage(command(20));
+            Check(State(session)["error"]=="save"&&State(session)["idleEdgePx"]==0,"failed edge save rolls back");
+            files.fail=false;
+        }
+        shell::DynamicIslandSession restored(GetModuleHandleW(nullptr),options,&files);
+        Check(restored.Restore()&&State(restored)["idleEdgePx"]==0,"zero survives restart");
+        restored.HandlePage(PageCommand::IslandReset);
+        Check(State(restored)["idleEdgePx"]==6,"reset restores six");
+    }
+    {
+        island_edge::Dwell dwell;
+        const RECT edge{-1010,-640,-910,-636};
+        Check(!dwell.Update(edge,POINT{-920,-640},0)&&!dwell.Update(edge,POINT{-920,-640},199)&&
+              !dwell.Update(edge,POINT{-910,-640},200)&&!dwell.Update(edge,POINT{-920,-640},250)&&
+              dwell.Update(edge,POINT{-920,-639},450)&&!dwell.Update(edge,{},451),
+              "negative screen coordinates, exclusive right edge, uninterrupted dwell and drag cancellation");
+        static std::optional<POINT> pointer;
+        island_edge::readPointer=[](){return pointer;};
+        window_layer::Context context;
+        window_layer::contextReader=[&]{return context;};
+        widget::Preferences prefs;prefs.enabled=true;
+        IslandDisplay display;display.topmost=true;
+        IslandWindow window(GetModuleHandleW(nullptr),{},[]{return true;});
+        Check(window.Start(prefs,display),"start idle edge fixture");
+        const auto hwnd=window.Handle();
+        MONITORINFO monitor{sizeof(monitor)};
+        Check(GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTOPRIMARY),&monitor)!=FALSE,"read idle edge screen");
+        Pump(3250);window.Settle();
+        for(const unsigned size:{6u,1u,20u,0u}){
+            display.idleEdgePx=size;
+            Check(window.SetDisplay(display),"apply idle edge live");window.Settle();
+            RECT bounds{};GetWindowRect(hwnd,&bounds);
+            if(size)Check(window.Shown()&&bounds.bottom==monitor.rcMonitor.top+IslandPx(static_cast<int>(size),static_cast<int>(GetDpiForWindow(hwnd))),
+                "edge follows actual DPI and island scale");
+        }
+        Check(!window.Shown()&&!IsWindowVisible(hwnd),"zero hides the native HWND");
+        const POINT center{monitor.rcWork.left+(monitor.rcWork.right-monitor.rcWork.left)/2,monitor.rcMonitor.top};
+        pointer=center;Pump(140);pointer.reset();Pump(300);
+        Check(!window.Shown(),"crossing the top quickly does not wake");
+        window_layer::balancedIdle=true;
+        pointer=center;Pump(350);
+        Check(!window.Shown(),"balanced game mode pauses the edge timer");
+        window_layer::balancedIdle=false;
+        pointer.reset();SendMessageW(hwnd,WM_TIMER,1,0);
+        context.fullscreen={monitor.rcMonitor};
+        pointer=center;Pump(450);
+        Check(!window.Shown()&&!window.ShowNotification({"blocked",L"Blocked",L"",{}}),"fullscreen blocks hover and notices");
+        context={};SendMessageW(hwnd,WM_TIMER,1,0);Pump(480);window.Settle();
+        Check(window.Shown()&&IsWindowVisible(hwnd)&&!window.Expanded(),"dwell wakes the compact island");
+        SendMessageW(hwnd,WM_MOUSEMOVE,0,MAKELPARAM(30,10));
+        SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
+        Pump(1450);window.Settle();
+        Check(window.Shown(),"a moving capsule crossing the stationary pointer does not cause a hide loop");
+        pointer.reset();Pump(1500);window.Settle();
+        Check(!window.Shown(),"leaving the reveal area returns to zero");
+        IslandNotification notice{"edge-test",L"Water",L"Take a break",{}};
+        notice.durationMs=1000;
+        Check(window.ShowNotification(notice)&&window.Shown(),"notification wakes a fully hidden island");
+        Pump(3000);
+        Check(!IsWindowVisible(hwnd)&&!window.Shown(),"after a notice the real spring settles fully hidden");
+        // Private desktops may have no capturable frames. The real material
+        // lease must still be attached on wake and released when tucked.
+        for(const auto material:{IslandMaterial::Liquid,IslandMaterial::Frosted}){
+            display.material=material;
+            Check(window.SetDisplay(display),"activate the selected glass material");window.Settle();
+            Check(GetPropW(hwnd,window_ids::GlassOwnerProp)!=nullptr,"glass attached to the revealed island");
+            Pump(3250);window.Settle();Pump(100);
+            Check(!GetPropW(hwnd,window_ids::GlassOwnerProp)&&!IsWindowVisible(hwnd),"zero edge releases the glass lease");
+        }
+        display.autoHide=false;
+        Check(window.SetDisplay(display),"switch off auto-hide");window.Settle();
+        Check(window.Shown()&&IsWindowVisible(hwnd),"always visible ignores the retained zero edge");
+        window.Stop();
+        island_edge::readPointer=&island_edge::Pointer;
+        window_layer::contextReader={};
+    }
+    CoUninitialize();
+    std::cout<<"PASS idle edge, dwell, notification, fullscreen and persistence\n";
 }
 void CheckExpansionModes(){
     Files files;
@@ -2418,8 +2516,9 @@ void CheckRemoteMessageFeed(){
 int main(int argc,char** argv){
     const bool browserOnly=argc==2&&std::strcmp(argv[1],"--browser-overlay-only")==0;
     const bool autoPopupOnly=argc==2&&std::strcmp(argv[1],"--auto-popup-only")==0;
+    const bool edgeOnly=argc==2&&std::strcmp(argv[1],"--idle-edge-only")==0;
     const bool historyOnly=argc==2&&std::strcmp(argv[1],"--reminder-history-only")==0;
-    if(argc!=1&&!browserOnly&&!autoPopupOnly&&!historyOnly)return 2;
+    if(argc!=1&&!browserOnly&&!autoPopupOnly&&!historyOnly&&!edgeOnly)return 2;
     CheckRemoteMessageFeed();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto name=L"LumeIslandTest-"+std::to_wstring(GetCurrentProcessId());
@@ -2427,6 +2526,7 @@ int main(int argc,char** argv){
     std::thread runner([&]{Check(SetThreadDesktop(desktop)!=FALSE,"bind isolated desktop");
         Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;Check(Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok,"PNG encoder");
         if(browserOnly)BrowserOverlayScenario();
+        else if(edgeOnly)IdleEdgeScenario();
         else if(historyOnly)CheckReminderHistory();
         else {AutoPopupScenario();if(!autoPopupOnly)Scenario();}
         Gdiplus::GdiplusShutdown(token);});runner.join();

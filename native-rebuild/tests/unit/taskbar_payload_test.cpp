@@ -143,6 +143,25 @@ int main(int count, char** args) {
               "ARM64 staging carries native framework packages");
     Check(!fs::exists(arm64Executable.parent_path() / L"vcruntime140_1.dll"),
           "ARM64 dependency closure does not include an unused runtime");
+    for (const bool arm64 : {false, true}) {
+        fs::path client;
+        Check(StageTaskbarPayload(paths, arm64, cancelled, client, true) == lume::taskbar::Error::None &&
+              client.filename() == L"TranslucentTB.exe" && fs::is_regular_file(client) &&
+              !fs::exists(client.parent_path() / L"LumeTaskbarCore.exe"), "portable builds use separate verified caches");
+        const auto profile = client.parent_path() / L"settings.json";
+        lume::taskbar::Styles styles;
+        styles.enabled = true;
+        Check(WriteTaskbarStyles(client, styles, true) == lume::taskbar::Error::None, "write fullscreen configuration");
+        Check(nlohmann::json::parse(std::ifstream(profile))["visible_window_appearance"]["accent"] == "acrylic",
+              "F11 gets the fullscreen override");
+        Check(WriteTaskbarStyles(client, styles, false) == lume::taskbar::Error::None &&
+              nlohmann::json::parse(std::ifstream(profile))["visible_window_appearance"]["enabled"] == false,
+              "restore the regular window profile without restarting the engine");
+        const auto hooks = client.parent_path() / L"ExplorerHooks.dll";
+        { std::ofstream damage(hooks, std::ios::binary); damage << "damaged"; }
+        Check(StageTaskbarPayload(paths, arm64, cancelled, client, true) == lume::taskbar::Error::None &&
+              fs::file_size(hooks) > 7, "a damaged portable cache is repaired from a pinned source");
+    }
 #if defined(_M_ARM64) || defined(__aarch64__)
     CheckRuntimeLoader(arm64Executable.parent_path());
     CheckHeartbeatFileIdentity(arm64Executable.parent_path(), root / L"probe.json");

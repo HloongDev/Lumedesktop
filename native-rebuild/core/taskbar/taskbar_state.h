@@ -5,15 +5,36 @@
 
 namespace lume::taskbar {
 enum class HideBehavior { AutoHide, FullyHidden };
+struct Style {
+    std::string accent = "inherit";
+    std::string color = "#000000";
+    unsigned opacity = 0, blurRadius = 9;
+    bool showPeek = false, showLine = false;
+};
+inline bool operator==(const Style& a, const Style& b) {
+    return a.accent == b.accent && a.color == b.color && a.opacity == b.opacity &&
+           a.blurRadius == b.blurRadius && a.showPeek == b.showPeek && a.showLine == b.showLine;
+}
+struct Styles {
+    bool enabled = false;
+    Style desktop{"clear"}, visible, maximized{"acrylic", "#202020", 50}, fullscreen{"acrylic", "#202020", 50};
+    Style start, search, taskView, battery;
+};
+inline bool operator==(const Styles& a, const Styles& b) {
+    return a.enabled == b.enabled && a.desktop == b.desktop && a.visible == b.visible &&
+           a.maximized == b.maximized && a.fullscreen == b.fullscreen && a.start == b.start &&
+           a.search == b.search && a.taskView == b.taskView && a.battery == b.battery;
+}
 struct Preferences {
     bool enabled = false;
     bool transparentTaskbar = true;
     bool autoHideTaskbar = false;
     HideBehavior hideBehavior = HideBehavior::AutoHide;
+    Styles styles;
 };
 inline bool operator==(const Preferences& a, const Preferences& b) {
     return a.enabled == b.enabled && a.transparentTaskbar == b.transparentTaskbar &&
-           a.autoHideTaskbar == b.autoHideTaskbar && a.hideBehavior == b.hideBehavior;
+           a.autoHideTaskbar == b.autoHideTaskbar && a.hideBehavior == b.hideBehavior && a.styles == b.styles;
 }
 enum class Mode { Unknown, Classic, Windows11X64, Windows11Arm64 };
 enum class Error {

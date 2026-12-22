@@ -29,6 +29,7 @@ public:
     void ConfigureThreadWake(UINT message, std::function<void()> handler);
     // UI thread; callable before Run. Resizes around the current top-left.
     bool SetInterfaceScale(int percent);
+    void SetWallpaperEnabled(bool enabled, std::wstring mediaDirectory = {});
     void ConfigureWallpaper(WallpaperHandler handler,std::wstring mediaDirectory,
         WallpaperDropHandler dropHandler = {});
     void ConfigureMusicBackground(std::wstring mediaDirectory);
@@ -45,6 +46,7 @@ private:
     struct State;
     std::shared_ptr<State> state_;
     WallpaperHandler wallpaperHandler_;
+    bool wallpaperEnabled_ = true;
     WallpaperDropHandler wallpaperDropHandler_;
     MusicDropHandler musicDropHandler_;
     std::wstring wallpaperMediaDirectory_;

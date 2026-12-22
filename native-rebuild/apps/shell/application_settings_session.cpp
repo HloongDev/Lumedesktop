@@ -28,6 +28,7 @@ bool SavesPreferences(const Job& job) {
         job.command.action == ApplicationSettingsAction::InterfaceScale ||
         job.command.action == ApplicationSettingsAction::Autostart ||
         job.command.action == ApplicationSettingsAction::UpdateReminders ||
+        job.command.action == ApplicationSettingsAction::WallpaperEnabled ||
         job.command.action == ApplicationSettingsAction::ChooseDataDirectory ||
         job.command.action == ApplicationSettingsAction::SetWallpaperDirectory);
 }
@@ -128,8 +129,10 @@ struct ApplicationSettingsSession::Impl {
     std::function<std::string(const std::string&)> chooseDataDirectory;
     std::function<std::string(const std::string&, std::string&)> setDataDirectory;
     void RefreshPaths() {
-        wallpaperRoot = wallpaperResolver ? wallpaperResolver(snapshot.preferences.wallpaperDirectory)
-                                          : std::string{};
+        // Resolving the library may create directories or migrate an older installation.
+        const auto& prefs = snapshot.preferences;
+        wallpaperRoot = prefs.wallpaperEnabled && wallpaperResolver
+            ? wallpaperResolver(prefs.wallpaperDirectory) : std::string{};
     }
     Snapshot WithPaths(Snapshot value) const {
         value.dataDirectory = dataRoot;
@@ -326,6 +329,7 @@ struct ApplicationSettingsSession::Impl {
             service->SetPerformanceSettings(job.command.performanceSettings); break;
         case ApplicationSettingsAction::Autostart: service->SetAutostart(job.command.flag); break;
         case ApplicationSettingsAction::UpdateReminders: service->SetUpdateReminders(job.command.flag); break;
+        case ApplicationSettingsAction::WallpaperEnabled: service->SetWallpaperEnabled(job.command.flag); break;
         case ApplicationSettingsAction::SetWallpaperDirectory:
             service->SetWallpaperDirectory(job.command.directory); break;
         case ApplicationSettingsAction::InterfaceScale:
@@ -524,6 +528,7 @@ std::optional<std::wstring> ApplicationSettingsSession::HandlePage(const ui::App
     case ApplicationSettingsAction::PerformanceSettings:
     case ApplicationSettingsAction::Autostart:
     case ApplicationSettingsAction::UpdateReminders:
+    case ApplicationSettingsAction::WallpaperEnabled:
     case ApplicationSettingsAction::CheckUpdate:
     case ApplicationSettingsAction::DownloadUpdate:
     case ApplicationSettingsAction::InstallUpdate:
@@ -539,6 +544,10 @@ std::wstring ApplicationSettingsSession::State() const {
 application_settings::Preferences ApplicationSettingsSession::Preferences() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->snapshot.preferences;
+}
+std::string ApplicationSettingsSession::WallpaperDirectory() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->wallpaperRoot;
 }
 application_settings::Preferences::PerformanceSettings ApplicationSettingsSession::PerformanceSettings() const {
     return Preferences().performanceSettings;

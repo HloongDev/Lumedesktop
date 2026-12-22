@@ -16,6 +16,7 @@ std::optional<TrayAction> MapTrayCommand(UINT command) {
     if (command == 1) return TrayAction::Open;
     if (command == 2) return TrayAction::Exit;
     if (command == 3) return TrayAction::ExportDiagnostics;
+    if (command == 4) return TrayAction::ResetTaskbar;
     return std::nullopt;
 }
 bool ApplicationTray::AddIcon() {
@@ -27,32 +28,28 @@ bool ApplicationTray::AddIcon() {
     return Shell_NotifyIconW(NIM_ADD, &icon) != FALSE;
 }
 bool ApplicationTray::ShowDiagnosticNotice(bool english) {
-    if(!window_)return false;
-    NOTIFYICONDATAW notice{};
-    notice.cbSize=sizeof(notice);notice.hWnd=window_;notice.uID=1;
-    notice.uFlags=NIF_INFO;notice.dwInfoFlags=NIIF_WARNING;
-    lstrcpynW(notice.szInfoTitle,english?L"Lume diagnostics":L"Lume 诊断提醒",
-        static_cast<int>(sizeof(notice.szInfoTitle)/sizeof(wchar_t)));
-    lstrcpynW(notice.szInfo,english
+    return ShowNotice(english?L"Lume diagnostics":L"Lume 诊断提醒",english
         ?L"A desktop effect may not be working. Open Diagnostics & maintenance for details."
-        :L"桌面效果可能未按设置生效，点击此处查看诊断与维护。",
-        static_cast<int>(sizeof(notice.szInfo)/sizeof(wchar_t)));
-    return Shell_NotifyIconW(NIM_MODIFY,&notice)!=FALSE;
+        :L"桌面效果可能未按设置生效，点击此处查看诊断与维护。");
 }
-bool ApplicationTray::ShowNotice(const std::wstring& title, const std::wstring& text) {
+bool ApplicationTray::ShowNotice(const std::wstring& title, const std::wstring& text, bool diagnostic) {
     if(!window_)return false;
     NOTIFYICONDATAW notice{};
     notice.cbSize=sizeof(notice);notice.hWnd=window_;notice.uID=1;
-    notice.uFlags=NIF_INFO;notice.dwInfoFlags=NIIF_WARNING;
+    notice.uFlags=NIF_INFO;notice.dwInfoFlags=diagnostic ? NIIF_WARNING : (NIIF_INFO|NIIF_RESPECT_QUIET_TIME);
     lstrcpynW(notice.szInfoTitle,title.c_str(),static_cast<int>(sizeof(notice.szInfoTitle)/sizeof(wchar_t)));
     lstrcpynW(notice.szInfo,text.c_str(),static_cast<int>(sizeof(notice.szInfo)/sizeof(wchar_t)));
-    return Shell_NotifyIconW(NIM_MODIFY,&notice)!=FALSE;
+    if(!Shell_NotifyIconW(NIM_MODIFY,&notice))return false;
+    diagnosticNotice_=diagnostic;
+    return true;
 }
 bool ApplicationTray::Create(HINSTANCE instance, std::function<void(TrayAction)> handler,
-    std::function<void(const std::wstring&)> loginCallback,std::function<void()> heartbeat) {
+    std::function<void(const std::wstring&)> loginCallback,std::function<void()> heartbeat,
+    std::function<TrayMenuState()> menuState) {
     handler_ = std::move(handler);
     loginCallback_ = std::move(loginCallback);
     heartbeat_ = std::move(heartbeat);
+    menuState_ = std::move(menuState);
     WNDCLASSW wc{}; wc.hInstance=instance; wc.lpfnWndProc=WindowProc; wc.lpszClassName=kTrayClass;
     if (!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return false;
     window_=CreateWindowExW(WS_EX_TOOLWINDOW,kTrayClass,L"Lume background",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,this);
@@ -94,11 +91,15 @@ LRESULT CALLBACK ApplicationTray::WindowProc(HWND hwnd,UINT message,WPARAM wpara
     if (message == lume::window_ids::TrayOpenMessage) { if (self->handler_) self->handler_(TrayAction::Open); return 0; }
     if (message == kTrayMessage) {
         if (lparam == WM_LBUTTONDBLCLK) { if(self->handler_) self->handler_(TrayAction::Open); }
-        else if(lparam == NIN_BALLOONUSERCLICK) { if(self->handler_) self->handler_(TrayAction::OpenDiagnostics); }
+        else if(lparam == NIN_BALLOONUSERCLICK) { if(self->diagnosticNotice_ && self->handler_) self->handler_(TrayAction::OpenDiagnostics); }
         else if(lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
             POINT point{}; GetCursorPos(&point); SetForegroundWindow(hwnd);
-            const UINT result=LumeWidgetMenu::ShowItems(hwnd,point,
-                {{L"打开 Lume",1},{L"导出诊断报告",3},{L"",0},{L"退出 Lume",2}},true,LumeWidgetMenu::Scope::Application);
+            const auto state = self->menuState_ ? self->menuState_() : TrayMenuState{};
+            const UINT result=LumeWidgetMenu::ShowItems(hwnd,point,{
+                {state.english ? L"Open Lume" : L"打开 Lume",1},
+                {state.english ? L"Reset dynamic state" : L"重置动态状态",4,state.canResetTaskbar},
+                {state.english ? L"Export diagnostics" : L"导出诊断报告",3},
+                {L"",0},{state.english ? L"Exit Lume" : L"退出 Lume",2}},true,LumeWidgetMenu::Scope::Application);
             PostMessageW(hwnd,WM_NULL,0,0);
             if (self->handler_) {
                 if (const auto action = MapTrayCommand(result)) self->handler_(*action);

@@ -1,6 +1,8 @@
 import {islandStyleWidgets} from './island-styles.js';
+import {validTaskbarStyles} from './system-feature-state.js';
 import {isGeoWeatherCity} from './weather-location.js';
 import {validIslandToolsCommand,validIslandToolsState} from './island-tools-protocol.js';
+import {validAgentCommand,validAgentState} from './agent-reminders-protocol.js';
 import {validGlassSettingsCommand,validGlassSettingsState} from './glass-settings-protocol.js';
 import {validTodoBoardCommand,validTodoBoardState} from "./todo-board.js";
 import {
@@ -19,7 +21,7 @@ import {validMusicDesktopCommand,validMusicDesktopMessage} from './music-desktop
 import {validNotesCommand,validNotesMessage} from './notes.js';
 import {validRadialShortcut,validRadialState} from './radial.js';
 import {validDockState,validDockSummonMode,validDockSummonShortcut} from './dock.js';
-import {validIslandState,validIslandPreview} from './dynamic-island.js';
+import {validIslandState,validIslandPreview,validIslandIdleEdge} from './dynamic-island.js';
 import {validIslandNotificationCommand,validIslandNotificationState} from './island-notifications-protocol.js';
 import {validExpandedLayout} from './expanded-widgets.js';
 // "sevenSegment" and "pixel" are retired: the host shows "simple" for them.
@@ -362,6 +364,8 @@ function validResourceSnapshot(m) {
     Array.isArray(m.processes) && m.processes.length <= 4096 && m.processes.every(validResourceProcess);
 }
 export function validHostMessage(m) {
+  if(m?.type==='agent-reminders-state')return validAgentState(m);
+  if(m?.type==='agent-reminders-changed')return m.version===1 && exactKeys(m,['version','type']);
   if(m?.type==='island-tools-state')return validIslandToolsState(m);
   if(m?.type==='glass-settings-state')return validGlassSettingsState(m);
   if(m?.type==='island-notifications-state')return validIslandNotificationState(m);
@@ -419,10 +423,12 @@ export function validHostMessage(m) {
     return exactKeys(m,['version','type','enabled','running','transparentTaskbar','autoHideTaskbar','hideBehavior',
       'applying','pendingRecovery','taskbars','mode','error','loadStatus','revision'],
       ['effectStatus','taskbarType','stage','hresult','registeredTaskbars','backgrounds','appliedTaskbars',
-        'hideApplied','effectiveAutoHide','fullyHidden','autoHideDemand']) &&
+        'hideApplied','effectiveAutoHide','fullyHidden','autoHideDemand','styles']) &&
+      (!Object.hasOwn(m,'styles')||validTaskbarStyles(m.styles)) &&
       ['enabled','running','transparentTaskbar','autoHideTaskbar','applying','pendingRecovery'].every(key=>typeof m[key]==='boolean') &&
       ['hideApplied','effectiveAutoHide','fullyHidden','autoHideDemand'].every(key=>!Object.hasOwn(m,key)||typeof m[key]==='boolean') &&
-      (!Object.hasOwn(m,'effectStatus')||['inactive','initializing','applied','pending','failed'].includes(m.effectStatus)) &&
+      (!Object.hasOwn(m,'effectStatus')||['inactive','initializing','applied','pending','failed'].includes(m.effectStatus)||
+        (m.effectStatus==='configured' && m.styles?.enabled===true && m.stage==='translucenttb')) &&
       (!Object.hasOwn(m,'taskbarType')||['unknown','classic','mixed','xaml'].includes(m.taskbarType)) &&
       (!Object.hasOwn(m,'stage')||(typeof m.stage==='string'&&m.stage.length<=96)) &&
       (!Object.hasOwn(m,'hresult')||integerIn(m.hresult,-2147483648,2147483647)) &&
@@ -591,6 +597,9 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
     islandTools(action,fields={}) {
       return postScoped('island-tools',action,fields,validIslandToolsCommand);
     },
+    agentReminders(action,fields={}) {
+      return postScoped('agent-reminders',action,fields,validAgentCommand);
+    },
     // Every component's own liquid glass settings.
     glassSettings(action,fields={}) {
       return postScoped('glass-settings',action,fields,validGlassSettingsCommand);
@@ -688,6 +697,8 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
     },
     send(...parts) {
       const [kind, action, value] = parts;
+      if(kind==='taskbar' && action==='styles' && parts.length===3)
+        return postScoped(kind,action,{styles:value},(_,fields)=>validTaskbarStyles(fields.styles));
       if(kind==="organizer"&&action==="rename"&&parts.length===4) {
         const title=typeof parts[3]==="string"?parts[3].trim():"";
         if(!organizerCollectionId(value)||!title||title.length>2*organizerMaxTitleLength||
@@ -710,6 +721,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (['leftWidget','rightWidget'].includes(action) && Number.isInteger(value) && value>=0 && value<=30 && value!==18) ||
             (action==='screen' && integerIn(value,0,64)) ||
             (action==='hoverDelayMs' && integerIn(value,100,1000)) ||
+            (action==='idleEdgePx' && validIslandIdleEdge(value)) ||
             (action==='expandedLayout' && validExpandedLayout(value)) ||
             (action==='countdownDate' && integerIn(value,0,2932896)) ||
             (action==='clockStyle' && ['simple','progress','digital','date','flip','pixel'].includes(value)) ||

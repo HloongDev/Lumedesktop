@@ -29,13 +29,15 @@ const change=(selector,value)=>{
 try {
   controller.show();
   assert.deepEqual([...host.querySelectorAll('button[data-settings-section] svg')].map(e=>e.dataset.icon),
-    ['sliders','user-gear','message-exclamation','circle-info'],'开机启动并入通用页，保留问题反馈入口');
+    ['sliders','image','user-gear','message-exclamation','circle-info'],'开机启动并入通用页，保留问题反馈入口');
   assert.deepEqual([...host.querySelectorAll('button[data-settings-section]')].map(e=>e.dataset.settingsSection),
-    ['general','user','support','about'],'开机启动不再占用独立导航项');
+    ['general','performance','user','support','about'],'开机启动不再占用独立导航项');
   assert.equal(host.firstElementChild.dataset.settingsSection,'general');
   assert.equal(find('[data-setting="autostart"]').checked,true,'新用户自启默认展示开启');
   assert.equal(find('[data-setting="autostart"]').disabled,true,'真实系统确认前不能操作自启');
   controller.show('performance');
+  assert.equal(find('[data-settings-heading]').textContent,'壁纸设置');
+  assert.equal(find('[data-setting="wallpaperEnabled"]').checked,true);
   const root=host.firstElementChild,fullscreenBehavior=find('[data-performance-setting="fullscreenBehavior"]');
   assert.equal(fullscreenBehavior.value,'pause');
   assert.equal(fullscreenBehavior.disabled,true,'初次确认前不允许保存');
@@ -141,6 +143,7 @@ try {
   supportDocument.click();
   assert.deepEqual(commands.at(-1),['diagnostic-report','open-help','']);
   controller.show('general');
+  controller.handleMessage(snapshot(27,{performanceSettings:performanceSettings({fullscreenBehavior:'ignore'})}));
   sent=false;
   controller.show('performance');
   change('[data-performance-setting="fullscreenBehavior"]','pause');
@@ -153,13 +156,14 @@ try {
   assert.equal(host.children.length,0);
   fullscreenBehavior.dispatchEvent(new Event('change',{bubbles:true}));
   assert.equal(commands.length,count);
+  sent=true;
   const recovered=mountApplicationSettings(host,{bridge});
   recovered.handleMessage(snapshot(40,{language:'en',performanceSettings:performanceSettings({fullscreenBehavior:'ignore'}),autostart:true,error:'performance-runtime'}));
   assert.equal(find('[data-settings-heading]').textContent,'General','初次带错误快照仍包含已确认的语言');
   recovered.show('performance');
   assert.equal(find('[data-performance-setting="fullscreenBehavior"]').value,'ignore');
   assert.equal(find('[data-setting="autostart"]').checked,true);
-  assert.match(find('[data-settings-message]').textContent,/performance settings/i);
+  assert.match(find('[data-settings-message]').textContent,/wallpaper playback settings/i);
   for(const [index,[error,pattern]] of [
     ['preferences-save',/保存失败/],['preferences-read',/读取失败/],
     ['autostart-write',/开机启动.*失败/],['performance-runtime',/壁纸.*失败/],
@@ -171,7 +175,6 @@ try {
     recovered.handleMessage(snapshot(41+index,{error}));
     assert.match(find('[data-settings-message]').textContent,pattern,error);
   }
-  sent=true;
   recovered.show('autostart');
   assert.equal(find('[data-settings-heading]').textContent,'通用','retired startup deep link falls back to General');
   change('[data-setting="autostart"]',true);

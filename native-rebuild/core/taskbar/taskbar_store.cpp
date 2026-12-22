@@ -1,4 +1,5 @@
 #include "core/taskbar/taskbar_store.h"
+#include "core/taskbar/taskbar_styles.h"
 #include "vendor/nlohmann/json.hpp"
 #include <set>
 
@@ -79,12 +80,18 @@ bool Encode(const Record& r, std::string& out) {
         {"window", a.window}, {"process", a.process}, {"processCreated", a.processCreated},
         {"extendedStyle", a.extendedStyle}, {"colorKey", a.colorKey}, {"alpha", a.alpha},
         {"layeredFlags", a.layeredFlags}, {"visible", a.visible}});
-    const auto text = Json{{"version", 2}, {"enabled", r.preferences.enabled},
+    Json data{{"version", 2}, {"enabled", r.preferences.enabled},
         {"transparentTaskbar", r.preferences.transparentTaskbar}, {"autoHideTaskbar", r.preferences.autoHideTaskbar},
         {"hideBehavior", r.preferences.hideBehavior == HideBehavior::FullyHidden ? "fully-hidden" : "auto-hide"},
         {"hiddenTaskbars", std::move(hidden)},
         {"ownsAutoHide", r.ownsAutoHide}, {"originalAutoHide", r.originalAutoHide},
-        {"ownsCore", r.ownsCore}, {"appearances", std::move(appearances)}}.dump();
+        {"ownsCore", r.ownsCore}, {"appearances", std::move(appearances)}};
+    if (!(r.preferences.styles == Styles{})) {
+        data["styles"] = EncodeStyles(r.preferences.styles);
+        Styles checked;
+        if (!DecodeStyles(data["styles"], checked)) return false;
+    }
+    const auto text = data.dump();
     if (text.size() > MaxRecordBytes) return false;
     out = text; return true;
 }
@@ -103,8 +110,10 @@ bool Decode(std::string_view text, Record& out) {
     if (duplicate || data.is_discarded() || !data.is_object() ||
         !data.contains("version") || !data["version"].is_number_unsigned()) return false;
     const bool legacy = data["version"] == 1;
-    if (!(legacy ? data.size() == 8 : data["version"] == 2 && data.size() == 10)) return false;
+    const bool styles = data.contains("styles");
+    if (!(legacy ? data.size() == 8 && !styles : data["version"] == 2 && data.size() == (styles ? 11u : 10u))) return false;
     Record r;
+    if (styles && !DecodeStyles(data["styles"], r.preferences.styles)) return false;
     if (!legacy) {
         const auto behavior = data.find("hideBehavior");
         if (behavior == data.end() || !behavior->is_string() ||

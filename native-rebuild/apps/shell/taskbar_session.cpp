@@ -1,4 +1,5 @@
 #include "apps/shell/taskbar_session.h"
+#include "core/taskbar/taskbar_styles.h"
 #include "platform/windows/taskbar/taskbar_desktop_recovery.h"
 #include "platform/windows/diagnostics/runtime_log.h"
 #include "vendor/nlohmann/json.hpp"
@@ -63,6 +64,7 @@ struct TaskbarSession::Impl {
         const auto& p = requested;
         const auto text = nlohmann::json{
             {"version", 1}, {"type", "taskbar-state"}, {"enabled", p.enabled},
+            {"styles", taskbar::EncodeStyles(p.styles)},
             {"transparentTaskbar", p.transparentTaskbar}, {"autoHideTaskbar", p.autoHideTaskbar},
             {"hideBehavior", p.hideBehavior == taskbar::HideBehavior::FullyHidden ? "fully-hidden" : "auto-hide"},
             {"running", status.state.running}, {"applying", status.applying},
@@ -216,7 +218,20 @@ TaskbarSession::TaskbarSession(HINSTANCE i, platform::windows::TaskbarPaths p, N
 TaskbarSession::~TaskbarSession() = default;
 bool TaskbarSession::Restore() { return impl_->window && !impl_->stopped && impl_->runtime.Restore(); }
 bool TaskbarSession::Apply(taskbar::Preferences p) { return impl_->Apply(p); }
+bool TaskbarSession::HandleStyles(std::wstring_view message) {
+    if (message.size() > 4096 || message.find(L"\"taskbar\"") == std::wstring_view::npos) return false;
+    using Json = nlohmann::json;
+    const auto command = Json::parse(message.begin(), message.end(), nullptr, false);
+    auto next = Preferences();
+    if (!command.is_object() || command.size() != 4 || command.value("version", Json{}) != 1 ||
+        command.value("scope", Json{}) != "taskbar" || command.value("action", Json{}) != "styles" ||
+        !command.contains("styles") || !taskbar::DecodeStyles(command["styles"], next.styles)) return false;
+    Apply(std::move(next));
+    return true;
+}
 bool TaskbarSession::RevealForTray() { return impl_->window && !impl_->stopped && impl_->runtime.RevealForTray(); }
+bool TaskbarSession::CanResetDynamicState() const { return impl_->runtime.Snapshot().CanResetDynamicState(); }
+bool TaskbarSession::ResetDynamicState() { return !impl_->stopped && impl_->runtime.ResetDynamicState(); }
 taskbar::Preferences TaskbarSession::Preferences() const { return impl_->requested; }
 std::wstring TaskbarSession::State() const { return impl_->State(); }
 bool TaskbarSession::Running() const { return impl_->runtime.Snapshot().state.running; }

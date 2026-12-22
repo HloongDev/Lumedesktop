@@ -426,6 +426,15 @@ TaskbarCoreProcess::TaskbarCoreProcess(const std::atomic_bool& cancel, Prepare p
     : impl_(std::make_unique<Impl>(cancel, std::move(prepare), timings, api)) {}
 TaskbarCoreProcess::~TaskbarCoreProcess() = default;
 Error TaskbarCoreProcess::Start(bool recovery) { return impl_->Start(recovery); }
+bool TaskbarCoreProcess::ResetDynamicState() const {
+    if (!Ready()) return false;
+    const auto window = CoreWindow(impl_->pid);
+    // Both pinned TTB builds map hotkey 2 to ResetDynamicStateRequested.
+    // Address only our verified child's TrayWindow, without injecting keyboard input.
+    constexpr WPARAM resetId = 2;
+    return window && PostMessageW(window, WM_HOTKEY, resetId,
+                                  MAKELPARAM(MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_F1));
+}
 void TaskbarCoreProcess::ResetFailure() {
     // A user retry accepts the old failure, not another reading of the dead
     // child's report during Stop(true). Join its guard before clearing locks.

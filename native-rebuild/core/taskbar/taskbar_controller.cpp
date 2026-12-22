@@ -41,6 +41,10 @@ bool Controller::Acquire(bool transparency) {
         }
         record_ = latest.record; loaded_ = latest.state;
         initialRecovery_ = HasRecovery(record_);
+        if (record_.ownsCore) {
+            const auto configure = port_.ConfigureStyles(record_.preferences.styles);
+            if (configure != Error::None) return Fail(configure);
+        }
     }
     return true;
 }
@@ -49,21 +53,29 @@ bool Controller::Save(Record next) {
     record_ = std::move(next); loaded_ = LoadState::Loaded;
     return true;
 }
+bool Controller::SavePreferences(const Preferences& preferences) {
+    if (!acquired_ && !Acquire(false)) return false;
+    // Finish the old engine's journal before changing which engine a crash
+    // recovery would start. Auto-hide ownership stays independent.
+    if (preferences.styles.enabled != record_.preferences.styles.enabled && !RestoreTransparency()) return false;
+    auto next = record_;
+    next.preferences = preferences;
+    return Save(std::move(next));
+}
 bool Controller::Apply(Preferences preferences) {
     if (loaded_ == LoadState::Failed) return Fail(Error::Load);
     const auto previous = record_.preferences;
     if (preferences.enabled != previous.enabled || preferences.autoHideTaskbar != previous.autoHideTaskbar ||
         preferences.hideBehavior != previous.hideBehavior) observingAutoHide_ = yieldedAutoHide_ = false;
     if (preferences.enabled && preferences.transparentTaskbar &&
-        (!previous.enabled || !previous.transparentTaskbar || preferences == previous))
+        (!previous.enabled || !previous.transparentTaskbar || preferences == previous ||
+         !(preferences.styles == previous.styles)))
         port_.ResetCoreFailure();
     if (!(record_.preferences == preferences)) {
         // Hiding has no dependency on the transparency core or its frameworks.
         // Persist the request under ownership before validating that optional
         // payload, so a broken transparency core cannot discard a hide edit.
-        if (!acquired_ && !Acquire(false)) return false;
-        auto next = record_; next.preferences = preferences;
-        if (!Save(std::move(next))) return false;
+        if (!SavePreferences(preferences)) return false;
     }
     return Tick();
 }
@@ -215,6 +227,23 @@ bool Controller::ApplyVisibility(bool fullyHidden) {
         if ((error = port_.Hide(window)) != Error::None) return Fail(error);
     return true;
 }
+bool Controller::RestoreTransparency() {
+    if (record_.ownsCore) {
+        const auto error = port_.StopCore(!startedCore_);
+        if (error != Error::None) return Fail(error);
+        startedCore_ = initialCoreRecovery_ = false;
+        auto next = record_; next.ownsCore = false;
+        if (!Save(std::move(next))) return false;
+    }
+    while (!record_.appearances.empty()) {
+        if (port_.RestoreAppearance(record_.appearances.back()) == RestoreResult::Failed)
+            return Fail(Error::Recovery);
+        auto next = record_; next.appearances.pop_back();
+        if (!Save(std::move(next))) return false;
+    }
+    transparencyAcquired_ = false;
+    return true;
+}
 bool Controller::Tick() {
     if (loaded_ == LoadState::Failed) return Fail(Error::Load);
     hideApplied_ = false;
@@ -252,24 +281,14 @@ bool Controller::Tick() {
         auto next = record_; next.ownsCore = false;
         if (!Save(std::move(next))) return false;
     }
-    if (preferences.transparentTaskbar && !transparencyAcquired_) {
-        if (!Acquire(true)) return false;
+    if (preferences.transparentTaskbar) {
+        error = port_.ConfigureStyles(preferences.styles);
+        if (error != Error::None) return Fail(error);
+        if (!transparencyAcquired_ && !Acquire(true)) return false;
     }
     if (!preferences.transparentTaskbar) {
-        if (record_.ownsCore) {
-            error = port_.StopCore(!startedCore_);
-            if (error != Error::None) return Fail(error);
-            startedCore_ = false;
-            auto next = record_; next.ownsCore = false;
-            if (!Save(std::move(next))) return false;
-        }
-        while (!record_.appearances.empty()) {
-            if (port_.RestoreAppearance(record_.appearances.back()) == RestoreResult::Failed)
-                return Fail(Error::Recovery);
-            auto next = record_; next.appearances.pop_back();
-            if (!Save(std::move(next))) return false;
-        }
-    } else if (mode_ == Mode::Classic) {
+        if (!RestoreTransparency()) return false;
+    } else if (mode_ == Mode::Classic && !preferences.styles.enabled) {
         std::vector<Appearance> windows;
         error = port_.ReadClassic(windows);
         if (error != Error::None) return Fail(error);
@@ -317,8 +336,7 @@ bool Controller::Shutdown(std::optional<Preferences> pending) {
     bool saved = true;
     Error saveError = Error::None;
     if (pending && !(record_.preferences == *pending)) {
-        saved = (acquired_ || Acquire(false));
-        if (saved) { auto next = record_; next.preferences = *pending; saved = Save(std::move(next)); }
+        saved = SavePreferences(*pending);
         if (!saved) saveError = error_;
     }
     if (!RestoreOwned()) return false;

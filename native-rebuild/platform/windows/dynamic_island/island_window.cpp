@@ -1,4 +1,5 @@
 #include "platform/windows/dynamic_island/island_window.h"
+#include "platform/windows/dynamic_island/island_idle_edge.h"
 #include "platform/windows/dynamic_island/compact_widgets.h"
 #include "platform/windows/dynamic_island/island_performance_card.h"
 #include "platform/windows/dynamic_island/island_clock_card.h"
@@ -54,7 +55,7 @@ namespace lume::platform::windows {
 namespace {
 constexpr wchar_t ClassName[] = L"LumeWindowsDynamicIsland";
 constexpr UINT_PTR TickTimer = 1, AnimationTimer = 2, HoverTimer = 3, CollapseTimer = 4, BarsTimer = 5, IdleTimer = 6, NoticeTimer = 7,
-    CalendarTimer = 8, ClockFlipTimer = 9, CopyFeedbackTimer = 11,
+    CalendarTimer = 8, ClockFlipTimer = 9, EdgeTimer = 10, CopyFeedbackTimer = 11,
     ClipboardRetryTimer=12,ToolMotionTimer=13,StageFeedbackTimer=14,ToolReorderTimer=15;
 constexpr UINT ForegroundMessage = WM_APP + 0x6e2, OutsideMessage = WM_APP + 0x6e3, FrameMessage = WM_APP + 0x6e4,
                PerformanceMessage = WM_APP + 0x6e5, FileIconMessage = WM_APP + 0x6e6,ToolsChangedMessage=WM_APP+0x6e7;
@@ -81,9 +82,8 @@ constexpr std::uint32_t Green = 0x30d158;
 constexpr float TopMargin = 8;
 constexpr unsigned IslandMarkResource = 6209;
 constexpr int ClipboardItemFirst=10000,ClipboardDeleteFirst=12000;
-// Auto-hide: how long without activity before tucking, and what stays visible.
+// Auto-hide: how long without activity before tucking.
 constexpr ULONGLONG IdleDelay = 3000, LeaveDelay = 1200;
-constexpr float TuckedSliver = 6;
 constexpr std::size_t MaxArtworkBytes = 2 * 1024 * 1024;
 using Microsoft::WRL::ComPtr;
 
@@ -383,6 +383,8 @@ struct IslandWindow::Impl {
     float canvasWidth=480,canvasHeight=260;
     ULONGLONG activeUntil = 0;
     ULONGLONG automaticActiveUntil = 0;
+    island_edge::Dwell edgeDwell;
+    bool watchingEdge = false;
     HWINEVENTHOOK foregroundHook = nullptr;
     bool watchingOutside=false;
     bool menuOpen = false, animating = false;
@@ -417,7 +419,7 @@ struct IslandWindow::Impl {
     bool Acrylic() const { return display.material == IslandMaterial::Acrylic; }
     bool AboveApplications() const { return display.topmost || transientLayer; }
     bool Attached() const {return display.shape==IslandShape::Standard;}
-    bool Wanted() const { return !suppressed; }  // The idle pill always shows.
+    bool Wanted() const { return !suppressed; }
     bool Workspace() const {
         return display.expandedWidgets.size()!=1||display.expandedWidgets.front()!=dynamic_island::ExpandedWidget::Music;
     }
@@ -502,7 +504,40 @@ struct IslandWindow::Impl {
         }
         presence.target = Wanted() ? 1.f : 0.f;
         const bool idle = display.autoHide && GetTickCount64() >= std::max(activeUntil, automaticActiveUntil);
-        tuck.target = idle && !hovered && !expanded && !notice ? 1.f : 0.f;
+        tuck.target = idle && !hovered && !expanded && !notice && !edgeDwell.held ? 1.f : 0.f;
+    }
+    void WatchEdge(bool watch) {
+        if (!watch) edgeDwell = {};
+        if (!hwnd || watchingEdge == watch) return;
+        // A low-rate check only while fully tucked, or until the pointer
+        // crosses the gap from the top edge to the newly revealed capsule.
+        if (watch) watchingEdge = SetTimer(hwnd, EdgeTimer, 100, nullptr) != 0;
+        else { KillTimer(hwnd, EdgeTimer); watchingEdge = false; }
+    }
+    void CheckEdge() {
+        if (!watchingEdge) return;
+        if (window_layer::balancedIdle || window_layer::Suppressed(hwnd)) {
+            // Record the transition, so the normal foreground check rearms us on resume.
+            CheckForeground();
+            return;
+        }
+        MONITORINFO info{sizeof(info)};
+        if (!ReadMonitor(info)) { edgeDwell = {}; return; }
+        const LONG center = info.rcWork.left + (info.rcWork.right - info.rcWork.left) / 2;
+        const LONG left = center - Px(width.target) / 2;
+        const RECT edge{left,info.rcMonitor.top,left+Px(width.target),info.rcMonitor.top+Px(2)};
+        const bool held = edgeDwell.held;
+        if (edgeDwell.Update(edge, island_edge::readPointer(), GetTickCount64()) == held) return;
+        if (!edgeDwell.held) { WatchEdge(false); Activity(LeaveDelay); return; }
+        CheckForeground();
+        if (!suppressed) Animate();
+    }
+    bool FinishHiding() {
+        const bool tucked = display.idleEdgePx == 0 && tuck.target == 1;
+        if (presence.x > 0 && !tucked) return false;
+        Show(false); // Detaches glass and acrylic, including on vertically stacked displays.
+        WatchEdge(tucked && !suppressed);
+        return true;
     }
     void SyncIdleTimer() {
         if (!hwnd) return;
@@ -547,13 +582,19 @@ struct IslandWindow::Impl {
     // Starts or continues the spring animation toward the current targets.
     void Animate() {
         if (!hwnd) return;
+        if (!display.autoHide || display.idleEdgePx || suppressed || expanded || notice)
+            WatchEdge(false);
         Targets();
+        if (!visible && !display.idleEdgePx && tuck.target == 1) { Settle(); return; }
         if (presence.target > 0 && !visible) {
-            // Appear as a small droplet that springs open, like the iOS island.
-            width.Snap(width.target * .5f);
-            height.Snap(height.target * .72f);
-            presence.Snap(0);
-            Targets();  // Snap() also moved the targets.
+            if (!edgeDwell.held) WatchEdge(false);
+            if (tuck.x < 1 || presence.x <= 0) {
+                // Initial appearance. Idle wake instead reverses the tuck spring.
+                width.Snap(width.target * .5f);
+                height.Snap(height.target * .72f);
+                presence.Snap(0);
+                Targets();  // Snap() also moved the targets.
+            }
             Show(true);
         }
         Pulse();
@@ -573,7 +614,7 @@ struct IslandWindow::Impl {
         pageFade.Snap(1);
         shape.Snap(shape.target);
         StopClock();
-        if (presence.x <= 0) { Show(false); return; }
+        if (FinishHiding()) return;
         if (!visible) Show(true);
         Place();
     }
@@ -701,7 +742,7 @@ struct IslandWindow::Impl {
             presence.Snap(presence.target);
             tuck.Snap(tuck.target);
             shape.Snap(shape.target);
-            if (presence.x <= 0) { Show(false); return; }
+            if (FinishHiding()) return;
         }
         Place();
     }
@@ -734,27 +775,35 @@ struct IslandWindow::Impl {
             desktop_level::Place(hwnd, true);
         }
     }
+    struct Position { float y, opacity; };
+    Position TuckPosition(float shown, float top, float h, float progress, float opacity) const {
+        const float tucked = top + Px(static_cast<float>(display.idleEdgePx)) - h;
+        const float y = shown + (tucked - shown) * std::clamp(progress, 0.f, 1.2f);
+        // A zero-edge window must not cross onto the display above, where it
+        // could change DPI or activate the wrong fullscreen policy mid-spring.
+        if (!display.idleEdgePx && y < top)
+            return {top, opacity * std::clamp((y + h - top) / h, 0.f, 1.f)};
+        return {y, opacity};
+    }
     bool Place() {
         if (!hwnd || !canvas || !visible) return false;
         MONITORINFO info{sizeof(info)};
         if (!ReadMonitor(info)) return false;
         // Centre on the composed bitmap so every animation frame stays symmetric.
         const int center = info.rcWork.left + (info.rcWork.right - info.rcWork.left) / 2;
-        // Tucked, the capsule slides up past the very top of the screen, leaving a
-        // sliver that the pointer can reach to bring it back.
         const float mix=std::clamp(shape.x,0.f,1.f);
         const float floating=static_cast<float>(info.rcWork.top+Px(TopMargin));
         const float shown=floating+(static_cast<float>(info.rcMonitor.top)-floating)*mix;
         const int liveWidth = std::max(1, Px(std::clamp(width.x, 1.f, CanvasWidth)));
         const int liveHeight = std::max(1, Px(std::clamp(height.x, 1.f, CanvasHeight)));
-        const float tucked = static_cast<float>(info.rcMonitor.top + Px(TuckedSliver) - liveHeight);
-        POINT at{center - liveWidth / 2,
-                 static_cast<LONG>(std::lround(shown + (tucked - shown) * std::clamp(tuck.x, 0.f, 1.2f)))};
+        const auto position = TuckPosition(shown, static_cast<float>(info.rcMonitor.top),
+            static_cast<float>(liveHeight), tuck.x, std::clamp(presence.x, 0.f, 1.f));
+        POINT at{center - liveWidth / 2, static_cast<LONG>(std::lround(position.y))};
         if (!Draw(&at)) return false;
-        const auto opacity = static_cast<BYTE>(std::lround(std::clamp(presence.x, 0.f, 1.f) * 255));
+        const auto opacity = static_cast<BYTE>(std::lround(position.opacity * 255));
         if (!surface.Upload(bitmap, static_cast<unsigned>(liveWidth), static_cast<unsigned>(liveHeight)) ||
             !surface.Compose(hwnd, at, {liveWidth, liveHeight}, {}, opacity)) return false;
-        SubmitGlass();
+        SubmitGlass(position.opacity);
         return true;
     }
 
@@ -780,14 +829,14 @@ struct IslandWindow::Impl {
             const float mix=std::clamp(m.x[5],0.f,1.f);
             const float shown=floating+(static_cast<float>(info.rcMonitor.top)-floating)*mix;
             const float w = std::clamp(m.x[0], 1.f, CanvasWidth), h = std::clamp(m.x[1], 1.f, CanvasHeight);
-            const float tucked = static_cast<float>(info.rcMonitor.top + Px(TuckedSliver)) - h * px;
-            const float y = shown + (tucked - shown) * std::clamp(m.x[3], 0.f, 1.2f);
+            const auto position = TuckPosition(shown, static_cast<float>(info.rcMonitor.top), h * px,
+                m.x[3], std::clamp(m.x[2], 0.f, 1.f));
             LumeMaterialKeyframe k{};
             k.lensX = (center - w * px / 2 - static_cast<float>(window.left)) / dipScale;
-            k.lensY = (y - static_cast<float>(window.top)) / dipScale;
+            k.lensY = (position.y - static_cast<float>(window.top)) / dipScale;
             k.lensWidth = w * scale;
             k.lensHeight = h * scale;
-            k.opacity = std::clamp(m.x[2], 0.f, 1.f);
+            k.opacity = position.opacity;
             k.cornerRadius = RadiusFor(h) * scale;
             keyframes.push_back(k);
             shapeFrames.push_back(mix);
@@ -795,7 +844,7 @@ struct IslandWindow::Impl {
         return true;
     }
     // Glass follows the capsule's live size, radius and fade.
-    void SubmitGlass() {
+    void SubmitGlass(float opacity) {
         if (!Glass() || !visible || suppressed) { DetachGlass(); return; }
         const float scale = ScaleFactor();
         LumeMaterialParameters p{};
@@ -809,7 +858,7 @@ struct IslandWindow::Impl {
         p.reducedMotion = Animations() ? 0u : 1u;
         p.cornerRadius = Radius() * scale;
         p.opacityEnabled = 1;
-        p.opacity = std::clamp(presence.x, 0.f, 1.f);
+        p.opacity = opacity;
         // Frosted glass disables interaction input in the material worker. Keep
         // a stable sentinel so pointer motion over the island cannot turn into
         // a stream of identical visual material updates while it is expanding.
@@ -2697,8 +2746,8 @@ struct IslandWindow::Impl {
     // also reports fullscreen windows on other monitors.
     bool FullscreenInFront() const {
         RECT area{}; MONITORINFO monitorInfo{sizeof(monitorInfo)};
-        if(hwnd)GetWindowRect(hwnd,&area);
-        if(IsRectEmpty(&area)&&ReadMonitor(monitorInfo))area=monitorInfo.rcMonitor;
+        if(ReadMonitor(monitorInfo))area=monitorInfo.rcMonitor;
+        else if(hwnd)GetWindowRect(hwnd,&area);
         return window_layer::balancedIdle || window_layer::Protected(area,window_layer::ReadContext(),display.hideFullscreen)||window_layer::Suppressed(hwnd);
     }
     void CheckForeground() {
@@ -2708,6 +2757,7 @@ struct IslandWindow::Impl {
         const bool next = FullscreenInFront();
         if (next == suppressed) return;
         suppressed = next;
+        if (suppressed) WatchEdge(false);
         if (suppressed) { copyFeedback=false;copiedHit=-1;PresentNotice(false); expanded = hoverExpanded = notificationDetail = false; notice.reset(); queued.clear(); SyncNoticeLayer(); WatchOutside(false); SyncPerformance(); Settle(); }  // Leave at once, no animation over a game.
         else Animate();
         Pulse();
@@ -2801,6 +2851,7 @@ struct IslandWindow::Impl {
         }
     }
     void Stop() {
+        WatchEdge(false);
         CancelToolDrag();toolMotion.Reset();toolMotionAt=0;
         if(hwnd)RemovePropW(hwnd,lume::window_ids::FileDropProp);
         fileDrop.Detach();
@@ -3352,6 +3403,7 @@ struct IslandWindow::Impl {
         case WM_CANCELMODE:
             self->CancelToolDrag();
             if(window_layer::Suppressed(hwnd)) {
+                self->WatchEdge(false);
                 self->suppressed=true;
                 self->PresentNotice(false);
                 self->copyFeedback=false;self->copiedHit=-1;self->notice.reset();self->queued.clear();self->SyncNoticeLayer();
@@ -3476,6 +3528,7 @@ struct IslandWindow::Impl {
                 if (self->hovered && self->notice) SetTimer(hwnd, NoticeTimer, 2500, nullptr);  // Keep the capsule while it is being read.
                 else self->DismissNotice();
                 return 0;
+            case EdgeTimer: self->CheckEdge(); return 0;
             case IdleTimer:
                 KillTimer(hwnd, IdleTimer);
                 self->SyncIdleTimer();
@@ -3604,6 +3657,7 @@ bool IslandWindow::Start(const widget::Preferences& p, const IslandDisplay& d) {
 void IslandWindow::SetMonitor(const IslandMonitor& monitor) {
     if(impl_->targetMonitor&&*impl_->targetMonitor==monitor)return;
     impl_->targetMonitor=monitor;
+    impl_->WatchEdge(false);
     impl_->InvalidateDisplayTiming();
     if(!impl_->hwnd)return;
     impl_->DetachGlass();

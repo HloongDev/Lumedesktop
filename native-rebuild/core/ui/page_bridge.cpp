@@ -91,6 +91,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|dock|screen|",0,64,PageCommand::DockScreenFirst},
         {L"v1|dynamicIsland|screen|",0,64,PageCommand::IslandScreenFirst},
         {L"v1|dynamicIsland|hoverDelayMs|",100,1000,PageCommand::IslandHoverDelayFirst},
+        {L"v1|dynamicIsland|idleEdgePx|",0,20,PageCommand::IslandIdleEdgeFirst},
         {L"v1|dynamicIsland|expandedLayout|",0,dynamic_island::ExpandedLayoutMaximum,PageCommand::IslandExpandedLayoutFirst},
         {L"v1|dynamicIsland|countdownDate|",0,2932896,PageCommand::IslandCountdownDateFirst},
         {L"v1|minimize|durationMs|",50,2000,PageCommand::MinimizeDurationFirst},

@@ -4,6 +4,7 @@ import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 import {expandedWidgetPicker,syncExpandedWidgetPicker,validExpandedLayout,expandedSelectionSummary,decodeExpandedLayout,encodeExpandedLayout} from './expanded-widgets.js';
 import {todoBoardMarkup} from './todo-board.js';
+import {agentRemindersPage} from './agent-reminders.js';
 import {islandNotificationsPage,syncIslandNotifications} from './island-notifications.js';
 import {islandToolsPage} from './island-tools.js';
 import {islandStyles,syncIslandStyles} from './island-styles.js';
@@ -28,10 +29,11 @@ export function validIslandState(m) {
   const hasScreenNames=Object.hasOwn(m||{},'screenNames');
   const animation=['hoverDelayMs','animationSpeed','bounce'].some(key=>Object.hasOwn(m||{},key));
   const hasAutoPopup=Object.hasOwn(m||{},'autoPopupEnabled');
-  return !!m && typeof m==='object' && !Array.isArray(m) && Object.keys(m).length===keys.length+(Object.hasOwn(m,'expandedLayout')?1:0)+(Object.hasOwn(m,'clockStyle')?1:0)+(Object.hasOwn(m,'calendarStyle')?1:0)+(Object.hasOwn(m,'countdownStyle')?1:0)+['countdownDate','countdownTitle','countdownReminder'].filter(key=>Object.hasOwn(m,key)).length+(Object.hasOwn(m,'shape')?1:0)+(compact?2:0)+(screens?2:0)+(hasScreenNames?1:0)+(animation?3:0)+(hasAutoPopup?1:0) &&
+  return !!m && typeof m==='object' && !Array.isArray(m) && Object.keys(m).length===keys.length+(Object.hasOwn(m,'expandedLayout')?1:0)+(Object.hasOwn(m,'clockStyle')?1:0)+(Object.hasOwn(m,'calendarStyle')?1:0)+(Object.hasOwn(m,'countdownStyle')?1:0)+['countdownDate','countdownTitle','countdownReminder'].filter(key=>Object.hasOwn(m,key)).length+(Object.hasOwn(m,'shape')?1:0)+(compact?2:0)+(screens?2:0)+(hasScreenNames?1:0)+(animation?3:0)+(hasAutoPopup?1:0)+(Object.hasOwn(m,'idleEdgePx')?1:0) &&
     keys.every(key=>Object.hasOwn(m,key)) && m.version===1 && m.type==='dynamicIsland-state' &&
     ['enabled','running','locked','expanded','focusing','finished','saved','hideFullscreen','topmost','hover','autoHide'].every(key=>typeof m[key]==='boolean') &&
     (!hasAutoPopup||typeof m.autoPopupEnabled==='boolean') &&
+    (!Object.hasOwn(m,'idleEdgePx')||validIslandIdleEdge(m.idleEdgePx)) &&
     islandSizes.includes(m.size) && islandMaterials.includes(m.material) &&
     (!Object.hasOwn(m,'shape')||['standard','capsule'].includes(m.shape)) &&
     (!Object.hasOwn(m,'expandedLayout')||validExpandedLayout(m.expandedLayout)) &&
@@ -55,13 +57,16 @@ export const islandMaterials=['none','liquid-glass','frosted-glass','acrylic'];
 export const islandAnimationSpeeds=['slow','normal','fast'];
 export const islandBounces=['subtle','normal','bouncy'];
 export const validIslandHoverDelay=value=>Number.isInteger(value)&&value>=100&&value<=1000;
+export const validIslandIdleEdge=value=>Number.isInteger(value)&&value>=0&&value<=20;
 const delayLabel=value=>`${value/1000}s`;
-export function previewIslandHoverDelay(slider,value) {
-  if(!validIslandHoverDelay(value))return false;
-  slider.value=String(value);slider.setAttribute('aria-valuetext',delayLabel(value));
-  slider.style.setProperty('--range-progress',`${((value-100)/(1000-100))*100}%`);
-  const output=slider.closest('[data-island-delay-range]')?.querySelector('output');
-  if(output)output.textContent=delayLabel(value);
+export function previewIslandRange(slider,value) {
+  const edge=slider.hasAttribute('data-island-idle-edge');
+  if(!(edge?validIslandIdleEdge:validIslandHoverDelay)(value))return false;
+  const label=edge?`${value} px`:delayLabel(value);
+  slider.value=String(value);slider.setAttribute('aria-valuetext',label);
+  slider.style.setProperty('--range-progress',`${(value-slider.min)/(slider.max-slider.min)*100}%`);
+  const output=slider.closest('.setting-range')?.querySelector('output');
+  if(output)output.textContent=label;
   return true;
 }
 export function validIslandPreview(m) {
@@ -201,6 +206,16 @@ function islandHome(state) {
 export function islandPage(state,tab='settings') {
   state=releaseState(state);
   const p=state.dynamicIsland,disabled=busy(state);
+  const edge=p.idleEdgePx??6;
+  const edgeRange=`<div class="setting-row island-option island-settings__card island-settings__card--select setting-range">
+    <label for="island-idle-edge">${t('隐藏时保留边缘','Visible edge when idle')}
+      <small>${t('设为 0 px 时完全隐藏。在屏幕顶部中央停留约 0.2 秒即可唤出。','Set to 0 px to hide the island. Hover at the top center of the screen for about 0.2 seconds to reveal it.')}</small>
+    </label>
+    <div class="island-animation__delay">
+      <input id="island-idle-edge" data-island-idle-edge type="range" min="0" max="20" step="1" value="${edge}" aria-valuetext="${edge} px" style="--range-progress:${edge*5}%" ${disabled||!p.autoHide?'disabled':''}>
+      <output for="island-idle-edge">${edge} px</output>
+    </div>
+  </div>`;
   const preferences=
     `<div class="island-settings" data-island-settings>
       <section class="island-settings__section" aria-labelledby="island-settings-display">
@@ -217,7 +232,7 @@ export function islandPage(state,tab='settings') {
           return `<div class="setting-row island-option island-settings__card island-settings__card--toggle">
             <label>${h(label)}${description ? `<small id="${descriptionId}">${h(description)}</small>` : ''}</label>
             ${toggle(p[key],label,`dynamicIsland-${key}`,disabled,true,descriptionId)}
-          </div>`;
+          </div>${key==='autoHide'?edgeRange:''}`;
         }).join('')}
       </section>
       <section class="island-settings__section" data-glass-wrap hidden>${glassSettingsSection('dynamicIsland')}</section>
@@ -226,7 +241,8 @@ export function islandPage(state,tab='settings') {
   const details=
     `<div class="settings-details"><h3>${t('功能说明','About the island')}</h3><p>${t('胶囊固定在顶部中央，点击展开或收起；展开后鼠标离开几秒会自动收起。','The capsule stays centered at the top and expands or collapses when clicked; it collapses a few seconds after the pointer leaves.')}</p><p>${t('展开后点击其他任意位置即收起；右键胶囊可切换材质。','When expanded, clicking anywhere else collapses it; right-click the capsule to change the material.')}</p><p>${t('播放音乐时显示封面、歌曲、歌手、进度和节奏频谱，并提供切歌与播放控制。','When music is playing, it shows the cover, track, artist, progress and beat spectrum with playback controls.')}</p></div>`;
   const labels={home:t('首页','Home'),music:t('音乐','Music'),todo:t('待办','To-do'),'quick-launch':t('快捷启动','Quick launch'),clock:t('时钟','Clock'),notifications:t('通知','Notifications'),settings:t('设置','Settings'),details:t('详情','Details')};
-  const body=tab==='home'?islandHome(state):tab==='settings'?preferences:tab==='details'?details:tab==='todo'?todoBoardMarkup('island'):tab==='notifications'?islandNotificationsPage(state):tab==='tools'?islandToolsPage(state):
+  const body=tab==='home'?islandHome(state):tab==='settings'?preferences:tab==='details'?details:tab==='todo'?todoBoardMarkup('island'):tab==='notifications'?islandNotificationsPage(state):
+    tab==='agent'?agentRemindersPage():tab==='tools'?islandToolsPage(state):
     `<div class="island-editor"><h2>${labels[tab]||labels.home}</h2><p class="island-editor__empty">${t('此模块的灵动岛参数将在后续接入。','Island options for this module will be added later.')}</p></div>`;
   return settingsFrame({title:t('灵动岛','Dynamic Island'),description:t('音乐播放信息与控制','Music playback information and controls'),
     tab,body,status:islandStatus(state),error:state.dynamicIslandStatus==='error',scope:'dynamicIsland',backLabel:t('返回桌面美化','Back to desktop styles'),variant:'island',pageTitle:tab==='settings'?t('设置','Settings'):undefined});
@@ -241,6 +257,15 @@ export function syncIslandControls(root,state) {
     syncSettingsControlBusy(control,inactive);
     control.toggleAttribute('data-island-pending',state.dynamicIslandStatus==='saving'&&inactive);
   };
+  const syncRange=(slider,value,valid,inactive=disabled)=>{
+    if(!slider)return;
+    const submitted=Number(slider.dataset.submitted);
+    const pending=state.dynamicIslandStatus==='saving';
+    previewIslandRange(slider,pending&&valid(submitted)?submitted:value);
+    if(!pending)delete slider.dataset.submitted;
+    syncBusy(slider,inactive);
+  };
+  syncRange(root.querySelector('[data-island-idle-edge]'),p.idleEdgePx??6,validIslandIdleEdge,disabled||!p.autoHide);
   const home=root.querySelector('[data-island-home]');
   if(home) {
     const summary=home.querySelector('[data-island-component-summary]');
@@ -267,14 +292,7 @@ export function syncIslandControls(root,state) {
       button.setAttribute('aria-pressed',String(p.hover===(button.dataset.islandExpansion==='hover')));
       syncBusy(button);
     });
-    const delay=home.querySelector('[data-island-hover-delay]');
-    if(delay){
-      const submitted=Number(delay.dataset.submitted);
-      const pending=state.dynamicIslandStatus==='saving';
-      previewIslandHoverDelay(delay,pending&&validIslandHoverDelay(submitted)?submitted:(p.hoverDelayMs??300));
-      if(!pending)delete delay.dataset.submitted;
-      syncBusy(delay);
-    }
+    syncRange(home.querySelector('[data-island-hover-delay]'),p.hoverDelayMs??300,validIslandHoverDelay);
     syncIslandStyles(home,state);
     syncExpandedWidgetPicker(home,state);
   }

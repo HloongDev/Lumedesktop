@@ -19,6 +19,7 @@ public:
     Error MakeTransparent(const Appearance&) override { return Error::Unsupported; }
     RestoreResult RestoreAppearance(const Appearance&) override { return RestoreResult::Failed; }
     Error StartCore() override { core = true; return Error::None; }
+    Error ConfigureStyles(const Styles&) override { return Error::None; }
     bool CoreAlive() const override { return core; }
     Error StopCore(bool) override { core = false; return Error::None; }
 };
@@ -55,6 +56,19 @@ int main() {
         Check(session.Apply(p), "session accepts real preferences");
         Check(session.HasWork(), "queued enable keeps host alive before running");
         Check(Pump([&] { return callbacks && session.Running(); }) && !error, "completion reaches owner");
+        const auto state = nlohmann::json::parse(session.State());
+        auto command = nlohmann::json{{"version",1},{"scope","taskbar"},{"action","styles"},{"styles",state.at("styles")}};
+        const auto edit = [&] {
+            const auto text = command.dump();
+            return session.HandleStyles(std::wstring(text.begin(), text.end()));
+        };
+        command["styles"]["enabled"] = true;
+        command["styles"]["fullscreen"]["opacity"] = 101;
+        Check(!edit() && !session.Preferences().styles.enabled, "malformed style commands leave settings alone");
+        command["styles"]["fullscreen"]["opacity"] = 68;
+        Check(edit() && Pump([&] { return !nlohmann::json::parse(session.State())["applying"].get<bool>(); }) &&
+              session.Preferences().styles.fullscreen.opacity == 68, "styles share the taskbar acknowledgement lifecycle");
+        p = session.Preferences();
         p.transparentTaskbar = false;
         Check(session.Apply(p), "configure transparency independently");
         const auto before = callbacks;
@@ -66,6 +80,7 @@ int main() {
             {}, nullptr, [](const auto&, const auto&) { return std::make_unique<Port>(); });
         const auto p = restored.Preferences();
         Check(p.enabled && !p.transparentTaskbar && p.autoHideTaskbar, "all settings persisted across sessions");
+        Check(p.styles.enabled && p.styles.fullscreen.opacity == 68, "fullscreen style persists while transparency is off");
         Check(restored.Restore() && Pump([&] { return restored.Running(); }), "persisted enabled component restarts");
         auto visible = restored.Preferences();
         visible.autoHideTaskbar = false;

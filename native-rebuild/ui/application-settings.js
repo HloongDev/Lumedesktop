@@ -9,13 +9,15 @@ import {localizeChinese} from './localization.js';
 
 export {validApplicationSettingsState as isApplicationSettingsSnapshot};
 
+// The existing "performance" route now groups all global wallpaper settings.
 const sections=['general','performance','user',...(DIAGNOSTICS_ENABLED?['diagnostics']:[]),'support','about'];
 const defaultPerformanceSettings={fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',
   powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,
   displayPausePolicy:'per-display',algorithm:'grid'};
 const text={
   'zh-CN':{
-    settings:'设置',categories:'设置分类',back:'返回',general:'通用',performance:'性能设置',user:'用户设置',autostart:'开机启动',updateReminders:'更新提醒',diagnostics:'诊断与维护',support:'问题反馈',about:'关于',agreement:'用户协议',
+    wallpaperEnabled:'启用壁纸功能',wallpaperDescription:'关闭后，首页直接打开桌面美化，停止动态壁纸播放并保留已下载的壁纸。',wallpaperPlayback:'动态壁纸播放',
+    settings:'设置',categories:'设置分类',back:'返回',general:'通用',performance:'壁纸设置',user:'用户设置',autostart:'开机启动',updateReminders:'更新提醒',diagnostics:'诊断与维护',support:'问题反馈',about:'关于',agreement:'用户协议',
     supportDescription:'遇到组件不显示、材质失效、任务栏异常、壁纸卡顿或程序崩溃时，生成一份诊断报告发给我们，我们可以据此直接定位原因。',
     supportPrivacy:'报告包含系统与显卡信息、各组件状态、运行日志和崩溃记录，不包含账号密码、登录凭据和位置信息。报告只保存在你的桌面，由你决定发给谁。',
     supportCreate:'生成诊断报告',supportLogs:'打开日志文件夹',supportWorking:'正在生成诊断报告…',
@@ -51,7 +53,7 @@ const text={
     save:'保存失败，已恢复此前设置，请重试。',network:'网络连接失败，请稍后重试。',startupError:'开机启动设置保存失败，请重试。',
     unavailable:'宿主未连接，设置未保存。',unsupported:'此操作暂不可用。',failure:'操作失败，请重试。',
     readError:'设置读取失败，请重试。',balancedError:'壁纸播放策略应用失败，请重试。',balancedRollback:'壁纸播放策略恢复失败，请重试。',
-    performanceError:'性能设置应用失败，请重试。',performanceRollback:'性能设置恢复失败，请重试。',
+    performanceError:'动态壁纸播放设置应用失败，请重试。',performanceRollback:'动态壁纸播放设置恢复失败，请重试。',
     startupRollback:'开机启动设置恢复失败，请重试。',updateDisabled:'此版本暂不支持下载或安装更新。',
     startupConflict:'检测到其他安装目录或未知启动项，未作更改。',
     updateInvalid:'更新信息验证失败，不能安装。',updateTimeout:'检查更新超时，请重试。',updateCancelled:'已取消检查更新。',
@@ -69,7 +71,8 @@ const text={
     diagnosticClearConfirm:'确定清除问题记录和运行事件吗？',
   },
   en:{
-    settings:'Settings',categories:'Settings categories',back:'Back',general:'General',performance:'Performance',user:'User settings',autostart:'Startup',updateReminders:'Update reminders',diagnostics:'Diagnostics & maintenance',support:'Report a problem',about:'About',agreement:'User agreement',
+    wallpaperEnabled:'Enable wallpapers',wallpaperDescription:'Turn off to open Desktop styles on launch and stop live wallpapers. Your downloads are kept.',wallpaperPlayback:'Live wallpaper playback',
+    settings:'Settings',categories:'Settings categories',back:'Back',general:'General',performance:'Wallpapers',user:'User settings',autostart:'Startup',updateReminders:'Update reminders',diagnostics:'Diagnostics & maintenance',support:'Report a problem',about:'About',agreement:'User agreement',
     supportDescription:'If a component does not show, materials stop working, the taskbar misbehaves, the wallpaper stutters or Lume crashes, create a diagnostic report and send it to us so the cause can be found directly.',
     supportPrivacy:'The report contains system and graphics information, component states, runtime logs and crash records. It never includes passwords, sign-in credentials or your location. It is saved on your desktop and you decide who receives it.',
     supportCreate:'Create diagnostic report',supportLogs:'Open log folder',supportWorking:'Creating the diagnostic report…',
@@ -107,8 +110,8 @@ const text={
     startupError:'Could not save the startup setting. Please try again.',unavailable:'The host is disconnected. Settings were not saved.',
     unsupported:'This operation is currently unavailable.',failure:'The operation failed. Please try again.',
     readError:'Could not read the settings. Please try again.',balancedError:'Could not apply the wallpaper playback policy.',
-    balancedRollback:'Could not restore the wallpaper playback policy.',performanceError:'Could not apply the performance settings.',
-    performanceRollback:'Could not restore the performance settings.',startupRollback:'Could not restore the startup setting.',
+    balancedRollback:'Could not restore the wallpaper playback policy.',performanceError:'Could not apply the wallpaper playback settings.',
+    performanceRollback:'Could not restore the wallpaper playback settings.',startupRollback:'Could not restore the startup setting.',
     startupConflict:'A startup entry belongs to another installation or is unrecognized. It has not been changed.',
     updateDisabled:'Downloading and installing updates is not supported in this version.',
     updateInvalid:'Update verification failed. The update cannot be installed.',updateTimeout:'The update check timed out. Please try again.',
@@ -149,7 +152,7 @@ const errorKeys={
 const icon=(name,path,width=512)=>`<svg data-icon="${name}" viewBox="0 0 ${width} 512" aria-hidden="true"><path fill="currentColor" d="${path}"/></svg>`;
 const sectionIcon={
   general:icon('sliders','M32 64C14.3 64 0 78.3 0 96s14.3 32 32 32l86.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48L480 128c17.7 0 32-14.3 32-32s-14.3-32-32-32L265.3 64C253 35.7 224.8 16 192 16s-61 19.7-73.3 48L32 64zm0 160c-17.7 0-32 14.3-32 32s14.3 32 32 32l246.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48l54.7 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-54.7 0c-12.3-28.3-40.5-48-73.3-48s-61 19.7-73.3 48L32 224zm0 160c-17.7 0-32 14.3-32 32s14.3 32 32 32l54.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48L480 448c17.7 0 32-14.3 32-32s-14.3-32-32-32l-246.7 0c-12.3-28.3-40.5-48-73.3-48s-61 19.7-73.3 48L32 384z'),
-  performance:icon('gauge','M256 8C119 8 8 119 8 256c0 61.4 22.3 117.6 59.2 161.1 5.3 6.3 13.1 9.9 21.3 9.9h31.1c11.5 0 20.9-9.3 20.9-20.9 0-5.5-2.2-10.7-6-14.6C105.3 359.3 88 309.3 88 256c0-92.6 75.4-168 168-168s168 75.4 168 168c0 53.3-17.3 103.3-46.5 135.5-3.8 3.9-6 9.1-6 14.6 0 11.5 9.3 20.9 20.9 20.9h31.1c8.2 0 16-3.6 21.3-9.9C489.7 373.6 512 317.4 512 256 512 119 401 8 256 8zM224 288a64 64 0 1 0 64-64 64 64 0 0 0-64 64zm167.8-104.2a16 16 0 0 0-22.6 0l-46.3 46.3a80 80 0 0 1 22.6 22.6l46.3-46.3a16 16 0 0 0 0-22.6z'),
+  performance:icon('image','M72 48h368a56 56 0 0 1 56 56v304a56 56 0 0 1-56 56H72a56 56 0 0 1-56-56V104a56 56 0 0 1 56-56zM64 104v288l103-126a18 18 0 0 1 28 0l43 53 94-125a18 18 0 0 1 29 0l87 117V104a8 8 0 0 0-8-8H72a8 8 0 0 0-8 8zm96 32a44 44 0 1 1 0 88 44 44 0 1 1 0-88z'),
   user:icon('user-gear','M256.5 8a120 120 0 1 1 0 240 120 120 0 1 1 0-240zM226.7 304l59.4 0 1.5 0c-12.9 26.8-7.8 58.2 11.5 79.5-20.2 22.3-24.8 55.8-9.4 83.4l22.5 40.4c.9 1.6 1.9 3.2 2.9 4.7l-237 0c-16.4 0-29.7-13.3-29.7-29.7 0-98.5 79.8-178.3 178.3-178.3zm205.9-56.4c0-13.3 10.7-24 24-24l48 0c13.3 0 24 10.7 24 24l0 6.1c0 18.9 24.1 32.8 40.5 23.4l5-2.9c11.6-6.7 26.5-2.6 33 9.1l22.4 40.2c6.2 11.2 2.6 25.2-8.2 32l-4.7 2.9c-16.2 10.1-16.2 39.9 0 50.1l4.6 2.9c10.8 6.8 14.5 20.8 8.3 32L607 483.8c-6.5 11.7-21.4 15.9-33 9.1l-4.9-2.9c-16.4-9.5-40.5 4.5-40.5 23.4l0 6.1c0 13.3-10.7 24-24 24l-48 0c-13.3 0-24-10.7-24-24l0-5.9c0-19-24.2-33-40.7-23.5l-4.8 2.8c-11.6 6.7-26.4 2.6-33-9.1l-22.6-40.4c-6.2-11.2-2.6-25.3 8.3-32.1l4.4-2.7c16.3-10.1 16.3-40.1 0-50.2l-4.5-2.8c-10.9-6.8-14.5-20.9-8.3-32.1l22.5-40.3c6.5-11.7 21.4-15.8 32.9-9.1l4.8 2.8c16.5 9.5 40.7-4.5 40.7-23.5l0-5.9zm99.9 136.2a52 52 0 1 0 -104 0 52 52 0 1 0 104 0z',640),
   autostart:icon('rocket','M128 320L24.5 320c-24.9 0-40.2-27.1-27.4-48.5L50 183.3C58.7 168.8 74.3 160 91.2 160l95 0c76.1-128.9 189.6-135.4 265.5-124.3 12.8 1.9 22.8 11.9 24.6 24.6 11.1 75.9 4.6 189.4-124.3 265.5l0 95c0 16.9-8.8 32.5-23.3 41.2l-88.2 52.9c-21.3 12.8-48.5-2.6-48.5-27.4L192 384c0-35.3-28.7-64-64-64l-.1 0zM400 160a48 48 0 1 0 -96 0 48 48 0 1 0 96 0z'),
   diagnostics:icon('wrench','M497.9 115.7c-13.1-13.1-34.4-13.1-47.5 0l-59.1 59.1-44.1-44.1 59.1-59.1c13.1-13.1 13.1-34.4 0-47.5-57.6-57.6-151-57.6-208.6 0-37.8 37.8-50.2 91.7-37.3 140.3L29.8 334.9c-39.7 39.7-39.7 104 0 143.7s104 39.7 143.7 0l170.5-170.5c48.6 12.9 102.5.5 140.3-37.3 57.6-57.6 57.6-151 0-208.6zM125.6 435.8c-16 0-29-13-29-29s13-29 29-29 29 13 29 29-13 29-29 29z'),
@@ -170,7 +173,7 @@ const sectionIcon={
  * DOM：button[data-settings-section]、[data-settings-panel] 使用 general/performance/user/diagnostics/support/about。
  */
 export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=()=>{},onAccountBusyChange=()=>{},onUpdateChange=()=>{},
-  diagnostics=null,getDiagnosticsContext=()=>({})}={}) {
+  wallpaperEnabled=true,onWallpaperEnabled=()=>{},diagnostics=null,getDiagnosticsContext=()=>({})}={}) {
   const doc=host.ownerDocument,root=doc.createElement('div');
   root.className='application-settings';root.dataset.applicationSettings='';
   root.innerHTML=`<button type="button" class="settings-side-nav__back settings-side-nav__back--titlebar" data-settings-back>${titlebarBackIcon}</button><aside class="application-settings__nav settings-side-nav"><div class="application-settings__title-row">
@@ -193,14 +196,19 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <p class="application-settings__message error" data-directory-error role="alert" hidden></p>
     <div class="application-settings__description application-settings__directory-note" role="status">
     <div data-directory-notice></div><div data-settings-text="dataFolderCancel" hidden></div></div></div>
+    </div></div>
+    <div class="application-settings__panel" data-settings-panel="performance" hidden>
+    <div class="application-settings__fields">
+    <div class="application-settings__field"><label class="application-settings__switch-row"><span class="application-settings__label" data-settings-text="wallpaperEnabled"></span>
+    <input type="checkbox" role="switch" data-setting="wallpaperEnabled" aria-describedby="wallpaper-description" aria-controls="wallpaper-options"></label>
+    <p id="wallpaper-description" class="application-settings__description" data-settings-text="wallpaperDescription"></p></div>
+    <div id="wallpaper-options" class="application-settings__fields">
     <div class="application-settings__field"><div class="application-settings__label" data-settings-text="wallpaperFolder"></div>
     <div class="application-settings__path-row"><code class="application-settings__path" data-settings-path="wallpaper">—</code>
     <button type="button" class="application-settings__path-button" data-settings-action="chooseWallpaperDirectory" data-settings-text="changeFolder"></button></div>
-    <p class="application-settings__description" data-settings-text="wallpaperFolderDescription"></p></div></div></div>
-    <div class="application-settings__panel" data-settings-panel="performance" hidden>
-    <div class="application-settings__diagnostics-intro"><div class="application-settings__label" data-settings-text="performance"></div>
+    <p class="application-settings__description" data-settings-text="wallpaperFolderDescription"></p></div>
+    <div><div class="application-settings__label" data-settings-text="wallpaperPlayback"></div>
     <p class="application-settings__description" data-settings-text="performanceDescription"></p></div>
-    <div class="application-settings__fields">
     ${['fullscreenBehavior','focusBehavior','batteryBehavior','powerSaverBehavior','remoteDesktopBehavior'].map((key,index)=>{
       const labels=['pauseWhenFullscreen','pauseWhenFocused','pauseOnBattery','pauseInPowerSaver','pauseInRemoteDesktop'];
       return `<label class="application-settings__field"><span class="application-settings__label" data-settings-text="${labels[index]}"></span><select data-performance-setting="${key}"><option value="pause" data-settings-text="pause"></option><option value="ignore" data-settings-text="ignore"></option></select></label>`;
@@ -209,7 +217,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <input type="checkbox" role="switch" data-performance-setting="restartAfterLockScreen"></label></div>
     <label class="application-settings__field"><span class="application-settings__label" data-settings-text="displayPausePolicy"></span><select data-performance-setting="displayPausePolicy"><option value="per-display" data-settings-text="perDisplay"></option><option value="all" data-settings-text="allDisplays"></option></select></label>
     <label class="application-settings__field"><span class="application-settings__label" data-settings-text="pauseAlgorithm"></span><select data-performance-setting="algorithm"><option value="foreground" data-settings-text="algorithmForeground"></option><option value="all" data-settings-text="algorithmAll"></option><option value="grid" data-settings-text="algorithmGrid"></option></select></label>
-    </div></div>
+    </div></div></div>
     <div class="application-settings__panel" data-settings-panel="user" hidden><div data-account-host></div></div>
     <div class="application-settings__panel application-settings__diagnostics" data-settings-panel="support" hidden>
     <div class="application-settings__diagnostics-intro"><div class="application-settings__label" data-settings-text="support"></div>
@@ -252,7 +260,8 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
   const $=selector=>root.querySelector(selector),panels=[...root.querySelectorAll('[data-settings-panel]')];
   const account=mountAccount($('[data-account-host]'),{bridge,onBusyChange:onAccountBusyChange});
   let state={revision:-1,language:'zh-CN',performanceSettings:{...defaultPerformanceSettings},autostart:true,updateReminders:true,busy:false,error:'',update:{status:'idle',version:'',progress:0}};
-  let confirmed={language:'zh-CN',performanceSettings:{...defaultPerformanceSettings},autostart:true,updateReminders:true,interfaceScale:75};
+  let confirmed={language:'zh-CN',performanceSettings:{...defaultPerformanceSettings},autostart:true,updateReminders:true,wallpaperEnabled,interfaceScale:75};
+  const simpleSettings=['language','autostart','updateReminders','wallpaperEnabled'];
   let section='general',pending=null,localError='',localNotice='',disposed=false,requested=false,
     displayLanguage='zh-CN',pendingDiagnosticClear=null;
   const scroll=new Map();
@@ -272,6 +281,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     if(disposed) return;
     syncSettingsPending(root,state.revision>=0&&(state.busy||!!pending));
     const language=effective('language'),t=text[language]||text['zh-CN'];
+    $('#wallpaper-options').hidden=!effective('wallpaperEnabled');
     root.lang=language;root.dataset.settingsSection=section;
     root.querySelector('nav').setAttribute('aria-label',t.categories);
     root.querySelectorAll('[data-settings-text]').forEach(e=>{e.textContent=t[e.dataset.settingsText];});
@@ -298,7 +308,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     folderError.textContent=state.dataDirectoryError ? (t[state.dataDirectoryError] || t.failure) : '';
     syncSettingsControlBusy($('[data-settings-action="chooseDataDirectory"]'),busy);
     syncSettingsControlBusy($('[data-settings-action="chooseWallpaperDirectory"]'),busy);
-    for(const key of ['language','autostart','updateReminders']) {
+    for(const key of simpleSettings) {
       const control=root.querySelector('[data-setting="'+key+'"]');
       if(key==='language')control.value=effective(key);
       else {control.checked=effective(key);control.setAttribute('aria-checked',String(effective(key)));}
@@ -403,11 +413,10 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
       if(check.fix){const fix=doc.createElement('p');fix.className='application-settings__diagnostics-evidence-item';fix.textContent=t.supportFix+check.fix;list.append(fix);}
     }
   }
-  function render(nextSection) {
+  function render(nextSection=section) {
     if(disposed) return null;
-    if(nextSection==='diagnostics'&&!DIAGNOSTICS_ENABLED)nextSection='general';
     captureScroll();
-    if(sections.includes(nextSection))section=nextSection;
+    section=sections.includes(nextSection)?nextSection:'general';
     if(root.parentNode!==host)host.replaceChildren(root);
     panels.forEach(panel=>{panel.hidden=panel.dataset.settingsPanel!==section;});
     const panel=$(`[data-settings-panel="${section}"]`);
@@ -471,8 +480,10 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     state={...message,update:{...message.update}};
     // settled 快照始终携带 native 已确认值；回滚失败也必须显示实际值，不能捏造恢复成功。
     if(!message.busy)confirmed={language:message.language,performanceSettings:{...message.performanceSettings},
-      autostart:message.autostart,updateReminders:message.updateReminders??true,interfaceScale:message.interfaceScale??75};
+      autostart:message.autostart,updateReminders:message.updateReminders??true,
+      wallpaperEnabled:message.wallpaperEnabled??true,interfaceScale:message.interfaceScale??75};
     if(pending && !message.busy && message.revision>pending.revision)pending=null;
+    if(!message.busy)onWallpaperEnabled(confirmed.wallpaperEnabled);
     localError='';sync();
     if(showFolderChange)$('[data-directory-notice]').closest('.application-settings__field').scrollIntoView?.({block:'nearest'});
     return true;
@@ -575,7 +586,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
       request('performanceSettings',{value:next});return;
     }
     const key=event.target.dataset.setting;
-    if(!['language','autostart','updateReminders'].includes(key))return;
+    if(!simpleSettings.includes(key))return;
     if(event.target.getAttribute('aria-disabled')==='true') {sync();return;}
     const value=key==='language'?event.target.value:event.target.checked;
     if(key==='language' && !['zh-CN','zh-TW','en'].includes(value)) {sync();return;}
