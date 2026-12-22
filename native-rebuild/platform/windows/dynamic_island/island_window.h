@@ -100,7 +100,8 @@ struct IslandDisplay {
     unsigned hoverDelayMs = 300; // 100..1000 ms in 50 ms steps.
     IslandAnimationSpeed animationSpeed = IslandAnimationSpeed::Normal;
     IslandBounce bounce = IslandBounce::Normal;
-    bool autoHide = true;        // Idle: tuck against the screen top, leaving a sliver to hover.
+    bool autoHide = true;
+    unsigned idleEdgePx = 6;     // 0..20 before size/DPI scaling. Zero hides the whole window.
     bool autoPopupEnabled = true;  // Surface playback changes and external clipboard copies.
     IslandSize size = IslandSize::Standard;
     IslandMaterial material = IslandMaterial::None;
@@ -128,7 +129,7 @@ inline bool operator==(const IslandDisplay& a, const IslandDisplay& b) {
            a.leftWidget==b.leftWidget&&a.rightWidget==b.rightWidget&&a.hideFullscreen == b.hideFullscreen && a.topmost == b.topmost &&
            a.hoverExpand == b.hoverExpand && a.hoverDelayMs == b.hoverDelayMs &&
            a.animationSpeed == b.animationSpeed && a.bounce == b.bounce && a.size == b.size && a.material == b.material &&
-           a.autoHide == b.autoHide && a.autoPopupEnabled == b.autoPopupEnabled &&
+           a.autoHide == b.autoHide && a.idleEdgePx == b.idleEdgePx && a.autoPopupEnabled == b.autoPopupEnabled &&
            a.shape == b.shape && a.clockStyle == b.clockStyle && a.calendarStyle == b.calendarStyle &&
            a.countdownDate == b.countdownDate && a.countdownTitle == b.countdownTitle &&
            a.countdownCountUp == b.countdownCountUp &&

@@ -30,7 +30,7 @@ import {
 import {updateClockPreview} from './clock.js';
 import {mountRadialShortcut} from './radial.js';
 import {mountDockSummonShortcut,syncDockControls} from './dock.js';
-import {islandStatus,syncIslandControls,validIslandHoverDelay,previewIslandHoverDelay} from './dynamic-island.js';
+import {islandStatus,syncIslandControls,previewIslandRange} from './dynamic-island.js';
 import {createComponentSettingsController} from './component-settings.js';
 import {createComponentSettingsCommands} from './component-settings-commands.js';
 import {mountOrganizerTitleEditor} from './organizer.js';
@@ -804,9 +804,9 @@ document.addEventListener("keydown",event=>{
   }
 });
 content.addEventListener("input", (event) => {
-  if(event.target.matches('[data-island-hover-delay]')){
+  if(event.target.matches('[data-island-hover-delay],[data-island-idle-edge]')){
     if(event.target.disabled||event.target.getAttribute('aria-disabled')==='true')syncIslandControls(content,state);
-    else previewIslandHoverDelay(event.target,event.target.valueAsNumber);
+    else previewIslandRange(event.target,event.target.valueAsNumber);
     return;
   }
   if(componentCommands.input(event.target))return;
@@ -828,11 +828,12 @@ content.addEventListener("change", (event) => {
     if(edge!==(state.dock.edge??'bottom'))request('dock','edge',edge);
     return;
   }
-  if(event.target.matches('[data-island-hover-delay]')){
+  if(event.target.matches('[data-island-hover-delay],[data-island-idle-edge]')){
     const slider=event.target,value=slider.valueAsNumber;
-    if(slider.disabled||slider.getAttribute('aria-disabled')==='true'||!validIslandHoverDelay(value)){syncIslandControls(content,state);return;}
-    if(value!==(state.dynamicIsland.hoverDelayMs??300)){
-      slider.dataset.submitted=String(value);request('dynamicIsland','hoverDelayMs',value);
+    if(slider.disabled||slider.getAttribute('aria-disabled')==='true'||!previewIslandRange(slider,value)){syncIslandControls(content,state);return;}
+    const key=slider.hasAttribute('data-island-idle-edge')?'idleEdgePx':'hoverDelayMs';
+    if(value!==state.dynamicIsland[key]){
+      slider.dataset.submitted=String(value);request('dynamicIsland',key,value);
     }
     return;
   }

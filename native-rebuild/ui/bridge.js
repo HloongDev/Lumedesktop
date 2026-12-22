@@ -19,7 +19,7 @@ import {validMusicDesktopCommand,validMusicDesktopMessage} from './music-desktop
 import {validNotesCommand,validNotesMessage} from './notes.js';
 import {validRadialShortcut,validRadialState} from './radial.js';
 import {validDockState,validDockSummonMode,validDockSummonShortcut} from './dock.js';
-import {validIslandState,validIslandPreview} from './dynamic-island.js';
+import {validIslandState,validIslandPreview,validIslandIdleEdge} from './dynamic-island.js';
 import {validIslandNotificationCommand,validIslandNotificationState} from './island-notifications-protocol.js';
 import {validExpandedLayout} from './expanded-widgets.js';
 // "sevenSegment" and "pixel" are retired: the host shows "simple" for them.
@@ -710,6 +710,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (['leftWidget','rightWidget'].includes(action) && Number.isInteger(value) && value>=0 && value<=30 && value!==18) ||
             (action==='screen' && integerIn(value,0,64)) ||
             (action==='hoverDelayMs' && integerIn(value,100,1000)) ||
+            (action==='idleEdgePx' && validIslandIdleEdge(value)) ||
             (action==='expandedLayout' && validExpandedLayout(value)) ||
             (action==='countdownDate' && integerIn(value,0,2932896)) ||
             (action==='clockStyle' && ['simple','progress','digital','date','flip','pixel'].includes(value)) ||

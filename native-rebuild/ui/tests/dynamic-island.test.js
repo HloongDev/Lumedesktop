@@ -47,6 +47,26 @@ test('native acknowledgement settles requests while preserving confirmed prefere
   assert.equal(state.dynamicIslandStatus,'error');assert.equal(state.dynamicIsland.enabled,true);
   assert.equal(reduce(state,{type:'unavailable',scope:'all'}).dynamicIslandStatus,'unavailable');
 });
+test('idle edge accepts whole scaled pixels, including zero, and preserves old settings',()=>{
+  const sent=[],bridge=createBridge({postMessage:message=>sent.push(message)});
+  assert.equal(initialState().dynamicIsland.idleEdgePx,6);
+  const legacy=reduce(initialState(),{type:'host',message:snapshot()});
+  assert.equal(legacy.dynamicIsland.idleEdgePx,6);
+  assert.match(islandPage(legacy),/data-island-idle-edge [^>]*value="6"[^>]*disabled/);
+  for(const idleEdgePx of [0,1,6,20]){
+    assert.ok(bridge.send('dynamicIsland','idleEdgePx',idleEdgePx));
+    assert.equal(sent.at(-1),`v1|dynamicIsland|idleEdgePx|${idleEdgePx}`);
+    const message=snapshot({idleEdgePx,autoHide:true});
+    assert.ok(validHostMessage(message));
+    const state=reduce(legacy,{type:'host',message});
+    assert.equal(state.dynamicIsland.idleEdgePx,idleEdgePx);
+    assert.match(islandPage(state),new RegExp(`for="island-idle-edge">${idleEdgePx} px`));
+  }
+  for(const idleEdgePx of [-1,21,0.5,'0',null,true]){
+    assert.equal(validHostMessage(snapshot({idleEdgePx})),false);
+    assert.equal(bridge.send('dynamicIsland','idleEdgePx',idleEdgePx),false);
+  }
+});
 test('playback popup preference defaults on and requires a boolean native command and confirmation',()=>{
   const sent=[];
   const bridge=createBridge({postMessage:message=>sent.push(message)});
