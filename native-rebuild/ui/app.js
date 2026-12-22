@@ -3,6 +3,7 @@ import { prepareInitialView } from "./startup.js";
 import {mountSettingsSelect} from './settings-frame.js';
 import {mountSettingsChoice} from './settings-choice.js';
 import {mountSettingsRanges} from './settings-range.js';
+import {editTaskbarStyle} from './system-feature-state.js';
 import {mountInteractionMotion} from './interaction-motion.js';
 import {
   initialState,
@@ -417,7 +418,7 @@ function render() {
     }
   }
   wallpaperScroll.restore(content,state);
-  componentSettings.syncScopes(['radial','dock','dynamicIsland',...(state.view==='weather'?['weather']:[])],state);
+  componentSettings.syncScopes(['radial','dock','dynamicIsland','taskbar',...(state.view==='weather'?['weather']:[])],state);
   glass.sync();
   unmountChoice.refresh();
   syncDropZone();
@@ -651,6 +652,12 @@ function wallpaperAction(button) {
 function request(scope, key, ...values) {
   if ((scope === 'clock' ? state.status : state[`${scope}Status`]) === 'saving') return;
   if (['taskbar','minimize','radial','dock','dynamicIsland'].includes(scope) && state[`${scope}Status`]==='loading') return;
+  if(scope==='taskbar' && key==='style'){
+    const styles=editTaskbarStyle(state,...values);
+    if(!styles)return;
+    key='styles';
+    values=[styles];
+  }
   if (bridge.send(scope, key, ...values))
     dispatch({ type: "request", scope, key, value:values[0] });
   else dispatch({ type: "unavailable", scope });

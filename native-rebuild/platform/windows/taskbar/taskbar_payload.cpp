@@ -1,4 +1,6 @@
 #include "platform/windows/taskbar/taskbar_payload.h"
+#include "platform/windows/local_settings_file_store.h"
+#include "core/taskbar/taskbar_styles.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <array>
@@ -10,6 +12,7 @@
 namespace lume::platform::windows {
 namespace {
 struct Entry { const wchar_t* file; const char* x64; const char* arm64; };
+#include "portable_taskbar_hashes.h"
 constexpr Entry Files[] = {
     {L"Assets/SplashScreen.jpeg", "2E18F60892B528DE45B01A79DD07C45CBF5760539663F5FEA74115DEDB137CC4", "2E18F60892B528DE45B01A79DD07C45CBF5760539663F5FEA74115DEDB137CC4"},
     {L"Assets/SplashScreen.scale-400.jpeg", "4C9634AC99EF09BA7A503E269C6FE388323D9C20627E04C5DB339BBF5CA3B738", "4C9634AC99EF09BA7A503E269C6FE388323D9C20627E04C5DB339BBF5CA3B738"},
@@ -19,6 +22,8 @@ constexpr Entry Files[] = {
     {L"ProgramLog.dll", "0A15895ED3F9456AF75DC8AD4EC70769429B1734C8C2ECBDACE322C2547C8629", "E2E255126A1D120DDF0160231717E02A1FA6749926617AB0A11863C935D70245"},
     {L"resources.pri", "18E547BCD38F54C8380BAF8A1781347262DDCAC480C6D27D1BFC7489C23257AC", "18E547BCD38F54C8380BAF8A1781347262DDCAC480C6D27D1BFC7489C23257AC"},
     {L"Xaml.dll", "E5BBB0767E5735466F9E13F4C6A441CC50DF891CEB8E39D23B676C676A9511E3", "9B4BC015E4E654E26F5FA8E1E929422B64EB0BF279331EB2F41C4DD88592B6C3"},
+};
+constexpr Entry RuntimeFiles[] = {
     {L"msvcp140.dll", "0F885B509A685D2BBFA652FED26B5FB31D88FBDAB0A978C641D1C7B8AA460AA9", "045FAEAB0B5710816AE160EA20DAE8495FFC11BB51FECA15D22AAF7FF3752CB3"},
     {L"msvcp140_atomic_wait.dll", "640B2AEFCED484D0368EEA5BDD06ADDD0658A3A70A49256E560D6923B404A479", "4384E35592B7BE1F0B80718EBA2F779060D73C3E232EB1BFADF8A4CB9B14601F"},
     {L"vcruntime140.dll", "D5E4D9A3E835FA679450145D6A7D94E36573A509317111904D9B3712C30D9066", "D8A8513921544569837E400D37CC71302819967AE6DEFA932266A7ECB41DBAF9"},
@@ -102,32 +107,67 @@ taskbar::Error VerifyTaskbarPayload(const std::filesystem::path& root, bool arm6
     if (root.empty() || !NoReparse(root)) return taskbar::Error::MissingPayload;
     if (!HashMatches(root / L"SHA256SUMS.txt", ManifestHash) ||
         !HashMatches(root / L"settings.json", SettingsHash)) return taskbar::Error::PayloadIntegrity;
-    for (const auto& file : Files) {
+    const auto verify = [&](const Entry& file) {
         const auto hash = ExpectedHash(file, arm64);
-        if (hash && !HashMatches(root / (arm64 ? L"arm64" : L"x64") / file.file, hash))
-            return taskbar::Error::PayloadIntegrity;
-    }
+        return !hash || HashMatches(root / (arm64 ? L"arm64" : L"x64") / file.file, hash);
+    };
+    for (const auto& file : Files) if (!verify(file)) return taskbar::Error::PayloadIntegrity;
+    for (const auto& file : RuntimeFiles) if (!verify(file)) return taskbar::Error::PayloadIntegrity;
     return taskbar::Error::None;
 }
 taskbar::Error StageTaskbarPayload(const TaskbarPaths& paths, bool arm64,
                                   const std::atomic_bool& cancel,
-                                  std::filesystem::path& executable) {
+                                  std::filesystem::path& executable, bool portable) {
     if (cancel) return taskbar::Error::Cancelled;
     const auto verified = VerifyTaskbarPayload(paths.payloadRoot, arm64);
     if (verified != taskbar::Error::None) return verified;
     if (paths.cacheRoot.empty() || !NoReparse(paths.cacheRoot)) return taskbar::Error::MissingPayload;
     const auto architecture = arm64 ? L"arm64" : L"x64";
-    const auto destination = paths.cacheRoot / L"2026.1" / architecture;
-    for (const auto& file : Files) {
+    const auto destination = paths.cacheRoot / (portable ? L"ttb-2026.2" : L"2026.1") / architecture;
+    for (const auto& file : RuntimeFiles) {
         if (cancel) return taskbar::Error::Cancelled;
         const auto hash = ExpectedHash(file, arm64);
         if (!hash) continue;
         if (!StageFile(paths.payloadRoot / architecture / file.file, destination / file.file,
                        hash)) return taskbar::Error::PayloadIntegrity;
     }
-    if (!StageFile(paths.payloadRoot / L"settings.json", destination / L"settings.json", SettingsHash))
-        return taskbar::Error::PayloadIntegrity;
-    executable = destination / L"LumeTaskbarCore.exe";
+    // Each engine needs its own matching TAP, hooks and XAML libraries.
+    if (portable) {
+        const auto source = paths.payloadRoot / L"portable" / architecture;
+        std::error_code error;
+        if (!NoReparse(source) || !std::filesystem::is_directory(source, error)) return taskbar::Error::MissingPayload;
+        for (const auto& file : PortableFiles) {
+            if (cancel) return taskbar::Error::Cancelled;
+            const auto hash = arm64 ? file.arm64 : file.x64;
+            if (!HashMatches(source / file.file, hash) || !StageFile(source / file.file, destination / file.file, hash))
+                return taskbar::Error::PayloadIntegrity;
+        }
+        executable = destination / L"TranslucentTB.exe";
+    } else {
+        for (const auto& file : Files) {
+            if (cancel) return taskbar::Error::Cancelled;
+            if (!StageFile(paths.payloadRoot / architecture / file.file, destination / file.file, ExpectedHash(file, arm64)))
+                return taskbar::Error::PayloadIntegrity;
+        }
+        if (!StageFile(paths.payloadRoot / L"settings.json", destination / L"settings.json", SettingsHash))
+            return taskbar::Error::PayloadIntegrity;
+        executable = destination / L"LumeTaskbarCore.exe";
+    }
+    return taskbar::Error::None;
+}
+
+taskbar::Error WriteTaskbarStyles(const std::filesystem::path& executable, const taskbar::Styles& styles, bool fullscreen) {
+    // Portable TTB watches settings.json beside its executable. Commit the
+    // complete file in one rename, never touching a user's own installation.
+    const auto target = executable.parent_path() / L"settings.json";
+    const auto temp = executable.parent_path() / L"settings.json.tmp";
+    if (!NoReparse(target) || !NoReparse(temp)) return taskbar::Error::PayloadIntegrity;
+    LocalSettingsFileStore files;
+    if (!files.Write(temp.u8string(), taskbar::TranslucentTBSettings(styles, fullscreen)) ||
+        !files.Rename(temp.u8string(), target.u8string())) {
+        files.Remove(temp.u8string());
+        return taskbar::Error::ApplyAppearance;
+    }
     return taskbar::Error::None;
 }
 }  // namespace lume::platform::windows

@@ -98,7 +98,9 @@ void Scenario() {
     ApplicationTray tray;
     // Explorer is absent on the isolated desktop. The actual callback HWND is
     // enough to test the production menu without adding an icon to the user's tray.
-    tray.Create(GetModuleHandleW(nullptr), [&](TrayAction action) { actions.push_back(action); });
+    TrayMenuState menu;
+    tray.Create(GetModuleHandleW(nullptr), [&](TrayAction action) { actions.push_back(action); },
+                {}, {}, [&]{ return menu; });
     Check(tray.Window() && !IsWindowVisible(tray.Window()), "real tray callback owner remains hidden");
     if (!tray.Window()) return;
     const auto callback = [&](UINT message, int down, Operation operation, TrayAction expected) {
@@ -127,7 +129,9 @@ void Scenario() {
     context.foreignForeground = true; context.foreground = app;
     window_layer::applicationCeiling = [=] { return app; };
     callback(WM_CONTEXTMENU, 1, Operation::Select, TrayAction::ExportDiagnostics);
-    callback(WM_RBUTTONUP, 2, Operation::Select, TrayAction::Exit);
+    menu = {true, true};
+    callback(WM_CONTEXTMENU, 1, Operation::Select, TrayAction::ResetTaskbar);
+    callback(WM_RBUTTONUP, 3, Operation::Select, TrayAction::Exit);
     callback(WM_RBUTTONUP, 0, Operation::Escape, TrayAction::Open);
     callback(WM_CONTEXTMENU, 0, Operation::Outside, TrayAction::Open);
     // This explicit user action remains reachable even when desktop widgets are

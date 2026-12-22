@@ -1,6 +1,8 @@
 add_library(lume-taskbar-windows STATIC
   taskbar_payload.cpp taskbar_frameworks.cpp taskbar_core_process.cpp taskbar_port.cpp taskbar_visibility.cpp taskbar_watch.cpp taskbar_runtime.cpp taskbar_desktop_recovery.cpp)
 target_include_directories(lume-taskbar-windows PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../..")
+include("${PROJECT_SOURCE_DIR}/cmake/TranslucentTB.cmake")
+target_include_directories(lume-taskbar-windows PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 if(LUME_SIGNED_TASKBAR_SOURCE)
   set(_taskbar_manifest "${lume_taskbar_source}/SHA256SUMS.txt")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_taskbar_manifest}")
@@ -21,7 +23,6 @@ if(LUME_SIGNED_TASKBAR_SOURCE)
   string(TOUPPER "${_taskbar_manifest_hash}" _taskbar_manifest_hash)
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/signed_taskbar_hashes.h" CONTENT
     "constexpr auto ManifestHash = \"@_taskbar_manifest_hash@\";\nconstexpr Entry SignedFiles[] = {\n@_taskbar_signed_entries@};\n" @ONLY)
-  target_include_directories(lume-taskbar-windows PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_compile_definitions(lume-taskbar-windows PRIVATE LUME_USE_SIGNED_TASKBAR_PAYLOAD=1)
 endif()
 target_compile_features(lume-taskbar-windows PUBLIC cxx_std_17)

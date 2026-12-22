@@ -1,4 +1,5 @@
 #include "core/taskbar/taskbar_store.h"
+#include "core/taskbar/taskbar_styles.h"
 #include "vendor/nlohmann/json.hpp"
 #include <cstdlib>
 #include <iostream>
@@ -30,6 +31,39 @@ public:
 };
 }
 int main() {
+    {
+        using Json = nlohmann::json;
+        Record custom, restored;
+        std::string encoded;
+        Check(Encode(custom, encoded) && !Json::parse(encoded).contains("styles"), "unchanged v2 files for old defaults");
+        auto& s = custom.preferences.styles;
+        s.enabled = true;
+        s.visible = {"blur", "#ABCDEF", 40, 42, true, false};
+        s.maximized.accent = "opaque";
+        s.start = {"normal"};
+        s.fullscreen = {"acrylic", "#123456", 50, 9, false, true};
+        Check(Encode(custom, encoded) && Decode(encoded, restored) && restored.preferences.styles == s,
+              "independent portable profiles survive restart");
+        const auto normal = Json::parse(TranslucentTBSettings(s, false));
+        const auto full = Json::parse(TranslucentTBSettings(s, true));
+        Check(normal["desktop_appearance"]["accent"] == "clear" && !normal["desktop_appearance"].contains("enabled") &&
+              normal["maximized_window_appearance"]["accent"] == "opaque" && normal["visible_window_appearance"]["blur_radius"] == 42 &&
+              normal["visible_window_appearance"]["show_peek"] == true && normal["search_opened_appearance"]["enabled"] == false,
+              "TTB receives the seven upstream states and their own options");
+        Check(full["visible_window_appearance"]["accent"] == "acrylic" &&
+              full["maximized_window_appearance"]["color"] == "#12345680" && full["visible_window_appearance"]["show_line"] == true &&
+              full["start_opened_appearance"] == normal["start_opened_appearance"] && full["hide_tray"] == true &&
+              full["disable_saving"] == true && full["copy_dlls"] == false && full["verbosity"] == "off",
+              "borderless and maximized fullscreen use acrylic RGBA without taking over other TTB states");
+        s.fullscreen.accent = "inherit";
+        Check(Json::parse(TranslucentTBSettings(s, true)) == normal, "optional fullscreen override can be disabled");
+        for (const auto& invalid : {Json{{"accent","invalid"}}, Json{{"accent","inherit"}}, Json{{"color","#ff"}},
+             Json{{"showPeek","yes"}}, Json{{"opacity",101}}, Json{{"blurRadius",751}}, Json{{"path","bad"}}}) {
+            auto data = Json::parse(encoded);
+            data["styles"]["desktop"].update(invalid);
+            Check(!Decode(data.dump(), restored), "invalid styles cannot override the recovery file");
+        }
+    }
     Check(std::string(ErrorName(Error::CoreRestartRequired)) == "core-restart-required" &&
           std::string(ErrorName(Error::CoreAttachTimeout)) == "core-attach-timeout" &&
           std::string(ErrorName(Error::CoreEffectUnconfirmed)) == "core-effect-unconfirmed",

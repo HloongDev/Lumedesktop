@@ -15,6 +15,7 @@ import {desktopIconsPage} from '../desktop-icons.js';
 import {taskbarPage} from '../taskbar.js';
 import {minimizePage} from '../minimize.js';
 import {installStartupBrowserApis} from './startup-dom.mjs';
+import {taskbarSnapshot} from './taskbar-fixture.mjs';
 
 const components=[
   ['clock',clockPage,['clock-style']],
@@ -252,9 +253,12 @@ for(const [scope,,controls] of components) {
   });
 }
 
+const customStyles={...taskbarSnapshot().styles,enabled:true};
 const fixtureCases=[
   ['icons','desktop_icons_manager_test.cpp',[['enabled',true],['delay',9],['restoreOnInput',false]]],
-  ['taskbar','desktop_taskbar_test.cpp',[['enabled',true],['autoHide',true],['transparent',false],['hideBehavior','fully-hidden'],['hideBehavior','auto-hide'],['autoHide',false]]],
+  ['taskbar','desktop_taskbar_test.cpp',[['enabled',true],['styles',customStyles],
+    ['styles',{...customStyles,fullscreen:{...customStyles.fullscreen,opacity:65}}],
+    ['autoHide',true],['transparent',false],['hideBehavior','fully-hidden'],['hideBehavior','auto-hide'],['autoHide',false]]],
   ['minimize','desktop_minimize_test.cpp',[['enabled',true],['durationMs',600],['engine','classic'],['restore',false]]],
   ['almanac','desktop_almanac_test.cpp',[['enabled',true],['material','liquid-glass']]],
   ['performance','desktop_performance_test.cpp',[['enabled',true],['material','liquid-glass']]],
@@ -286,6 +290,7 @@ for(const [scope,file,requests] of fixtureCases) {
       return;
     }
     let preferences=scope==='weather'?{city:'shanghai'}:{},enabled=false;
+    if(scope==='taskbar')preferences.styles=taskbarSnapshot().styles;
     const reply=(applied,revision)=>({...hostMessage(scope,enabled,{applied,revision}),...preferences});
     await withApp(scope,'fixture-enable',async({dom,receive,commands,find})=>{
       receive(reply(false,0));
@@ -296,7 +301,8 @@ for(const [scope,file,requests] of fixtureCases) {
       for(const [index,[key,value]] of requests.entries()) {
         await flushMutations();
         assert.equal(writes().length,before+index+1,'夹具应逐项等待宿主确认，不能停在已移除的主开关');
-        assert.equal(writes().at(-1),`v1|${scope}|${key}|${value}`,`${file} 第 ${index+1} 条命令`);
+        const expected=key==='styles'?{version:1,scope,action:key,styles:value}:`v1|${scope}|${key}|${value}`;
+        assert.deepEqual(writes().at(-1),expected,`${file} 第 ${index+1} 条命令`);
         if(key==='enabled') {
           assert.ok(find(`.Card [data-action="${action(scope)}"]`),'只能通过外部卡片启用');
           enabled=value;

@@ -409,6 +409,17 @@ foreach ($relative in $taskbarFiles) {
     New-Item -ItemType Directory -Force -Path (Split-Path $destination -Parent) | Out-Null
     Copy-Item -LiteralPath $builtFile -Destination $destination
 }
+foreach ($line in Get-Content -LiteralPath (Join-Path $releaseRoot 'taskbar-portable.txt')) {
+    if ($line -notmatch '^([0-9A-F]{64}) \*(portable/(?:x64|arm64)/(?:Assets/)?[\w.-]+\.(?:exe|dll|pri|jpeg))$') {
+        throw "Invalid portable taskbar manifest entry: $line"
+    }
+    $hash, $relative = $Matches[1], $Matches[2]
+    $builtFile = Join-Path $releaseRoot ('taskbar-runtime/' + $relative)
+    if ((Get-FileHash -LiteralPath $builtFile).Hash -ne $hash) { throw "Stale TranslucentTB file: $relative" }
+    $destination = Join-Path $stage ('taskbar-runtime/' + $relative)
+    New-Item -ItemType Directory -Force -Path (Split-Path $destination -Parent) | Out-Null
+    Copy-Item -LiteralPath $builtFile -Destination $destination
+}
 # Use the build's UI manifest so packaging and Release share one resource policy.
 $uiSource = Join-Path $repoRoot 'native-rebuild\ui'
 $uiInstallChecks = [Collections.Generic.List[string]]::new()

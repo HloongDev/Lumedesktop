@@ -1,4 +1,5 @@
 import {islandStyleWidgets} from './island-styles.js';
+import {validTaskbarStyles} from './system-feature-state.js';
 import {isGeoWeatherCity} from './weather-location.js';
 import {validIslandToolsCommand,validIslandToolsState} from './island-tools-protocol.js';
 import {validAgentCommand,validAgentState} from './agent-reminders-protocol.js';
@@ -422,10 +423,12 @@ export function validHostMessage(m) {
     return exactKeys(m,['version','type','enabled','running','transparentTaskbar','autoHideTaskbar','hideBehavior',
       'applying','pendingRecovery','taskbars','mode','error','loadStatus','revision'],
       ['effectStatus','taskbarType','stage','hresult','registeredTaskbars','backgrounds','appliedTaskbars',
-        'hideApplied','effectiveAutoHide','fullyHidden','autoHideDemand']) &&
+        'hideApplied','effectiveAutoHide','fullyHidden','autoHideDemand','styles']) &&
+      (!Object.hasOwn(m,'styles')||validTaskbarStyles(m.styles)) &&
       ['enabled','running','transparentTaskbar','autoHideTaskbar','applying','pendingRecovery'].every(key=>typeof m[key]==='boolean') &&
       ['hideApplied','effectiveAutoHide','fullyHidden','autoHideDemand'].every(key=>!Object.hasOwn(m,key)||typeof m[key]==='boolean') &&
-      (!Object.hasOwn(m,'effectStatus')||['inactive','initializing','applied','pending','failed'].includes(m.effectStatus)) &&
+      (!Object.hasOwn(m,'effectStatus')||['inactive','initializing','applied','pending','failed'].includes(m.effectStatus)||
+        (m.effectStatus==='configured' && m.styles?.enabled===true && m.stage==='translucenttb')) &&
       (!Object.hasOwn(m,'taskbarType')||['unknown','classic','mixed','xaml'].includes(m.taskbarType)) &&
       (!Object.hasOwn(m,'stage')||(typeof m.stage==='string'&&m.stage.length<=96)) &&
       (!Object.hasOwn(m,'hresult')||integerIn(m.hresult,-2147483648,2147483647)) &&
@@ -694,6 +697,8 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
     },
     send(...parts) {
       const [kind, action, value] = parts;
+      if(kind==='taskbar' && action==='styles' && parts.length===3)
+        return postScoped(kind,action,{styles:value},(_,fields)=>validTaskbarStyles(fields.styles));
       if(kind==="organizer"&&action==="rename"&&parts.length===4) {
         const title=typeof parts[3]==="string"?parts[3].trim():"";
         if(!organizerCollectionId(value)||!title||title.length>2*organizerMaxTitleLength||

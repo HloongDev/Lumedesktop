@@ -549,6 +549,59 @@ svg {
   color: rgba(255,255,255,.45);
   font-size: 14px;
 }
+.taskbar-profile-hint, .taskbar-profile p {
+  margin: 0 0 14px;
+  color: var(--row-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.taskbar-profile {
+  --profile-control: min(190px, 44%);
+  position: relative;
+  border-top: 1px solid var(--row-line);
+}
+.taskbar-profile > .setting-select {
+  position: absolute;
+  top: 9px;
+  right: 0;
+  width: var(--profile-control);
+}
+.taskbar-profile summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 54px;
+  width: calc(100% - var(--profile-control) - 14px);
+  color: #e9ecf2;
+  font-size: 14px;
+  cursor: pointer;
+  list-style: none;
+}
+.taskbar-profile summary:is(:hover,:focus-visible) { color: var(--beauty-accent); }
+.taskbar-profile summary svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.taskbar-profile summary::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.taskbar-profile [open] summary::after { transform: rotate(45deg); }
+.taskbar-profile__body { padding-left: 28px; }
+.taskbar-profile [hidden] { display: none !important; }
+.taskbar-profile input[type="color"] {
+  width:24px;
+  height:24px;
+  border:0;
+  padding:0;
+  background:transparent;
+  cursor:pointer;
+}
+.taskbar-profile input[type="color"]::-webkit-color-swatch-wrapper {padding:0;}
+.taskbar-profile input[type="color"]::-webkit-color-swatch {border:1px solid #8888;border-radius:50%;}
 .setting-range {
   width: min(420px, 100%);
   display: grid;

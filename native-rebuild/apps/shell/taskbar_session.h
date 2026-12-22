@@ -14,7 +14,10 @@ public:
     ~TaskbarSession();
     bool Restore();
     bool Apply(taskbar::Preferences);
+    bool HandleStyles(std::wstring_view);
     bool RevealForTray();
+    bool CanResetDynamicState() const;
+    bool ResetDynamicState();
     taskbar::Preferences Preferences() const;
     std::wstring State() const;
     bool Running() const;

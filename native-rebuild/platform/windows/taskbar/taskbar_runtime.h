@@ -12,6 +12,10 @@ struct TaskbarRuntimeStatus {
     bool worker = false;
     std::uint64_t revision = 0;
     taskbar::TransparencyStatus transparency;
+    bool CanResetDynamicState() const {
+        return worker && !applying && state.running && state.preferences.enabled &&
+               state.preferences.transparentTaskbar && (state.mode != taskbar::Mode::Classic || state.preferences.styles.enabled);
+    }
 };
 class TaskbarRuntime final {
 public:
@@ -31,6 +35,7 @@ public:
     // Temporarily reveal the real notification area through the owning worker.
     // Saved preferences stay unchanged; normal hiding resumes after the lease.
     bool RevealForTray(unsigned milliseconds = 10000);
+    bool ResetDynamicState();
     bool Shutdown();
     TaskbarRuntimeStatus Snapshot() const;
 private:

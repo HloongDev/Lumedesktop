@@ -641,6 +641,7 @@ struct DesktopApplication::State {
             } else if(const auto rename=ui::ParseOrganizerRenamePageJson(message)) {
                 if(const auto reply=organizer.RenameFromPage(*rename)){Post(*reply);Wake();}
             } else if(const auto accountCommand=ui::ParseAccountPageJson(message))account.HandlePage(*accountCommand,window.Handle());
+            else if(taskbar.HandleStyles(message)){Post(taskbar.State());Wake();}
             else if(const auto notificationReply=dynamicIsland.HandleNotifications(message)){
                 Post(*notificationReply);updateNotifications.Wake();
             }
@@ -1359,6 +1360,7 @@ struct DesktopApplication::State {
         // The self-check notice (and the hidden legacy diagnostics notice).
         case TrayAction::OpenDiagnostics:openDiagnosticsOnNext=true;Open(ManagerPage::ApplicationSettings);break;
         case TrayAction::ExportDiagnostics:CreateReport({});break;
+        case TrayAction::ResetTaskbar:taskbar.ResetDynamicState();break;
         case TrayAction::Open:Open(ManagerPage::Home);break;}
     }
     void Dispatch(ui::PageCommand command,bool permissionChecked=false,HWND source=nullptr){
@@ -1448,7 +1450,8 @@ struct DesktopApplication::State {
         ApplicationTray tray;
         const bool trayAvailable=tray.Create(instance,[this](TrayAction action){Tray(action);},
             [this](const std::wstring& callback){if(!exiting){account.HandleCallback(callback);Open(ManagerPage::Account);}},
-            diagnostics::FeatureEnabled?std::function<void()>([this]{ObserveNativeEffects();}):std::function<void()>{});
+            diagnostics::FeatureEnabled?std::function<void()>([this]{ObserveNativeEffects();}):std::function<void()>{},
+            [this]{return TrayMenuState{applicationSettings.Preferences().language=="en",taskbar.CanResetDynamicState()};});
         diagnosticTray=trayAvailable?&tray:nullptr;
         // The tray window lives on this UI thread: it answers the hang probe.
         if(trayAvailable&&!options.verification)lume::platform::windows::diag::StartHangWatch(tray.Window());

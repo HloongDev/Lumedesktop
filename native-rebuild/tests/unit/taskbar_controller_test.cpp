@@ -84,6 +84,12 @@ public:
                              "durable core recovery precedes launch");
         ++starts; ++touches; if (failStart) return Error::CoreStart; core = true; return Error::None;
     }
+    Styles styles;
+    Error ConfigureStyles(const Styles& next) override {
+        Check(!core || styles.enabled == next.enabled, "never replace a running core with a different engine");
+        styles = next;
+        return Error::None;
+    }
     void ResetCoreFailure() override { ++resetFailures; }
     bool CoreAlive() const override { return core; }
     Error StopCore(bool previous) override {
@@ -95,6 +101,26 @@ public:
 };
 }
 int main() {
+    {
+        Files files; RecordStore store(files);
+        Port port; port.files = &files; port.mode = Mode::Windows11X64;
+        Controller controller(store, "taskbar.json", port);
+        Preferences p; p.enabled = true; p.autoHideTaskbar = true;
+        Check(controller.Apply(p) && port.starts == 1 && !port.styles.enabled, "legacy mode keeps the Lume core");
+        p.styles.enabled = true;
+        Check(controller.Apply(p) && port.styles.enabled && port.starts == 2 && port.stops == 1 && port.autoHide,
+              "starting portable TTB stops Lume first and preserves auto-hide");
+        p.styles.fullscreen.opacity = 71;
+        Check(controller.Apply(p) && controller.Tick() && port.styles.fullscreen.opacity == 71 && port.starts == 2,
+              "profile edits and shell events reuse the running process");
+        port.failRestore = true;
+        p.styles.enabled = false;
+        Check(!controller.Apply(p) && controller.Journal().preferences.styles.enabled && port.starts == 2,
+              "failed shutdown retains the running engine's recovery journal");
+        port.failRestore = false;
+        Check(controller.Apply(p) && !port.styles.enabled && port.starts == 3 && controller.Shutdown(),
+              "return to legacy and restore");
+    }
     {
         Files hiddenFiles; RecordStore hiddenStore(hiddenFiles);
         Port hidden; hidden.files = &hiddenFiles; hidden.mode = Mode::Windows11X64;

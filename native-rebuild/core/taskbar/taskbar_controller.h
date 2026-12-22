@@ -21,10 +21,13 @@ public:
     virtual Error ReadClassic(std::vector<Appearance>&) = 0;
     virtual Error MakeTransparent(const Appearance&) = 0;
     virtual RestoreResult RestoreAppearance(const Appearance&) = 0;
+    // Set the next launch profile, or update a running portable core in place.
+    virtual Error ConfigureStyles(const Styles& value) { return value.enabled ? Error::Unsupported : Error::None; }
     virtual Error StartCore() = 0;
     // Only an explicit transparency request may retry a blocked initialization.
     // Maintenance, restoration and shutdown must retain the failure.
     virtual void ResetCoreFailure() {}
+    virtual void ResetDynamicState() {}
     virtual bool CoreAlive() const = 0;
     virtual TransparencyStatus Transparency() const { return {}; }
     virtual bool CoreReloadResolved() const { return false; }
@@ -58,6 +61,8 @@ private:
     bool Save(Record);
     bool Acquire(bool transparency);
     bool RestoreOwned();
+    bool RestoreTransparency();
+    bool SavePreferences(const Preferences&);
     bool RestoreHiding();
     bool ApplyHiding(const Preferences&);
     bool ApplyVisibility(bool fullyHidden);

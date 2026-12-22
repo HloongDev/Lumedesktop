@@ -53,6 +53,8 @@ const resets=new Map(['calendar','performance','spectrum','todayTodo','almanac',
 export function createComponentSettingsCommands({getState,request,send,showNotice,resetGlass}) {
   return {
     select(id,value) {
+      const profile=/^taskbar-(\w+)-accent$/.exec(id);
+      if(profile){request('taskbar','style',profile[1],'accent',value);return true;}
       if(Object.hasOwn(selects,id)){request(...selects[id],value);return true;}
       if(Object.hasOwn(dockRanges,id)){request('dock',dockRanges[id],Number(value));return true;}
       if(id==='dynamicIsland-layer') {
@@ -63,6 +65,12 @@ export function createComponentSettingsCommands({getState,request,send,showNotic
     },
     action(action) {
       const state=getState();
+      if(action==='taskbar-style-enabled'){request('taskbar','style','enabled');return true;}
+      const profile=/^taskbar-(\w+)-(showPeek|showLine)$/.exec(action);
+      if(profile){
+        request('taskbar','style',profile[1],profile[2]);
+        return true;
+      }
       if(Object.hasOwn(toggles,action)){
         const [scope,key,property]=toggles[action];request(scope,key,!state[scope][property]);return true;
       }
@@ -128,6 +136,11 @@ export function createComponentSettingsCommands({getState,request,send,showNotic
       return true;
     },
     change(target) {
+      const profile=/^taskbar-(\w+)-color$/.exec(target.id);
+      if(profile){
+        request('taskbar','style',profile[1],'color',target.value);
+        return true;
+      }
       if(target.matches('[data-weather-location]')) {
         selectWeatherLocation(target,getState(),request);
         return true;

@@ -22,6 +22,16 @@
 （例如报 `SSL peer certificate ... was not OK`），可以手动下载
 `https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg`，
 改名为 `sdk.zip` 放到 `build-artifacts/dependencies/webview2-1.0.2903.40/`，CMake 会校验它的 SHA-256。
+
+任务栏分场景样式使用 [TranslucentTB 2026.2 便携版](https://github.com/TranslucentTB/TranslucentTB/releases/tag/2026.2)。
+CMake 首次配置时下载 x64 和 ARM64 两个压缩包并校验 SHA-256。离线构建可以先在仓库根目录执行
+
+```powershell
+gh release download 2026.2 --repo TranslucentTB/TranslucentTB --pattern 'TranslucentTB-portable-*.zip' --dir build-artifacts/dependencies/ttb-2026.2 --skip-existing
+```
+
+两个架构的文件清单和运行时校验值都从固定版本的压缩包生成，原有透明核心和便携版分别部署。运行时不需要下载。
+
 客户端界面使用的第三方源码与资源随仓库提供。在线音乐运行库另有固定版本的 npm 依赖；生成包含该运行库的安装包时，还需要访问 npm、Node.js 下载站以及锁文件记录的上游地址。
 
 ## 2. 编译

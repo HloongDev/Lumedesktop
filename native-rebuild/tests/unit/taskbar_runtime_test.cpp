@@ -174,6 +174,7 @@ public:
     }
 };
 struct Shared {
+    std::atomic_int dynamicResets{0};
     std::atomic_int acquired{0}, applied{0}, released{0}, active{0}, starts{0}, stops{0}, resets{0};
     std::atomic_bool autoHide{false}, blockStart{false}, failAutoHide{false}, proofApplied{false}, reloadReady{false};
     std::atomic<Error> startError{Error::None};
@@ -210,6 +211,7 @@ public:
         core = true; return Error::None;
     }
     void ResetCoreFailure() override { ++shared.resets; blocked = Error::None; }
+    void ResetDynamicState() override { ++shared.dynamicResets; }
     bool CoreAlive() const override { return core; }
     TransparencyStatus Transparency() const override {
         TransparencyStatus value;
@@ -389,6 +391,10 @@ LRESULT CALLBACK CoreFixtureWindow(HWND window, UINT message, WPARAM w, LPARAM l
     if (message == WM_NCCREATE) {
         fixture = static_cast<FixtureWindow*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(fixture));
+    }
+    if (message == WM_HOTKEY && w == 2 && HIWORD(l) == VK_F1) {
+        SetWindowTextW(window, L"Lume fixture reset");
+        return 0;
     }
     if (message == WM_CLOSE && fixture) {
         if (!fixture->closing) { fixture->closing = true; SetTimer(window, 1, fixture->closeDelay, nullptr); }
@@ -688,7 +694,10 @@ bool ProcessLifecycleRegression() {
             }, static_cast<LPARAM>(child));
         }
         expect(started == Error::None && core.Alive() && core.Ready(), "real core fixture exposes its own ready window");
+        expect(core.ResetDynamicState() && Wait([] { return FindWindowW(L"TrayWindow", L"Lume fixture reset") != nullptr; }),
+               "TTB reset reaches the child tray window without restarting it");
         expect(core.Stop(false) == Error::CoreStop, "real core fixture exceeds the first normal-shutdown deadline");
+        expect(!core.ResetDynamicState(), "a closing core ignores resets");
         expect(!core.Ready() && core.Start() == Error::CoreStop,
                "a core already shutting down cannot acknowledge a new enable request");
         expect(WaitForSingleObject(reinterpret_cast<HANDLE>(core.ExitSignal()), 3000) == WAIT_OBJECT_0,
@@ -862,6 +871,7 @@ int main(int count, char** args) {
     TaskbarRuntime runtime(paths, [&] { ++notifications; }, &files,
         [&](const auto&, const auto& cancel) { return std::make_unique<Port>(shared, cancel); });
     Check(runtime.Restore() && !runtime.Snapshot().worker && shared.acquired == 0, "disabled module allocates no worker or system lease");
+    Check(!runtime.ResetDynamicState() && !runtime.Snapshot().worker, "reset cannot enable a disabled taskbar");
     Preferences on; on.enabled = true;
     Resources baseline;
     for (int cycle = 0; cycle < 16; ++cycle) {
@@ -905,6 +915,10 @@ int main(int count, char** args) {
           Wait([&] { const auto s = runtime.Snapshot(); return !shared.autoHide && !s.worker && !s.applying; }),
           "withdrawn demand restores the taskbar and releases the worker");
     Check(runtime.Apply(on) && Wait([&] { return runtime.Snapshot().state.running; }), "re-enable after cancelled start");
+    const auto starts = shared.starts.load();
+    Check(runtime.ResetDynamicState() && Wait([&] { return shared.dynamicResets == 1; }) &&
+          shared.starts == starts && runtime.Snapshot().state.preferences == on,
+          "manual dynamic reset keeps the core and saved preferences");
     Check(runtime.Shutdown() && !shared.autoHide && shared.active == 0, "shutdown restores and joins owned worker");
     Check(notifications > 0 && !runtime.Apply(on), "completion is reported and shutdown is terminal");
     {

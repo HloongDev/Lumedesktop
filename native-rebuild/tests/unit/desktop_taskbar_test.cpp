@@ -35,6 +35,7 @@ public:
     taskbar::Error ReadClassic(std::vector<taskbar::Appearance>&)override{return taskbar::Error::Unsupported;}
     taskbar::Error MakeTransparent(const taskbar::Appearance&)override{return taskbar::Error::Unsupported;}
     taskbar::RestoreResult RestoreAppearance(const taskbar::Appearance&)override{return taskbar::RestoreResult::Failed;}
+    taskbar::Error ConfigureStyles(const taskbar::Styles&)override{return taskbar::Error::None;}
     taskbar::Error StartCore()override{fixture.core=true;return taskbar::Error::None;}
     bool CoreAlive()const override{return fixture.core;}
     taskbar::Error StopCore(bool)override{fixture.core=false;return taskbar::Error::None;}
@@ -66,6 +67,8 @@ struct Probe {
         if(stage==0&&app->ManagerReady()&&settled&&latest.value("enabled",false)&&
            latest.value("running",false)&&!latest.value("transparentTaskbar",true)&&!latest.value("autoHideTaskbar",true)) {
             Check(observedApplying&&observedActive,"page sees asynchronous application and running acknowledgement");
+            Check(latest.at("styles").at("enabled")==true && latest.at("styles").at("fullscreen").at("opacity")==65,
+                  "real WebView applies the fullscreen profile before switching transparency off");
             Check(!fixture->core&&!fixture->hidden&&fixture->observedFullHide&&!fixture->fullyHidden,
                   "dropdown full hiding, return to auto-hide and switch off reached native port");
             Check(!app->ClockRunning()&&!app->CalendarRunning(),"system feature has no unrelated widget side effects");
@@ -99,7 +102,7 @@ int main() {
     options.verificationTaskbar=[&](const auto&,const auto&){return std::make_unique<Port>(fixture);};
     options.onMessage=[&](const auto& message){probe.Message(message);};
     options.readyScript=LR"JS((()=>{
-      let mode=null,step=0;
+      let mode=null,step=0,stylesRequested=false,opacityRequested=false;
       const act=()=>{
         if(step===0){
           const enabled=document.querySelector('.Card [data-action="taskbar-toggle"]');
@@ -115,6 +118,22 @@ int main() {
           step=2;document.querySelector('[data-open="taskbar"]').click();return;
         }
         if(mode==='disable')return;
+        if(step===2){
+          const styles=document.querySelector('[data-action="taskbar-style-enabled"]');
+          if(!styles||styles.disabled||styles.getAttribute('aria-disabled')==='true')return;
+          if(!stylesRequested){stylesRequested=true;styles.click();return;}
+          const opacity=document.getElementById('taskbar-fullscreen-opacity');
+          const details=opacity?.closest('details');
+          if(details&&!details.open)details.querySelector('summary').click();
+          if(!opacity||opacity.disabled||opacity.getAttribute('aria-disabled')==='true')return;
+          if(!opacityRequested){
+            opacityRequested=true;
+            opacity.value='65';
+            opacity.dispatchEvent(new Event('input',{bubbles:true}));
+            opacity.dispatchEvent(new Event('change',{bubbles:true}));
+            return;
+          }
+        }
         const transparency=document.querySelector('[data-action="taskbar-transparent"]');
         const autoHide=document.querySelector('[data-action="taskbar-autoHide"]');
         if(step===2&&autoHide&&!autoHide.disabled&&autoHide.getAttribute('aria-disabled')!=='true'){step++;autoHide.click();return;}

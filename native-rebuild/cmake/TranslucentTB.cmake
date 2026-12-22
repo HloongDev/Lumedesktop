@@ -1,0 +1,40 @@
+# The bundled LumeTaskbarCore deliberately ignores settings.json. Only the
+# opt-in style editor uses this unmodified upstream portable distribution.
+set(ttb_version 2026.2)
+set(ttb_root "${PROJECT_SOURCE_DIR}/../build-artifacts/dependencies/ttb-${ttb_version}")
+set(ttb_sha_x64 0dbe8e0255c20e131cde536dcd0ae490d45989a7d360e26d0150dff1922ac420)
+set(ttb_sha_arm64 81b2f386bd4776a2d9f5c44d8a9b5b3aebccd2eeffaa53435eac24aa38797c82)
+file(MAKE_DIRECTORY "${ttb_root}")
+foreach(arch x64 arm64)
+  set(name "TranslucentTB-portable-${arch}.zip")
+  set(archive "${ttb_root}/${name}")
+  if(NOT EXISTS "${archive}")
+    file(DOWNLOAD "https://github.com/TranslucentTB/TranslucentTB/releases/download/${ttb_version}/${name}"
+         "${archive}.part" EXPECTED_HASH "SHA256=${ttb_sha_${arch}}" TLS_VERIFY ON)
+    file(RENAME "${archive}.part" "${archive}")
+  endif()
+  file(SHA256 "${archive}" hash)
+  if(NOT hash STREQUAL ttb_sha_${arch})
+    message(FATAL_ERROR "TranslucentTB archive hash mismatch: ${archive}")
+  endif()
+  file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${ttb_root}/verified/${arch}")
+endforeach()
+
+# Use a single file allow-list for the runtime verifier and installer.
+set(ttb_entries "")
+set(ttb_manifest "")
+foreach(name TranslucentTB.exe ExplorerHooks.dll ExplorerTAP.dll ProgramLog.dll Xaml.dll
+             resources.pri Assets/SplashScreen.jpeg Assets/SplashScreen.scale-400.jpeg)
+  foreach(arch x64 arm64)
+    set(file "${ttb_root}/verified/${arch}/${name}")
+    set(relative "portable/${arch}/${name}")
+    file(SHA256 "${file}" hash)
+    string(TOUPPER "${hash}" hash_${arch})
+    configure_file("${file}" "${CMAKE_BINARY_DIR}/taskbar-runtime/${relative}" COPYONLY)
+    string(APPEND ttb_manifest "${hash_${arch}} *${relative}\n")
+  endforeach()
+  string(APPEND ttb_entries "    {L\"${name}\", \"${hash_x64}\", \"${hash_arm64}\"},\n")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/portable_taskbar_hashes.h"
+     CONTENT "constexpr Entry PortableFiles[] = {\n@ttb_entries@};\n" @ONLY)
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/taskbar-portable.txt" CONTENT "@ttb_manifest@" @ONLY)
