@@ -5,6 +5,8 @@
 add_library(lume-core STATIC
   core/diagnostics/diagnostics.cpp
   core/radial/radial_menu.cpp
+  core/stage_manager/stage_manager_model.cpp
+  core/stage_manager/stage_manager_store.cpp
   core/dock/dock_model.cpp
   core/desktop_icons/desktop_icons_policy.cpp
   core/desktop_icons/desktop_icons_store.cpp

@@ -49,8 +49,14 @@ struct IslandNotification {
     std::function<void()> shown{};
     // Callers with their own retry policy may decline queueing behind another notice.
     bool requireImmediate = false;
+    // Optional pre-decoded native app icon bitmap (used for dynamic app notifications).
+    std::shared_ptr<const WidgetBitmap> iconBitmap{};
+    // Optional right-click mute action for noisy background apps.
+    std::function<void()> muteApp{};
+    std::wstring muteAppLabel{};
 };
 enum class IslandSize { Small, Standard, Large };
+enum class IslandNotificationSize { Small, Standard, Large };
 enum class IslandShape { Standard, Capsule };
 enum class IslandClockStyle { Simple, Progress, Digital, Date, Flip, Pixel };
 enum class IslandCalendarStyle { Default, ChineseAlmanac };
@@ -173,6 +179,7 @@ public:
     void Stop();
     // Applies new display options; recreates the window when layering changes.
     bool SetDisplay(const IslandDisplay&);
+    void SetNotificationSize(IslandNotificationSize);
     void SetAutoPopupEnabled(bool);
     void Update(IslandPresentation);
     // Shared weather readings for the compact widgets.

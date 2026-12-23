@@ -60,11 +60,13 @@ int main() {
         Check(state["loaded"] == "fresh" && state["revision"] == 0 && files.writes == 0,
             "opening the page does not create or mutate settings");
         const auto defaults = state["preferences"];
-        Check(defaults.size() == 19 && defaults["updateEnabled"] == true && !defaults.contains("careEnabled") && !defaults.contains("weatherEnabled") &&
-            !defaults.contains("messagesEnabled") && defaults["offWorkTime"] == "18:00" && defaults["offWorkStyle"] == "default",
-            "current shape has direct child settings, an 18:00 work time and the unchanged default style");
+        Check(defaults.size() == 23 && defaults["updateEnabled"] == true && !defaults.contains("careEnabled") && !defaults.contains("weatherEnabled") &&
+            !defaults.contains("messagesEnabled") && defaults["offWorkTime"] == "18:00" && defaults["offWorkStyle"] == "default" &&
+            defaults["notificationDurationSeconds"] == 5 && defaults["notificationSize"] == "standard" &&
+            defaults["mutedApps"].is_array() && defaults["mutedApps"].empty(),
+            "current shape has direct child settings, an 18:00 work time, default style, banner duration/size, and mutedApps");
         for (const auto* key : {"waterEnabled", "standEnabled", "sleepEnabled", "offWorkEnabled", "weatherSevere",
-                "weatherRain", "weatherTemperatureDrop", "messagesQQ", "messagesWeChat", "messagePreview"})
+                "weatherRain", "weatherTemperatureDrop", "messagesQQ", "messagesWeChat", "messagesAllApps", "messagePreview"})
             Check(defaults[key] == false, "all reminder and message choices start off independently of legacy chat values");
         NoReceiving(state);
         const Json snapshot{{"version", 1}, {"scope", "island-notifications"}, {"action", "snapshot"}};
@@ -84,6 +86,10 @@ int main() {
             auto legacy = defaults;
             legacy.erase("offWorkStyle");
             legacy.erase("updateEnabled");
+            legacy.erase("messagesAllApps");
+            legacy.erase("notificationDurationSeconds");
+            legacy.erase("notificationSize");
+            legacy.erase("mutedApps");
             for (const auto* key : {"waterEnabled", "standEnabled", "sleepEnabled", "weatherSevere",
                     "weatherRain", "weatherTemperatureDrop", "messagesQQ", "messagesWeChat", "messagePreview"}) legacy[key] = true;
             legacy["careEnabled"] = (mask & 1) != 0;
@@ -125,12 +131,77 @@ int main() {
             auto malformedChild = legacy; malformedChild["waterEnabled"] = "true"; badShape(malformedChild);
         }
         for (const auto& item : defaults.items()) {
-            if (item.key() == "updateEnabled") continue;
+            if (item.key() == "updateEnabled" || item.key() == "messagesAllApps" ||
+                item.key() == "notificationDurationSeconds" || item.key() == "notificationSize" ||
+                item.key() == "mutedApps") continue;
             auto partial = defaults; partial.erase(item.key()); badShape(partial);
+        }
+        {
+            auto partialBanner = defaults;
+            partialBanner.erase("notificationSize");
+            badShape(partialBanner);
+        }
+        {
+            auto prior22 = defaults;
+            prior22.erase("mutedApps");
+            Files prior22Files;
+            prior22Files.values["prior22-notifications.json"] = Json{{"version", 1}, {"preferences", prior22}}.dump();
+            IslandNotificationPreferences migrated22(prior22Files, "prior22.json");
+            Check(State(migrated22)["loaded"] == "loaded" && migrated22.Snapshot().mutedApps.empty(),
+                  "22-field preferences migrate cleanly with empty mutedApps");
+            Check(migrated22.MuteApp("Feishu") && migrated22.MuteApp("discord"), "mute apps saves cleanly");
+            Check(migrated22.Snapshot().mutedApps.size() == 2, "muted apps deduplicated and stored");
+            Check(Send(migrated22, {{"version", 1}, {"scope", "island-notifications"}, {"action", "unmute-app"}, {"app", "feishu"}})["saved"] == true,
+                  "unmute-app command removes one muted app");
+            Check(migrated22.Snapshot().mutedApps.size() == 1 && migrated22.Snapshot().mutedApps[0] == "discord",
+                  "remaining muted app preserved");
+            Check(Send(migrated22, {{"version", 1}, {"scope", "island-notifications"}, {"action", "clear-muted-apps"}})["saved"] == true &&
+                  migrated22.Snapshot().mutedApps.empty(),
+                  "clear-muted-apps empties the list");
+        }
+        {
+            auto prior20 = defaults;
+            prior20.erase("notificationDurationSeconds");
+            prior20.erase("notificationSize");
+            prior20.erase("mutedApps");
+            Files prior20Files;
+            prior20Files.values["prior20-notifications.json"] = Json{{"version", 1}, {"preferences", prior20}}.dump();
+            IslandNotificationPreferences migrated20(prior20Files, "prior20.json");
+            Check(State(migrated20)["loaded"] == "loaded" &&
+                  migrated20.Snapshot().notificationDurationSeconds == 5 &&
+                  migrated20.Snapshot().notificationSize == "standard",
+                  "20-field preferences migrate cleanly with default banner duration and size");
+            Check(Set(migrated20, "notificationDurationSeconds", 3)["saved"] == true &&
+                  Set(migrated20, "notificationSize", "large")["saved"] == true,
+                  "banner duration and size save cleanly");
+            IslandNotificationPreferences reopened20(prior20Files, "prior20.json");
+            Check(reopened20.Snapshot().notificationDurationSeconds == 3 &&
+                  reopened20.Snapshot().notificationSize == "large",
+                  "banner duration and size persist across reopening");
+        }
+        {
+            auto prior = defaults;
+            prior.erase("messagesAllApps");
+            prior.erase("notificationDurationSeconds");
+            prior.erase("notificationSize");
+            prior.erase("mutedApps");
+            Files previousFiles;
+            previousFiles.values["previous-allapps-notifications.json"] = Json{{"version", 1}, {"preferences", prior}}.dump();
+            IslandNotificationPreferences previous(previousFiles, "previous-allapps.json");
+            Check(State(previous)["loaded"] == "loaded" && !previous.Snapshot().messagesAllApps,
+                "19-field preferences migrate cleanly with messagesAllApps defaulting off");
+            Check(Set(previous, "messagesAllApps", true)["saved"] == true,
+                "all-app notifications can be enabled and saved");
+            IslandNotificationPreferences reopened(previousFiles, "previous-allapps.json");
+            Check(reopened.Snapshot().messagesAllApps, "messagesAllApps persists across reopening");
         }
         {
             auto prior = defaults;
             prior.erase("updateEnabled");
+            prior.erase("messagesAllApps");
+            prior.erase("notificationDurationSeconds");
+            prior.erase("notificationSize");
+            prior.erase("mutedApps");
             Files previousFiles;
             previousFiles.values["previous-notifications.json"] = Json{{"version", 1}, {"preferences", prior}}.dump();
             IslandNotificationPreferences previous(previousFiles, "previous.json");
@@ -184,6 +255,8 @@ int main() {
             {{"key", "offWorkTime"}, {"value", 1800}},
             {{"key", "offWorkStyle"}, {"value", ""}}, {{"key", "offWorkStyle"}, {"value", "Squidward"}},
             {{"key", "offWorkStyle"}, {"value", "other"}}, {{"key", "offWorkStyle"}, {"value", true}},
+            {{"key", "notificationDurationSeconds"}, {"value", 1}}, {{"key", "notificationDurationSeconds"}, {"value", 16}},
+            {{"key", "notificationSize"}, {"value", "huge"}}, {{"key", "notificationSize"}, {"value", 2}},
             {{"key", "sleepTime"}, {"value", "23:60"}}, {{"key", "receiving"}, {"value", true}}})) {
             const auto writes = files.writes;
             state = Set(preferences, input["key"].get<std::string>().c_str(), input["value"]);
@@ -201,7 +274,9 @@ int main() {
             {{"key", "temperatureDropDegrees"}, {"value", 15}}, {{"key", "sleepTime"}, {"value", "00:00"}},
             {{"key", "offWorkEnabled"}, {"value", true}}, {{"key", "offWorkTime"}, {"value", "00:00"}},
             {{"key", "offWorkTime"}, {"value", "23:59"}}, {{"key", "offWorkStyle"}, {"value", "squidward"}},
-            {{"key", "offWorkStyle"}, {"value", "default"}}}))
+            {{"key", "offWorkStyle"}, {"value", "default"}},
+            {{"key", "notificationDurationSeconds"}, {"value", 2}}, {{"key", "notificationDurationSeconds"}, {"value", 15}},
+            {{"key", "notificationSize"}, {"value", "small"}}, {{"key", "notificationSize"}, {"value", "large"}}}))
             Check(Set(preferences, input["key"].get<std::string>().c_str(), input["value"])["saved"] == true,
                 "valid boundary values save without rounding away the user's setting");
         state = Send(preferences, {{"version", 1}, {"scope", "island-notifications"}, {"action", "reset"}});

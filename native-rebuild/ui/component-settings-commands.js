@@ -14,6 +14,7 @@ const selects={
   'weather-material':['weather','material'],'weather-style':['weather','style'],'weather-city':['weather','city'],
   'organizer-material':['organizer','material'],'minimize-engine':['minimize','engine'],
   'taskbar-hide-behavior':['taskbar','hideBehavior'],'radial-material':['radial','material'],
+  'stageManager-side':['stageManager','side'],'stageManager-grouping':['stageManager','grouping'],
   'dock-material':['dock','material'],'dynamicIsland-size':['dynamicIsland','size'],
   'dynamicIsland-material':['dynamicIsland','material'],
 };
@@ -26,7 +27,10 @@ import {countdownDays} from './countdown.js';
 const toggles={
   toggle:['clock','enabled','enabled'],
   ...Object.fromEntries(['calendar','performance','spectrum','todayTodo','almanac','weather','pomodoro','countdown','moments',
-    'organizer','icons','taskbar','minimize','radial','dock'].map(scope=>[`${scope}-toggle`,[scope,'enabled','enabled']])),
+    'organizer','icons','taskbar','minimize','radial','stageManager','dock'].map(scope=>[`${scope}-toggle`,[scope,'enabled','enabled']])),
+  'stageManager-minimizeInactive':['stageManager','minimizeInactive','minimizeInactive'],
+  'stageManager-autoHideOnOverlap':['stageManager','autoHideOnOverlap','autoHideOnOverlap'],
+  'stageManager-livePreview':['stageManager','livePreview','livePreview'],
   'pomodoro-autoStart':['pomodoro','autoStart','autoStart'],'pomodoro-sound':['pomodoro','sound','sound'],
   'countdown-yearly':['countdown','yearly','yearly'],
   'moments-shuffle':['moments','shuffle','shuffle'],
@@ -44,7 +48,7 @@ const toggles={
   ...Object.fromEntries(['restore','launch','multiMonitor','unhideTaskbar'].map(key=>[`minimize-${key}`,['minimize',key,key]])),
 };
 const resets=new Map(['calendar','performance','spectrum','todayTodo','almanac','weather',
-  'organizer','icons','taskbar','minimize','radial','dock'].map(scope=>[`${scope}-reset`,scope]));
+  'organizer','icons','taskbar','minimize','radial','stageManager','dock'].map(scope=>[`${scope}-reset`,scope]));
 
 // Component intent only. The caller owns navigation, lifecycle and the request
 // busy guard; the bridge remains authoritative for wire validation and ranges.

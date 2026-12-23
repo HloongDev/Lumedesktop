@@ -150,6 +150,8 @@ include(cmake/Radial.cmake)
 
 include(cmake/Dock.cmake)
 
+include(cmake/StageManager.cmake)
+
 include(cmake/DynamicIsland.cmake)
 
 add_library(lume-material-permission-session STATIC apps/shell/material_capture_permission_session.cpp)
@@ -215,7 +217,7 @@ target_compile_definitions(lume-desktop-application PRIVATE UNICODE _UNICODE WIN
 target_link_libraries(lume-desktop-application PUBLIC lume-calendar-session lume-today-todo-session lume-performance-session lume-pomodoro-session lume-countdown-session lume-moments-session lume-spectrum-session lume-almanac-session lume-weather-session lume-organizer-session lume-desktop-icons-session lume-taskbar-session lume-minimize-animation-session lume-wallpaper-session lume-native-clock lume-page-window lume-native-reminder lume-application-settings-session lume-account-session lume-update-notification-session lume-music-host-client lume-music-local lume-music-preferences lume-music-accounts lume-music-score-source PRIVATE shell32 ole32 bcrypt)
 lume_enable_native_warnings(lume-desktop-application)
 target_link_libraries(lume-desktop-application PUBLIC lume-music-online)
-target_link_libraries(lume-desktop-application PUBLIC lume-radial-session lume-dock-session)
+target_link_libraries(lume-desktop-application PUBLIC lume-radial-session lume-dock-session lume-stage-manager-session)
 target_link_libraries(lume-desktop-application PUBLIC lume-dynamic-island)
 target_link_libraries(lume-desktop-application PRIVATE lume-material-permission-session)
 target_link_libraries(lume-desktop-application PRIVATE lume-diagnostic-job-session lume-island-media-adapter)

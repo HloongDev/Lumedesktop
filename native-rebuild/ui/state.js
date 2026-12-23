@@ -1,5 +1,6 @@
 import {initialIslandState,reduceIslandState,unavailableIslandState} from './island-state.js';
 import {dockAnimationDurationDefault,dockReflectionDefaults,dockSummonModeDefault,dockSummonShortcutDefault} from './dock.js';
+import {stageManagerDefaults} from './stage-manager.js';
 import {initialSystemFeatureState,reduceSystemFeatureState,unavailableSystemFeatureState} from './system-feature-state.js';
 export {taskbarDisplayedPreferences} from './system-feature-state.js';
 
@@ -65,6 +66,8 @@ export const initialState = () => ({
   ...initialSystemFeatureState(),
   radial:{enabled:false,running:false,visible:false,material:"liquid-glass",shortcutCode:9},
   radialStatus:"loading",radialError:"",radialLoadStatus:"fresh",radialMaterialStatus:"inactive",
+  stageManager:stageManagerDefaults(),
+  stageManagerStatus:"loading",stageManagerError:"",stageManagerLoadStatus:"fresh",
   dock:{enabled:false,running:false,material:"liquid-glass",reflection:false,...dockReflectionDefaults,screen:1,screenCount:1,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:dockAnimationDurationDefault,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,showNotificationArea:true,summonEnabled:false,summonMode:dockSummonModeDefault,summonShortcutCode:dockSummonShortcutDefault,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:0,added:0},
   dockStatus:"loading",dockError:"",dockLoadStatus:"fresh",dockMaterialStatus:"inactive",
   ...initialIslandState(),
@@ -106,6 +109,7 @@ const views = [
   "taskbar",
   "minimize",
   "radial",
+  "stageManager",
   "dock",
   "dynamicIsland",
   "search",
@@ -184,6 +188,7 @@ export function reduce(state, event) {
         : state;
     case "request":
       if(event.scope==="radial")return {...state,radialStatus:"saving"};
+      if(event.scope==="stageManager")return {...state,stageManagerStatus:"saving"};
       if(event.scope==="dock")return {...state,dockStatus:"saving"};
       if(event.scope==="wallpaper") {
         if (["refresh","refreshVideos"].includes(event.key))
@@ -202,6 +207,7 @@ export function reduce(state, event) {
       return { ...state, status: "saving" };
     case "unavailable":
       if(event.scope==="radial")return {...state,radialStatus:"unavailable"};
+      if(event.scope==="stageManager")return {...state,stageManagerStatus:"unavailable"};
       if(event.scope==="dock")return {...state,dockStatus:"unavailable"};
       if(event.scope==="wallpaper")return {...state,wallpaperStatus:"unavailable",wallpaperRequestRevision:null,
         wallpaperEngagement:emptyWallpaperEngagement(state.wallpaperEngagement.revision)};
@@ -213,7 +219,7 @@ export function reduce(state, event) {
       if (["pomodoro","countdown","moments"].includes(event.scope)) return {...state,[`${event.scope}Status`]:"unavailable"};
       if (event.scope === "spectrum") return {...state,spectrumStatus:"unavailable"};
       if (event.scope === "calendar") return { ...state, calendarStatus:"unavailable" };
-      if (event.scope === "all") return { ...state, status:"unavailable",...unavailableIslandState(),...unavailableSystemFeatureState(),radialStatus:"unavailable",dockStatus:"unavailable",calendarStatus:"unavailable",performanceStatus:"unavailable",pomodoroStatus:"unavailable",countdownStatus:"unavailable",momentsStatus:"unavailable",resourceSnapshot:null,spectrumStatus:"unavailable",almanacStatus:"unavailable",todayTodoStatus:"unavailable",weatherStatus:"unavailable",organizerStatus:"unavailable",wallpaperStatus:"unavailable",wallpaperRequestRevision:null,
+      if (event.scope === "all") return { ...state, status:"unavailable",...unavailableIslandState(),...unavailableSystemFeatureState(),radialStatus:"unavailable",stageManagerStatus:"unavailable",dockStatus:"unavailable",calendarStatus:"unavailable",performanceStatus:"unavailable",pomodoroStatus:"unavailable",countdownStatus:"unavailable",momentsStatus:"unavailable",resourceSnapshot:null,spectrumStatus:"unavailable",almanacStatus:"unavailable",todayTodoStatus:"unavailable",weatherStatus:"unavailable",organizerStatus:"unavailable",wallpaperStatus:"unavailable",wallpaperRequestRevision:null,
         organizerPending:null,wallpaperEngagement:emptyWallpaperEngagement(state.wallpaperEngagement.revision) };
       return { ...state, status: "unavailable" };
     case "host": {
@@ -236,6 +242,14 @@ export function reduce(state, event) {
         return {...state,radial:{enabled,running,visible,material,shortcutCode},
           radialError:m.error,radialLoadStatus:m.loadStatus,radialMaterialStatus:m.materialStatus,
           radialStatus:pending?"saving":failed?"error":m.saved?"saved":m.loadStatus==="recovered"?"recovered":"idle"};
+      }
+      if(m.type==="stage-manager-state") {
+        const failed=!!m.error||m.loadStatus==="failed";
+        const pending=state.stageManagerStatus==="saving"&&m.result==="snapshot"&&!failed;
+        const {enabled,running,visible,side,stripWidth,maxCards,grouping,minimizeInactive,autoHideOnOverlap,livePreview,livePreviewStatus,screen,screenCount,groupCount}=m;
+        return {...state,stageManager:{enabled,running,visible,side,stripWidth,maxCards,grouping,minimizeInactive,autoHideOnOverlap,livePreview,livePreviewStatus,screen,screenCount,groupCount},
+          stageManagerError:m.error,stageManagerLoadStatus:m.loadStatus,
+          stageManagerStatus:pending?"saving":failed?"error":m.saved?"saved":m.loadStatus==="recovered"?"recovered":"idle"};
       }
       if(m.type==="wallpaper-engagement-state") {
         if(m.revision<=state.wallpaperEngagement.revision)return state;

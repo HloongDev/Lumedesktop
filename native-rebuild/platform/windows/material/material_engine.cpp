@@ -233,6 +233,16 @@ void LogNative(const char* stage, HRESULT result = S_OK) {
 }
 
 
+void SyncSurfaceTopmost(HWND surface, HWND owner) {
+  if (!surface || !owner || !IsWindow(surface) || !IsWindow(owner)) return;
+  const bool ownerTopmost = (GetWindowLongPtrW(owner, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+  const bool surfaceTopmost = (GetWindowLongPtrW(surface, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+  if (surfaceTopmost != ownerTopmost) {
+    SetWindowPos(surface, ownerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+  }
+}
+
 HWND SurfaceInsertAfter(HWND owner, HWND surface) {
   // A click-through foreground companion belongs between its owner and glass.
   // Normally it is adjacent; also handle the old owner/glass/display ordering
@@ -263,6 +273,7 @@ LRESULT CALLBACK SurfaceWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
     if (glass && !glass->stop && glass->frameReady && IsWindowVisible(glass->owner) && !IsIconic(glass->owner) &&
         !GetPropW(glass->owner,lume::window_ids::LayerSuppressedProp)) {
       lume::platform::windows::desktop_peek::SyncFromOwner(hwnd, glass->owner);
+      SyncSurfaceTopmost(hwnd, glass->owner);
       SetWindowPos(hwnd, SurfaceInsertAfter(glass->owner, hwnd), 0, 0, 0, 0,
                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
     } else ShowWindow(hwnd, SW_HIDE);
@@ -1546,6 +1557,7 @@ bool InitializeAndRun(GlassInstance* glass) {
           GetPropW(glass->owner, lume::window_ids::LayerSuppressedProp)) break;
       const HWND anchor = SurfaceInsertAfter(glass->owner, activeCanvas->window);
       lume::platform::windows::desktop_peek::SyncFromOwner(frameCanvas->window, glass->owner);
+      SyncSurfaceTopmost(frameCanvas->window, glass->owner);
       constexpr UINT flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
       // The standby window is still hidden wherever it was last used, which can be
       // above the owner. Order it first: once registered it counts as the owner's glass.
@@ -1595,6 +1607,7 @@ bool InitializeAndRun(GlassInstance* glass) {
     if (!glass->stop && glass->frameReady && IsWindowVisible(glass->owner) && !IsIconic(glass->owner) &&
         !GetPropW(glass->owner,lume::window_ids::LayerSuppressedProp)) {
       lume::platform::windows::desktop_peek::SyncFromOwner(glass->surface, glass->owner);
+      SyncSurfaceTopmost(glass->surface, glass->owner);
       const HWND anchor = SurfaceInsertAfter(glass->owner, glass->surface);
       if (!IsWindowVisible(glass->surface) || GetWindow(anchor, GW_HWNDNEXT) != glass->surface)
         SetWindowPos(glass->surface, anchor, 0, 0, 0, 0,

@@ -12,25 +12,37 @@
 
 namespace lume::platform::windows {
 struct NotificationReceiverOptions {
-    bool enabled = false, qq = false, wechat = false, preview = false;
+    bool enabled = false, qq = false, wechat = false, preview = false, allApps = false;
+    std::vector<std::string> mutedApps{};
 };
 struct NotificationReceiverState {
     // QQ: disabled, package-required, access-required, requesting, denied,
     // connected, attention or error. attention is a content-free Shell fallback
-    // when notification access or source metadata is unavailable. WeChat:
+    // when notification access or source metadata is unavailable. WeChat/Apps:
     // disabled, starting, listening or error.
-    std::string qq = "disabled", wechat = "disabled";
+    std::string qq = "disabled", wechat = "disabled", apps = "disabled";
     bool qqRealtime = false;
 };
 struct ReceivedIslandNotification {
     std::string source, id;
     std::wstring title, body;
+    std::wstring executablePath, appUserModelId;
+    std::uint64_t hwnd = 0;
+    std::uint32_t unreadCount = 0;  // 0 = unknown, 1..99 = exact count, 100 = 99+
 };
 // Exact identities only. Matching a display name, a substring, or a window
 // title could mistake another program for a messaging application.
 bool IsQQNotificationSource(std::wstring_view appUserModelId);
 bool IsQQExecutablePath(std::wstring_view path);
 bool IsWeChatExecutablePath(std::wstring_view path);
+bool IsIgnoredAttentionExecutable(std::wstring_view path);
+bool IsMutedNotificationApp(std::string_view source, std::wstring_view executablePath, const std::vector<std::string>& mutedApps);
+// Extracts a bounded unread count from standard IM/web-chat window titles
+// (e.g. "(3) Discord", "[2条未读] 飞书", "Slack - 4 unread") without matching
+// document suffixes like "Report (1)". Returns 0 if absent, 1..99, or 100 for 99+.
+std::uint32_t ParseUnreadCountFromWindowTitle(std::wstring_view title);
+std::string AppNotificationSourceKey(std::wstring_view executablePath);
+std::wstring FriendlyAppDisplayName(std::wstring_view executablePath, std::wstring_view fallbackTitle = {}, bool english = false);
 bool MatchesInstalledNotificationApp(std::string_view source, std::wstring_view identity, std::wstring_view target);
 enum class QQNotificationAccess { Unspecified, Allowed, Denied, Unavailable };
 enum class QQNotificationChannel { Disabled, System, Attention, AccessRequired, Denied, Unavailable };
@@ -71,6 +83,11 @@ public:
     // Restores an existing application window. A history click can also open
     // its verified Windows Start entry using locally discovered metadata.
     bool OpenApp(std::string_view source, NotificationOpenOrigin origin = NotificationOpenOrigin::Popup);
+    bool OpenAppWindow(std::string_view source,
+                       std::wstring_view executablePath,
+                       std::uint64_t hwnd = 0,
+                       std::wstring_view appUserModelId = {},
+                       NotificationOpenOrigin origin = NotificationOpenOrigin::Popup);
     void Shutdown();
 private:
     struct Impl;
