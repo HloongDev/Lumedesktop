@@ -814,12 +814,12 @@ struct DesktopApplication::State {
         musicDesktop.Update(shown,other.has_value());
         for(auto& extra:musicDesktopExtras)if(extra&&extra->Enabled())extra->Update(shown,other.has_value());
     }
-    // Once a second: another player's track, position and state are only
-    // learnt by asking. Lume's own playback arrives through DrainPendingWork.
+    // Poll external playback once a second, even during a game. A music widget
+    // on another display can still be visible and needs fresh media state.
     inline static State* externalMusicOwner=nullptr;
     static void CALLBACK ExternalMusicTick(HWND,UINT,UINT_PTR,DWORD){
         auto* self=externalMusicOwner;
-        if(!self||self->exiting||self->appliedGameIdle||!self->MusicWidgetOnDesktop())return;
+        if(!self||self->exiting||!self->MusicWidgetOnDesktop())return;
         const auto own=self->BuiltInMusicEnabled()?self->music.Snapshot():music::MusicSnapshot{};
         if(!own.current)self->FeedMusicWidgets(own);
     }
@@ -1263,7 +1263,7 @@ struct DesktopApplication::State {
         DrainMaterialCapturePermission();
         DrainReport();
         if(!BuiltInMusicEnabled()) {
-            if(!appliedGameIdle)FeedMusicWidgets({});
+            FeedMusicWidgets({});
             return;
         }
         while(!musicCommands.empty()) {
@@ -1277,10 +1277,9 @@ struct DesktopApplication::State {
         if(const auto state=musicOnline.DrainNotification())Post(*state);
         musicLibraryCoordinator.Process(musicLibrary.Drain());
         const auto snapshot=music.Snapshot();
-        if(!appliedGameIdle) {
-            FeedMusicWidgets(snapshot);
+        FeedMusicWidgets(snapshot);
+        if(!appliedGameIdle)
             dynamicIsland.Update(islandMediaAdapter.Project(snapshot,dynamicIsland.Snapshot().enabled));
-        }
         musicLibraryCoordinator.SaveQueue(snapshot);
         for(const auto& state:musicBackground.Drain())Post(state);
     }
