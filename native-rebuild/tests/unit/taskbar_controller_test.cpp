@@ -31,7 +31,8 @@ public:
     Files* files = nullptr;
     int touches = 0, starts = 0, stops = 0, writes = 0, releases = 0, resetFailures = 0;
     bool autoHide = false, core = false, failRestore = false, failStart = false;
-    bool fullyHidden = false, failHide = false;
+    bool fullyHidden = false, failAutoHideEnableAfterWrite = false;
+    std::uint64_t failHideWindow = 0;
     std::vector<Visibility> visibility;
     Mode mode = Mode::Classic;
     Error acquireError = Error::None, transparencyAcquireError = Error::None;
@@ -45,7 +46,8 @@ public:
     Error SetAutoHide(bool v) override {
         Record before; Check(files && Decode(files->data.at("taskbar.json"), before) && before.ownsAutoHide,
                              "durable auto-hide recovery precedes system mutation");
-        ++touches; ++writes; autoHide = v; return Error::None;
+        ++touches; ++writes; autoHide = v;
+        return v && failAutoHideEnableAfterWrite ? Error::ApplyAutoHide : Error::None;
     }
     Error ReadVisibility(std::vector<Visibility>& out) override {
         out = visibility; return out.empty() ? Error::Discover : Error::None;
@@ -56,7 +58,7 @@ public:
         bool found = false;
         for (const auto& item : before.hiddenTaskbars) if (SameTarget(item, value)) found = true;
         Check(found, "visibility is durable before hiding any taskbar");
-        if (failHide) return Error::ApplyVisibility;
+        if (value.window == failHideWindow) return Error::ApplyVisibility;
         fullyHidden = true; return Error::None;
     }
     RestoreResult RestoreVisibility(const Visibility&) override {
@@ -124,11 +126,23 @@ int main() {
         Check(c.Apply(p) && !hidden.fullyHidden && hidden.autoHide && c.Journal().hiddenTaskbars.empty(),
               "switching back restores windows but preserves edge auto-hide");
         p.hideBehavior = HideBehavior::FullyHidden;
-        hidden.failHide = true;
-        Check(!c.Apply(p) && c.Snapshot().pendingRecovery && c.Snapshot().error == Error::ApplyVisibility,
-              "partial full-hide failure retains recovery evidence");
-        hidden.failHide = false;
-        Check(c.Tick() && hidden.fullyHidden, "failed full hide can retry");
+        hidden.visibility.push_back(second);
+        hidden.failHideWindow = second.window;
+        Check(!c.Apply(p) && !c.Snapshot().pendingRecovery && c.Snapshot().error == Error::ApplyVisibility &&
+              !c.Snapshot().hideApplied && !hidden.fullyHidden && !hidden.autoHide && c.Journal().preferences == p,
+              "failed secondary hide rolls back primary visibility and native auto-hide without discarding preferences");
+        hidden.failRestore = true;
+        Check(!c.Tick() && c.Snapshot().pendingRecovery && !hidden.autoHide &&
+              c.Journal().hiddenTaskbars.size() == 2 && !c.Journal().ownsAutoHide,
+              "failed rollback keeps only unresolved visibility journaled");
+        hidden.failRestore = false;
+        hidden.failHideWindow = 0;
+        hidden.failAutoHideEnableAfterWrite = true;
+        Check(!c.Tick() && !c.Snapshot().pendingRecovery && c.Snapshot().error == Error::ApplyAutoHide &&
+              !hidden.fullyHidden && !hidden.autoHide,
+              "failed auto-hide readback restores a native setting already changed by Windows");
+        hidden.failAutoHideEnableAfterWrite = false;
+        Check(c.Tick() && hidden.fullyHidden && hidden.autoHide, "failed full hide can retry");
         p.autoHideTaskbar = false;
         Check(c.Apply(p) && !hidden.fullyHidden && !hidden.autoHide && p.hideBehavior == HideBehavior::FullyHidden,
               "hiding switch off restores visibility while remembering behavior");
@@ -278,9 +292,12 @@ int main() {
                   denied.stops == stops && denied.resetFailures == resets,
                   "paused transparency still maintains hiding without a core retry");
             denied.visibility.clear();
+            denied.failRestore = true;
             Check(!c.MaintainHiding() && !c.Snapshot().hideApplied && c.Snapshot().error == failure &&
-                  c.Journal().hiddenTaskbars.size() == 1 && denied.starts == starts && denied.stops == stops,
-                  "temporarily missing taskbars invalidate hiding evidence while retaining both recoveries");
+                  !denied.autoHide && c.Journal().hiddenTaskbars.size() == 1 &&
+                  denied.starts == starts && denied.stops == stops,
+                  "missing taskbars roll back auto-hide while retaining unresolved visibility recovery");
+            denied.failRestore = false;
             denied.visibility = {window};
             Check(c.MaintainHiding() && c.Snapshot().hideApplied, "hiding recovers when the taskbar returns");
             const auto resetFailures = denied.resetFailures;
