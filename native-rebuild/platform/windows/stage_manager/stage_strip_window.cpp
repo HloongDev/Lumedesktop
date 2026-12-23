@@ -617,6 +617,16 @@ struct StageStripWindow::Impl {
         if (sideChanged) {
             motions.clear();
         }
+        const std::size_t maxCards = static_cast<std::size_t>(std::clamp(
+            prefs.maxCards,
+            lume::stage_manager::MinMaxCards,
+            lume::stage_manager::MaxMaxCards));
+        if (sidebarGroups.size() <= maxCards) {
+            scrollOffset = 0;
+        } else if (scrollOffset + maxCards > sidebarGroups.size()) {
+            scrollOffset = sidebarGroups.size() - maxCards;
+        }
+        if (hoverIndex >= static_cast<int>(maxCards)) hoverIndex = -1;
         Relayout();
         UpdateOverlapState();
         SyncCaptureTargets();
@@ -685,16 +695,19 @@ struct StageStripWindow::Impl {
             static_cast<float>(workArea.bottom - workArea.top) / scale - 2.0f * VerticalWorkSafeDip);
 
         const float baseCardWDip = std::max(108.0f, stripWidthDip - 16.0f);
-        const float avgCardHDip = baseCardWDip / 1.56f;
 
         const std::size_t maxCards = static_cast<std::size_t>(std::clamp(
             prefs.maxCards,
             lume::stage_manager::MinMaxCards,
             lume::stage_manager::MaxMaxCards));
         const float availCardsHeightDip = std::max(120.0f, workHeightDip - 2.0f * VerticalCanvasPadDip);
+        // Only cap by screen height when even compact readable cards (~48 DIP tall) cannot fit;
+        // otherwise honor the user's maxCards and auto-scale cards proportionally below.
+        constexpr float MinReadableCardHeightDip = 48.0f;
+        constexpr float MinCardGapDip = 10.0f;
         const std::size_t fitByHeight = static_cast<std::size_t>(std::max(
             1.0f,
-            std::floor((availCardsHeightDip + CardGapDip) / (avgCardHDip + CardGapDip))));
+            std::floor((availCardsHeightDip + MinCardGapDip) / (MinReadableCardHeightDip + MinCardGapDip))));
         const std::size_t displayLimit = std::min(maxCards, fitByHeight);
         const std::size_t visibleCount = sidebarGroups.empty()
             ? 0
@@ -704,6 +717,7 @@ struct StageStripWindow::Impl {
         slots.reserve(visibleCount);
 
         float totalCardsHeightDip = 0.0f;
+        float cardsOnlyHeightDip = 0.0f;
         for (std::size_t i = 0; i < visibleCount; ++i) {
             const auto& group = sidebarGroups[scrollOffset + i];
             CardSlot slot;
@@ -734,16 +748,24 @@ struct StageStripWindow::Impl {
 
             if (i > 0) totalCardsHeightDip += CardGapDip;
             totalCardsHeightDip += slot.baseHeightDip;
+            cardsOnlyHeightDip += slot.baseHeightDip;
             slots.push_back(std::move(slot));
         }
 
-        if (visibleCount > 0 && totalCardsHeightDip > availCardsHeightDip) {
-            const float shrink = availCardsHeightDip / totalCardsHeightDip;
+        float effectiveGapDip = CardGapDip;
+        if (visibleCount > 0 && totalCardsHeightDip > availCardsHeightDip && cardsOnlyHeightDip > 1.0f) {
+            const float overallRatio = availCardsHeightDip / totalCardsHeightDip;
+            effectiveGapDip = std::max(MinCardGapDip, CardGapDip * std::clamp(overallRatio, 0.55f, 1.0f));
+            const float gapsTotal = visibleCount > 1
+                ? static_cast<float>(visibleCount - 1) * effectiveGapDip
+                : 0.0f;
+            const float availForCards = std::max(MinReadableCardHeightDip, availCardsHeightDip - gapsTotal);
+            const float shrink = std::clamp(availForCards / cardsOnlyHeightDip, 0.35f, 1.0f);
             totalCardsHeightDip = 0.0f;
             for (std::size_t i = 0; i < slots.size(); ++i) {
                 slots[i].baseWidthDip *= shrink;
                 slots[i].baseHeightDip *= shrink;
-                if (i > 0) totalCardsHeightDip += CardGapDip;
+                if (i > 0) totalCardsHeightDip += effectiveGapDip;
                 totalCardsHeightDip += slots[i].baseHeightDip;
             }
         }
@@ -794,7 +816,7 @@ struct StageStripWindow::Impl {
         for (std::size_t i = 0; i < slots.size(); ++i) {
             auto& slot = slots[i];
             slot.targetCenterYDip = cursorY + slot.baseHeightDip * 0.5f;
-            cursorY += slot.baseHeightDip + CardGapDip;
+            cursorY += slot.baseHeightDip + effectiveGapDip;
 
             slot.restBoundsPx = {
                 (restCenterXDip - slot.baseWidthDip * 0.5f) * scale,
