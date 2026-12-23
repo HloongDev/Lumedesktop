@@ -42,18 +42,22 @@ std::wstring ImagePath(DWORD pid) {
     path.resize(size);
     return path;
 }
-std::wstring HostedSettings(HWND frame, DWORD hostPid) {
+std::wstring StringProperty(IPropertyStore& store, REFPROPERTYKEY key) {
+    PROPVARIANT value{};
+    std::wstring result;
+    if (SUCCEEDED(store.GetValue(key, &value)) && value.vt == VT_LPWSTR && value.pwszVal)
+        result = value.pwszVal;
+    PropVariantClear(&value);
+    return result;
+}
+std::string AppIdKey(std::wstring_view appId) {
+    // Unlike paths, application IDs are opaque. Preserve spelling and case.
+    return OrganizerUtf8(appId);
+}
+std::wstring HostedSettings(HWND frame, DWORD hostPid, const std::wstring& appId) {
     if (WindowsSettingsImage().empty()) return {};
-    // A minimized Settings frame retains its AppUserModelID even when Windows
-    // detaches the CoreWindow and suspends the app.
-    Microsoft::WRL::ComPtr<IPropertyStore> properties;
-    if (SUCCEEDED(SHGetPropertyStoreForWindow(frame, IID_PPV_ARGS(&properties)))) {
-        PROPVARIANT id{};
-        const bool settings = SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &id)) &&
-            id.vt == VT_LPWSTR && id.pwszVal && _wcsicmp(id.pwszVal, WindowsSettingsAppId) == 0;
-        PropVariantClear(&id);
-        if (settings) return WindowsSettingsImage();
-    }
+    // A minimized Settings frame still carries its ID when its CoreWindow detaches.
+    if (_wcsicmp(appId.c_str(), WindowsSettingsAppId) == 0) return WindowsSettingsImage();
     struct Search { DWORD host; bool found = false; } search{hostPid};
     EnumChildWindows(frame, [](HWND child, LPARAM data) -> BOOL {
         auto& result = *reinterpret_cast<Search*>(data);
@@ -107,7 +111,29 @@ bool TaskbarWindow(HWND window) {
     return pid && pid != GetCurrentProcessId();
 }
 using Microsoft::WRL::ComPtr;
-struct Window { HWND handle; std::string key, target, name; bool explorer; };
+struct Window {
+    HWND handle;
+    std::string key, target, name, appId, iconPath;
+    bool explorer;
+};
+std::string RelaunchName(IPropertyStore& store) {
+    const auto name = StringProperty(store, PKEY_AppUserModel_RelaunchDisplayNameResource);
+    // Chromium publishes literal names. Indirect resource strings are not labels.
+    return name.empty() || name.front() == L'@' ? std::string{} : OrganizerUtf8(name);
+}
+std::string RelaunchIcon(IPropertyStore& store) {
+    auto icon = StringProperty(store, PKEY_AppUserModel_RelaunchIconResource);
+    // The icon host accepts files, not resource-index strings. Browser PWAs
+    // advertise a per-app .ico at index zero.
+    if (icon.compare(0, 1, L"@") == 0) icon.erase(0, 1);
+    if (icon.size() > 2 && icon.compare(icon.size() - 2, 2, L",0") == 0) icon.resize(icon.size() - 2);
+    if (icon.size() > 1 && icon.front() == L'"' && icon.back() == L'"') icon = icon.substr(1, icon.size() - 2);
+    if (_wcsicmp(std::filesystem::path(icon).extension().c_str(), L".ico") != 0) return {};
+    const auto local = organizer::NormalizeLocalPath(OrganizerUtf8(icon));
+    if (!local) return {};
+    const wchar_t root[]{icon[0], L':', L'\\', L'\0'};
+    return GetDriveTypeW(root) == DRIVE_FIXED ? *local : std::string{};
+}
 
 void ResolveExplorerLocations(std::vector<Window>& windows) {
     std::map<HWND, Window*> explorer;
@@ -183,15 +209,24 @@ std::vector<Window> Windows() {
         if (found == state.second->end()) found = state.second->emplace(pid, ImagePath(pid)).first;
         const auto& process = found->second;
         const bool hosted = _wcsicmp(std::filesystem::path(process).filename().c_str(), L"ApplicationFrameHost.exe") == 0;
-        const auto image = hosted ? HostedSettings(window, pid) : process;
+        ComPtr<IPropertyStore> properties;
+        SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(&properties));
+        const auto rawId = properties ? StringProperty(*properties.Get(), PKEY_AppUserModel_ID) : std::wstring{};
+        const auto image = hosted ? HostedSettings(window, pid, rawId) : process;
         if (image.empty()) return TRUE;
         const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(image));
         if (!normalized) return TRUE;
         const bool explorer = _wcsicmp(std::filesystem::path(image).filename().c_str(), L"explorer.exe") == 0;
         wchar_t name[64]{};
         if (explorer) GetClassNameW(window, name, ARRAYSIZE(name));
-        state.first->push_back({window, PathKey(*normalized), *normalized, {},
-                                explorer && (wcscmp(name, L"CabinetWClass") == 0 || wcscmp(name, L"ExploreWClass") == 0)});
+        const bool folder = explorer && (wcscmp(name, L"CabinetWClass") == 0 || wcscmp(name, L"ExploreWClass") == 0);
+        // Explorer already groups its special locations by their canonical
+        // Shell target. Settings retains its existing ms-settings: launch path.
+        auto appId = hosted || folder ? std::string{} : AppIdKey(rawId);
+        auto label = !appId.empty() ? RelaunchName(*properties.Get()) : std::string{};
+        auto iconPath = !appId.empty() ? RelaunchIcon(*properties.Get()) : std::string{};
+        state.first->push_back({window, dock::ProgramKey(*normalized, appId, PathKey), *normalized,
+                                std::move(label), std::move(appId), std::move(iconPath), folder});
         return TRUE;
     }, reinterpret_cast<LPARAM>(&context));
     ResolveExplorerLocations(windows);
@@ -222,33 +257,118 @@ std::vector<std::string> DesktopPaths() {
     return paths;
 }
 
-std::string ShortcutTarget(const std::string& path) {
-    const auto wide = OrganizerWide(path);
-    if (!EndsWithLnk(wide)) return path;
-    IShellLinkW* link = nullptr;
-    std::string result = path;
-    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) {
-        IPersistFile* file = nullptr;
-        if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file)))) {
-            wchar_t target[MAX_PATH * 4]{};
-            const bool loaded = SUCCEEDED(file->Load(wide.c_str(), STGM_READ));
-            if (loaded && SUCCEEDED(link->GetPath(target, ARRAYSIZE(target), nullptr, 0)) && target[0]) {
-                if (const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(target))) result = *normalized;
-            } else if (loaded) {
-                PIDLIST_ABSOLUTE id = nullptr;
-                if (SUCCEEDED(link->GetIDList(&id)) && id) {
-                    PWSTR parsing = nullptr;
-                    if (SUCCEEDED(SHGetNameFromIDList(id, SIGDN_DESKTOPABSOLUTEPARSING, &parsing)) && parsing)
-                        if (const auto* location = DockShellLocation(parsing)) result = OrganizerUtf8(location);
-                    CoTaskMemFree(parsing);
-                }
-                CoTaskMemFree(id);
-            }
-            file->Release();
+namespace {
+ComPtr<IShellLinkW> LoadShortcut(const std::wstring& path) {
+    if (!EndsWithLnk(path)) return {};
+    ComPtr<IShellLinkW> link;
+    ComPtr<IPersistFile> file;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) ||
+        FAILED(link.As(&file)) || FAILED(file->Load(path.c_str(), STGM_READ))) return {};
+    return link;
+}
+
+std::string ShortcutAppId(IShellLinkW& link) {
+    ComPtr<IPropertyStore> store;
+    return SUCCEEDED(link.QueryInterface(IID_PPV_ARGS(&store))) ?
+        AppIdKey(StringProperty(*store.Get(), PKEY_AppUserModel_ID)) : std::string{};
+}
+
+// Read only registered Start-menu and desktop shortcuts, and keep the lookup
+// bounded. Abort rather than inferring uniqueness from an incomplete list.
+template<class Visitor>
+bool VisitInstalledShortcuts(Visitor visit) {
+    unsigned visited = 0;
+    bool complete = true;
+    for (const auto& folder : {KnownFolder(FOLDERID_Programs), KnownFolder(FOLDERID_CommonPrograms)}) {
+        if (folder.empty()) continue;
+        std::error_code ec;
+        for (std::filesystem::recursive_directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            if (visited++ == 4096) return false;
+            const auto path = it->path().wstring();
+            if (EndsWithLnk(path) && !visit(path)) return false;
         }
-        link->Release();
+        if (ec) complete = false;
+    }
+    for (const auto& path : DesktopPaths()) {
+        if (visited++ == 4096) return false;
+        const auto wide = OrganizerWide(path);
+        if (EndsWithLnk(wide) && !visit(wide)) return false;
+    }
+    return complete;
+}
+}  // namespace
+
+dock::ProgramIdentity ShortcutIdentity(const std::string& path) {
+    dock::ProgramIdentity result{path, {}};
+    const auto link = LoadShortcut(OrganizerWide(path));
+    if (!link) return result;
+    result.appId = ShortcutAppId(*link.Get());
+    wchar_t target[MAX_PATH * 4]{};
+    if (SUCCEEDED(link->GetPath(target, ARRAYSIZE(target), nullptr, 0)) && target[0]) {
+        if (const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(target))) result.path = *normalized;
+    } else {
+        PIDLIST_ABSOLUTE id = nullptr;
+        if (SUCCEEDED(link->GetIDList(&id)) && id) {
+            PWSTR parsing = nullptr;
+            if (SUCCEEDED(SHGetNameFromIDList(id, SIGDN_DESKTOPABSOLUTEPARSING, &parsing)) && parsing)
+                if (const auto* location = DockShellLocation(parsing)) result.path = OrganizerUtf8(location);
+            CoTaskMemFree(parsing);
+        }
+        CoTaskMemFree(id);
     }
     return result;
+}
+
+std::string ShortcutTarget(const std::string& path) {
+    return ShortcutIdentity(path).path;
+}
+
+std::optional<std::string> InstalledAppShortcut(std::string_view appId) {
+    if (appId.empty()) return {};
+    // Resolve only when pinning. Reuse the actual installed link (including
+    // its arguments/profile and icon), rather than launching a browser host.
+    std::optional<std::string> match;
+    VisitInstalledShortcuts([&](const std::wstring& path) {
+        const auto link = LoadShortcut(path);
+        if (link && ShortcutAppId(*link.Get()) == appId)
+            match = organizer::NormalizeLocalPath(OrganizerUtf8(path));
+        return !match.has_value();
+    });
+    return match;
+}
+
+std::map<std::string, std::string> DefaultInstalledAppIds(const std::set<std::string>& executableKeys) {
+    // A no-argument pin of an executable can reuse that program's exact
+    // registered launch identity. App/proxy shortcut arguments never qualify.
+    const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(initialized)) return {};
+    struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+    std::map<std::string, std::string> defaults;
+    const bool complete = VisitInstalledShortcuts([&](const std::wstring& path) {
+        const auto link = LoadShortcut(path);
+        wchar_t image[MAX_PATH * 4]{}, expanded[MAX_PATH * 4]{};
+        if (!link || link->GetPath(image, ARRAYSIZE(image), nullptr, SLGP_RAWPATH) != S_OK || !image[0]) return true;
+        const auto size = ExpandEnvironmentStringsW(image, expanded, ARRAYSIZE(expanded));
+        if (!size || size > ARRAYSIZE(expanded)) return true;
+        const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(expanded));
+        if (!normalized) return true;
+        const auto key = PathKey(*normalized);
+        if (!executableKeys.count(key)) return true;
+        ComPtr<IPropertyStore> store;
+        if (FAILED(link.As(&store))) return true;
+        PROPVARIANT args{};
+        const bool noArgs = SUCCEEDED(store->GetValue(PKEY_Link_Arguments, &args)) &&
+            (args.vt == VT_EMPTY || (args.vt == VT_LPWSTR && args.pwszVal && !*args.pwszVal));
+        PropVariantClear(&args);
+        if (!noArgs) return true;
+        const auto appId = AppIdKey(StringProperty(*store.Get(), PKEY_AppUserModel_ID));
+        if (appId.empty()) return true;
+        const auto [found, inserted] = defaults.emplace(key, appId);
+        if (!inserted && found->second != appId) found->second.clear();  // ambiguous
+        return true;
+    });
+    return complete ? std::move(defaults) : std::map<std::string, std::string>{};
 }
 
 std::vector<dock::RunningApp> RunningApps() {
@@ -276,7 +396,8 @@ std::vector<dock::RunningApp> RunningApps() {
         }
         const auto frontWindow = reinterpret_cast<std::uint64_t>(window.handle);
         if (!window.name.empty()) {
-            ordered.push_back({sequence->second, {window.target, window.name, false, frontWindow, {frontWindow}}});
+            ordered.push_back({sequence->second, {window.target, window.name, false, frontWindow, {frontWindow},
+                                                  window.appId, window.iconPath}});
             continue;
         }
         // Version resources are file reads; the Dock refreshes every few seconds.
@@ -287,7 +408,7 @@ std::vector<dock::RunningApp> RunningApps() {
             cached = descriptions.emplace(window.target, Description(OrganizerWide(window.target))).first;
         }
         const auto& name = cached->second;
-        dock::RunningApp app{window.target, name.empty() ? dock::EntryName(window.target) : OrganizerUtf8(name), false, frontWindow, {frontWindow}};
+        dock::RunningApp app{window.target, name.empty() ? dock::EntryName(window.target) : OrganizerUtf8(name), false, frontWindow, {frontWindow}, window.appId, window.iconPath};
         ordered.push_back({sequence->second, std::move(app)});
     }
     std::stable_sort(ordered.begin(), ordered.end(),
@@ -298,8 +419,8 @@ std::vector<dock::RunningApp> RunningApps() {
     return apps;
 }
 
-std::vector<dock::ProgramWindow> ProgramWindowsFor(const std::string& executable) {
-    const auto key = PathKey(executable);
+std::vector<dock::ProgramWindow> ProgramWindowsFor(const std::string& executable, std::string_view appId) {
+    const auto key = dock::ProgramKey(executable, appId, PathKey);
     // Each window keeps the place it first appeared in while it exists, so
     // thumbnails do not reshuffle when windows are activated.
     static std::map<HWND, std::uint64_t> since;
@@ -310,7 +431,7 @@ std::vector<dock::ProgramWindow> ProgramWindowsFor(const std::string& executable
         const auto found = since.find(window.handle);
         const auto sequence = found != since.end() ? found->second : nextSequence++;
         still[window.handle] = sequence;
-        if ((!executable.empty() && window.key != key) || ordered.size() >= 48) continue;
+        if (((!executable.empty() || !appId.empty()) && window.key != key) || ordered.size() >= 48) continue;
         wchar_t title[256]{};
         GetWindowTextW(window.handle, title, 256);
         ordered.push_back({sequence, {window.target, OrganizerUtf8(title), reinterpret_cast<std::uint64_t>(window.handle),
@@ -382,8 +503,8 @@ bool BringForward(HWND window, bool animateActivation) {
 }
 }  // namespace
 
-bool ActivateProgram(const std::string& executable, bool animateActivation) {
-    const auto key = PathKey(executable);
+bool ActivateProgram(const std::string& executable, bool animateActivation, std::string_view appId) {
+    const auto key = dock::ProgramKey(executable, appId, PathKey);
     std::vector<HWND> mine;
     for (const auto& window : Windows())
         if (window.key == key) mine.push_back(window.handle);
@@ -396,11 +517,13 @@ bool ActivateProgram(const std::string& executable, bool animateActivation) {
         // EnumWindows is top-down: the next window is the one behind the current.
         target = std::next(current) == mine.end() ? mine.front() : *std::next(current);
     }
-    return BringForward(target, animateActivation);
+    const bool focused = BringForward(target, animateActivation);
+    // A focus refusal is not grounds to launch a second copy of an identified app.
+    return focused || !appId.empty();
 }
 
-bool CloseProgram(const std::string& executable) {
-    const auto key = PathKey(executable);
+bool CloseProgram(const std::string& executable, std::string_view appId) {
+    const auto key = dock::ProgramKey(executable, appId, PathKey);
     bool closed = false;
     for (const auto& window : Windows())
         if (window.key == key) closed = PostMessageW(window.handle, WM_CLOSE, 0, 0) != FALSE || closed;

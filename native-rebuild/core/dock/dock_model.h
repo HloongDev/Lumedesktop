@@ -129,11 +129,16 @@ int PageCount(std::size_t items);
 std::vector<Entry> PageItems(const std::vector<Entry>&, int page);
 
 enum class Kind { Launchpad, Lume, Pinned, Running, Separator, Collection, Window, SystemTray, StartMenu, NotificationArea };
+struct ProgramIdentity {
+    std::string path, appId;  // Exact Windows AppUserModelID in UTF-8.
+};
+std::string ProgramKey(std::string_view path, std::string_view appId, const TextKey& pathKey);
 struct RunningApp {
     std::string executable, name;
     bool asWindows = false;  // shown as its window thumbnails instead of a running icon
     std::uint64_t frontWindow = 0;
     std::vector<std::uint64_t> windows;
+    std::string appId, iconPath;
 };
 // A program window shown at the end of the Dock as a live thumbnail: every
 // window of a program that is not pinned, and minimized windows of pinned ones.
@@ -158,6 +163,7 @@ struct Item {
     std::string runningProgram;
     std::vector<std::uint64_t> animationWindows;
     std::vector<std::string> collectionPrograms;  // resolved targets, including apps that have not started yet
+    std::string appId, iconPath;
 };
 // Items the user can drag to a new place, and drag off the Dock to remove.
 bool Movable(const Item&);
@@ -172,15 +178,15 @@ void AppendWindows(std::vector<Item>&, const std::vector<ProgramWindow>&);
 // targets[i] is pinned[i] with a shortcut resolved to its program (or the
 // pinned path itself). Running programs follow a separator in first-seen order
 // when showRunning is on; pinned running dots and activation targets are always kept.
-std::vector<Item> DockItems(const std::vector<std::string>& pinned, const std::vector<std::string>& targets,
+std::vector<Item> DockItems(const std::vector<std::string>& pinned, const std::vector<ProgramIdentity>& targets,
                             const std::vector<RunningApp>& running, const TextKey& pathKey,
                             bool lumeVisible = true, int lumePosition = 0,
                             std::string_view lumePath = {}, bool systemTray = false, bool showRunning = true,
                             bool runningPreview = false);
-std::vector<Item> DockItemsFor(const Preferences&, const std::vector<std::string>& targets,
+std::vector<Item> DockItemsFor(const Preferences&, const std::vector<ProgramIdentity>& targets,
                             const std::vector<RunningApp>& running, const TextKey& pathKey,
                             std::string_view lumePath = {}, bool managerOpen = false,
-                            const std::map<std::string, std::vector<std::string>>& collectionTargets = {});
+                            const std::map<std::string, std::vector<ProgramIdentity>>& collectionTargets = {});
 
 enum class Change { Invalid, Unchanged, Changed, Limit };
 Change Pin(Preferences&, std::string_view path, const TextKey& pathKey);

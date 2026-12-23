@@ -102,7 +102,7 @@ int main(int argc, char** argv) {
 
         std::vector<std::string> pinned{"C:\\Windows\\explorer.exe", "C:\\Windows\\System32\\notepad.exe",
                                         "C:\\Windows\\System32\\cmd.exe"};
-        auto items = lume::dock::DockItems(pinned, pinned, {{"C:\\Windows\\System32\\notepad.exe", "Notepad"},
+        auto items = lume::dock::DockItems(pinned, {}, {{"C:\\Windows\\System32\\notepad.exe", "Notepad"},
                                                             {"C:\\Windows\\System32\\mspaint.exe", "Paint"}},
                                            OrganizerPathKey);
         std::vector<std::wstring> paths;

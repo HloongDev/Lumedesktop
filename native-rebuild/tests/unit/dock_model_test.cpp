@@ -140,7 +140,7 @@ int main() {
 
     // Dock: launchpad, Lume, pinned (running dot via resolved target), separator, other running programs.
     const std::vector<std::string> pinned{"C:\\Users\\a\\Desktop\\Chrome.lnk", "C:\\Apps\\music.exe"};
-    const std::vector<std::string> targets{"C:\\Program Files\\Chrome\\chrome.exe", "C:\\Apps\\music.exe"};
+    const std::vector<ProgramIdentity> targets{{"C:\\Program Files\\Chrome\\chrome.exe"}, {"C:\\Apps\\music.exe"}};
     const auto dockItems = DockItems(pinned, targets,
         {{"c:\\program files\\chrome\\CHROME.EXE", "Chrome"}, {"C:\\Apps\\editor.exe", "Editor"}, {"C:\\Apps\\editor.exe", "Editor"}}, key);
     Check(dockItems.size() == 7, "launchpad, Lume, 2 pinned, separator, 2 running");
@@ -151,9 +151,31 @@ int main() {
           dockItems[6].kind == Kind::Running && dockItems[6].name == "Editor" && dockItems[6].running,
           "pinned apps also appear on the right, with duplicate windows grouped once");
     Check(DockItems({}, {}, {}, key).size() == 2, "no separator without running extras");
+    {   // Two installed PWAs share the browser process, but neither is its window.
+        const std::string browser = R"(C:\Apps\Edge\msedge.exe)";
+        const std::string proxy = R"(C:\Apps\Edge\msedge_proxy.exe)";
+        const std::string link = R"(C:\Start\Zashboard.lnk)";
+        const std::vector<RunningApp> running{{browser, "Edge", false, 11, {11}, "edge"},
+            {browser, "Zashboard", false, 12, {12}, "edge.zashboard"},
+            {browser, "Other", false, 13, {13}, "edge.other"}};
+        Preferences prefs;
+        prefs.pinned = {link, browser};
+        prefs.lumeVisible = prefs.showStartMenu = prefs.showNotificationArea = prefs.controlCenter = false;
+        prefs.animation = true;
+        const auto entries = DockItemsFor(prefs, {{proxy, "edge.zashboard"}, {browser}}, running, key);
+        Check(entries.size() == 6 && entries[1].path == link && entries[1].running &&
+              entries[1].animationWindows == std::vector<std::uint64_t>{12} && !entries[2].running &&
+              entries[4].appId == "edge" && entries[5].appId == "edge.other" &&
+              MotionKey(entries[4]) != MotionKey(entries[5]),
+              "a pin follows the exact AppUserModelID across a launcher proxy and never claims sibling windows");
+        const auto resolved = DockItemsFor(prefs, {{proxy, "edge.zashboard"}, {browser, "edge"}}, running, key);
+        Check(resolved.size() == 5 && resolved[2].path == browser && resolved[2].running &&
+              resolved[2].animationWindows == std::vector<std::uint64_t>{11} && resolved[4].appId == "edge.other",
+              "a legacy browser pin with a registered default ID uses only the ordinary browser window");
+    }
     {   // A launcher whose UI runs from a subfolder under another name keeps one icon.
         const std::vector<std::string> launcher{"C:\\Users\\a\\Desktop\\WeGame.lnk"};
-        const std::vector<std::string> launcherTarget{"C:\\Program Files (x86)\\WeGame\\wegame.exe"};
+        const std::vector<ProgramIdentity> launcherTarget{{"C:\\Program Files (x86)\\WeGame\\wegame.exe"}};
         const auto claimed = DockItems(launcher, launcherTarget,
             {{"C:\\Program Files (x86)\\WeGame\\x64\\wegameui.exe", "WeGame UI"}}, key);
         Check(claimed.size() == 5 && claimed[2].running && claimed[4].kind == Kind::Running &&
@@ -162,10 +184,10 @@ int main() {
         const auto sibling = DockItems(launcher, launcherTarget,
             {{"C:\\Program Files (x86)\\WeGame\\other.exe", "Other"}}, key);
         Check(sibling.size() == 5 && !sibling[2].running, "a program beside the target is a separate program");
-        const auto shared = DockItems({"C:\\Apps\\music.exe"}, {"C:\\Apps\\music.exe"},
+        const auto shared = DockItems({"C:\\Apps\\music.exe"}, {},
             {{"C:\\Apps\\tools\\editor.exe", "Editor"}}, key);
         Check(shared.size() == 5 && !shared[2].running, "a shallow shared folder does not claim programs");
-        const auto system = DockItems({"C:\\Windows\\System32\\cmd.exe"}, {"C:\\Windows\\System32\\cmd.exe"},
+        const auto system = DockItems({"C:\\Windows\\System32\\cmd.exe"}, {},
             {{"C:\\Windows\\System32\\wbem\\wmic.exe", "WMIC"}}, key);
         Check(system.size() == 5 && !system[2].running, "Windows folders never claim programs");
     }
@@ -277,12 +299,12 @@ int main() {
         visibility.showStartMenu = false;
         visibility.pinned = {pinned[0], "C:\\Users\\a\\Desktop\\WeGame.lnk", pinned[1]};
         visibility.lumePosition = 1;
-        const std::vector<std::string> resolved{targets[0], "C:\\Program Files (x86)\\WeGame\\wegame.exe", targets[1]};
+        const std::vector<ProgramIdentity> resolved{targets[0], {"C:\\Program Files (x86)\\WeGame\\wegame.exe"}, targets[1]};
         const std::string launcherUi = "C:\\Program Files (x86)\\WeGame\\x64\\wegameui.exe";
         const std::string executable = "C:\\Lume\\Lume.exe";
         const std::vector<RunningApp> active{{"c:\\program files\\chrome\\CHROME.EXE", "Chrome"},
             {launcherUi, "WeGame UI", false, 12}, {"C:\\Apps\\editor.exe", "Editor"},
-            {"C:\\Apps\\editor.exe", "Editor duplicate"}, {targets[1], "Music", true}};
+            {"C:\\Apps\\editor.exe", "Editor duplicate"}, {targets[1].path, "Music", true}};
         const auto before = DockItemsFor(visibility, resolved, active, key, executable, true);
         Check(before.size() == 10 && before[5].kind == Kind::Separator &&
               before[6].name == "Chrome" && before[7].name == "WeGame UI" &&
@@ -301,10 +323,10 @@ int main() {
                   return item.kind == Kind::Running || item.kind == Kind::Separator;
               }), "hiding running apps removes every running entry and its separator but keeps fixed Lume");
         Check(hidden.size() == 5 && hidden[1].kind == Kind::Pinned && hidden[1].running &&
-              hidden[1].target == resolved[0] && hidden[1].orderIndex == 0 &&
-              hidden[3].kind == Kind::Pinned && hidden[3].running && hidden[3].target == resolved[1] &&
+              hidden[1].target == resolved[0].path && hidden[1].orderIndex == 0 &&
+              hidden[3].kind == Kind::Pinned && hidden[3].running && hidden[3].target == resolved[1].path &&
               hidden[3].runningProgram == launcherUi && hidden[3].orderIndex == 1 &&
-              hidden[4].kind == Kind::Pinned && hidden[4].running && hidden[4].target == resolved[2] &&
+              hidden[4].kind == Kind::Pinned && hidden[4].running && hidden[4].target == resolved[2].path &&
               hidden[4].orderIndex == 2,
               "hidden running section preserves pinned dots, shortcut targets, launcher association and minimized state");
         visibility.controlCenter = true;
@@ -457,7 +479,7 @@ int main() {
               AddToCollection(grouped, "dock1", {a}, key) == Change::Changed &&
               PinCollection(grouped, "dock1", key) == Change::Changed && grouped.pinned == std::vector<std::string>{b},
               "pinning a launchpad collection moves its pinned members atomically");
-        auto visible = DockItemsFor(grouped, grouped.pinned, {}, key);
+        auto visible = DockItemsFor(grouped, {}, {}, key);
         Check(visible[0].kind == Kind::Launchpad && visible[1].kind == Kind::StartMenu && visible[2].kind == Kind::Collection &&
               visible[2].path == CollectionKey("dock1") && visible[2].previewPaths == std::vector<std::string>{a},
               "Start follows launchpad before the collection preview");
@@ -466,7 +488,7 @@ int main() {
         grouped.animation = true;
         const std::string launcher = R"(C:\Apps\Example\Launcher.exe)", uiProgram = R"(C:\Apps\Example\bin\UI.exe)";
         const auto groupedApps = DockItemsFor(grouped, {}, {{uiProgram, "UI", false, 41, {41, 42}}}, key,
-                                              {}, false, {{"dock1", {launcher}}});
+                                              {}, false, {{"dock1", {{launcher}}}});
         Check(groupedApps[2].collectionPrograms == std::vector<std::string>{launcher} &&
               groupedApps[2].animationWindows == std::vector<std::uint64_t>{41,42},
               "collection maps a resolved shortcut before launch and all its running UI windows");
@@ -474,7 +496,7 @@ int main() {
               grouped.pinned == std::vector<std::string>{a} && FindCollection(grouped, "dock1")->paths == std::vector<std::string>{b},
               "member moves back to Dock without losing its original path");
         Check(RenameCollection(grouped, "dock1", "Renamed") == Change::Changed &&
-              DockItemsFor(grouped, grouped.pinned, {}, key)[2].name == "Renamed", "Dock label follows shared collection title");
+              DockItemsFor(grouped, {}, {}, key)[2].name == "Renamed", "Dock label follows shared collection title");
         std::string saved;
         Preferences reopened;
         Check(Encode(grouped, saved) && Decode(saved, reopened, key) && reopened.dockCollections == grouped.dockCollections &&

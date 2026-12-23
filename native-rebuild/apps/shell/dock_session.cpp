@@ -136,6 +136,7 @@ bool SameItems(const std::vector<dock::Item>& a, const std::vector<dock::Item>& 
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const auto& x, const auto& y) {
         return x.kind == y.kind && x.path == y.path && x.name == y.name && x.running == y.running &&
                x.target == y.target && x.runningProgram == y.runningProgram &&
+               x.appId == y.appId && x.iconPath == y.iconPath &&
                x.orderIndex == y.orderIndex && x.previewPaths == y.previewPaths && x.window == y.window &&
                x.animationWindows == y.animationWindows && x.collectionPrograms == y.collectionPrograms;
     });
@@ -185,8 +186,11 @@ struct DockSession::Impl {
     settings::IFileStore& files;
     dock::TextKey pathKey = dock_sources::PathKey, searchKey = dock_sources::SearchKey;
     dock::Preferences prefs;
-    std::vector<std::string> targets;
-    std::map<std::string, std::vector<std::string>> collectionTargets;
+    std::vector<dock::ProgramIdentity> targets;
+    std::set<std::string> defaultIdPaths;
+    std::map<std::string, std::string> defaultIds;
+    std::future<std::map<std::string, std::string>> resolvingDefaultIds;
+    std::map<std::string, std::vector<dock::ProgramIdentity>> collectionTargets;
     std::vector<dock::Item> items;
     std::string load = "fresh", error;
     std::string lumePath;
@@ -268,7 +272,7 @@ struct DockSession::Impl {
                         result.push_back({target, "Lume", reinterpret_cast<std::uint64_t>(window), IsIconic(window) != FALSE});
                     return result;
                 }
-                return dock_sources::ProgramWindowsFor(target);
+                return dock_sources::ProgramWindowsFor(target, item.appId);
             },
             [this](std::uint64_t handle) {
                 EndSummon();
@@ -395,7 +399,10 @@ struct DockSession::Impl {
             if (prefs.animation) {
                 const auto key = dock::CollectionKey(popupId);
                 const auto group = std::find_if(items.begin(), items.end(), [&](const auto& item) { return item.path == key; });
-                if (group != items.end()) ActiveDock().RecordAppClick(group - items.begin(), dock_sources::ShortcutTarget(entry.path));
+                if (group != items.end()) {
+                    const auto target = dock_sources::ShortcutIdentity(entry.path);
+                    if (target.appId.empty()) ActiveDock().RecordAppClick(group - items.begin(), target.path);
+                }
             }
             OpenOrganizerTarget(OrganizerWide(entry.path));
         };
@@ -575,7 +582,7 @@ struct DockSession::Impl {
         for(const auto& item:items)
             if(item.kind!=dock::Kind::Launchpad&&item.kind!=dock::Kind::Separator&&item.kind!=dock::Kind::Collection&&
                item.kind!=dock::Kind::SystemTray&&item.kind!=dock::Kind::StartMenu&&item.kind!=dock::Kind::NotificationArea&&
-               !icons.Find(OrganizerWide(item.kind==dock::Kind::Lume?lumePath:item.path)))++missingIcons;
+               !icons.Find(OrganizerWide(IconPath(item))))++missingIcons;
         const auto& inventory = screens;
         int selected = prefs.screen < 0 ? Primary(inventory) : SelectedScreen(inventory);
         if (prefs.screen > 0 && !selected)
@@ -617,6 +624,9 @@ struct DockSession::Impl {
         }
         return cached.bitmap;
     }
+    const std::string& IconPath(const dock::Item& item) const {
+        return item.kind == dock::Kind::Lume ? lumePath : !item.iconPath.empty() ? item.iconPath : item.path;
+    }
     std::shared_ptr<const WidgetBitmap> Icon(const dock::Item& item) {
         switch (item.kind) {
         case dock::Kind::Launchpad: return DockArtwork(Artwork::Launchpad);
@@ -633,7 +643,7 @@ struct DockSession::Impl {
             break;
         default: break;
         }
-        const auto& path = item.kind == dock::Kind::Lume ? lumePath : item.path;
+        const auto& path = IconPath(item);
         return path.empty() ? nullptr : icons.Find(OrganizerWide(path));
     }
     void UpdateIcons() {
@@ -643,7 +653,7 @@ struct DockSession::Impl {
             if (item.kind == dock::Kind::Collection) {
                 for (const auto& member : item.previewPaths) paths.push_back(OrganizerWide(member));
             } else {
-                const auto& path = item.kind == dock::Kind::Lume ? lumePath : item.path;
+                const auto& path = IconPath(item);
                 if (!path.empty()) paths.push_back(OrganizerWide(path));
             }
         }
@@ -685,7 +695,7 @@ struct DockSession::Impl {
     }
     void ResolveTargets() {
         targets.clear();
-        for (const auto& path : prefs.pinned) targets.push_back(dock_sources::ShortcutTarget(path));
+        for (const auto& path : prefs.pinned) targets.push_back(dock_sources::ShortcutIdentity(path));
         collectionTargets.clear();
         if (!prefs.animation) return;
         for (const auto& id : prefs.dockCollections) {
@@ -693,12 +703,52 @@ struct DockSession::Impl {
             if (!group) continue;
             auto& programs = collectionTargets[id];
             for (const auto& path : group->paths) {
-                auto target = dock_sources::ShortcutTarget(path);
-                const auto key = pathKey(target);
-                if ((key.size() >= 4 && key.compare(key.size() - 4, 4, ".exe") == 0) || DockShellLocation(OrganizerWide(target)))
+                auto target = dock_sources::ShortcutIdentity(path);
+                const auto key = pathKey(target.path);
+                if (!target.appId.empty() || (key.size() >= 4 && key.compare(key.size() - 4, 4, ".exe") == 0) || DockShellLocation(OrganizerWide(target.path)))
                     programs.push_back(std::move(target));
             }
         }
+    }
+    std::vector<dock::ProgramIdentity> ResolveRunningTargets(const std::vector<dock::RunningApp>& running) {
+        auto resolved = targets;
+        // Old pins may be bare executables. Only resolve these when an
+        // explicitly identified window of the exact executable is present.
+        std::set<std::string> rawPins;
+        for (std::size_t i = 0; i < targets.size(); ++i) {
+            const auto key = pathKey(prefs.pinned[i]);
+            if (targets[i].appId.empty() && key.size() >= 4 && key.compare(key.size() - 4, 4, ".exe") == 0)
+                rawPins.insert(key);
+        }
+        if (resolvingDefaultIds.valid() &&
+            resolvingDefaultIds.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try { defaultIds = resolvingDefaultIds.get(); }
+            catch (...) { defaultIds.clear(); }
+        }
+        if (rawPins != defaultIdPaths && !resolvingDefaultIds.valid() &&
+            std::any_of(running.begin(), running.end(), [&](const auto& app) {
+                return !app.appId.empty() && rawPins.count(pathKey(app.executable));
+            })) {
+            defaultIdPaths = rawPins;
+            defaultIds.clear();
+            try {
+                std::packaged_task<std::map<std::string, std::string>()> task(
+                    [rawPins] { return dock_sources::DefaultInstalledAppIds(rawPins); });
+                auto completion = task.get_future();
+                std::thread(std::move(task)).detach();
+                resolvingDefaultIds = std::move(completion);
+            } catch (...) { /* Retain the existing path-only behavior. */ }
+        }
+        for (std::size_t i = 0; i < resolved.size(); ++i) {
+            const auto key = pathKey(prefs.pinned[i]);
+            if (!resolved[i].appId.empty() || !rawPins.count(key)) continue;
+            const auto found = defaultIds.find(key);
+            if (found != defaultIds.end() && !found->second.empty() &&
+                std::any_of(running.begin(), running.end(), [&](const auto& app) {
+                    return app.appId == found->second && pathKey(app.executable) == key;
+                })) resolved[i].appId = found->second;
+        }
+        return resolved;
     }
     std::size_t ResolveDockItem(std::size_t index) const {
         const auto displayed = ActiveDock().ItemAt(index);
@@ -726,12 +776,10 @@ struct DockSession::Impl {
         if (desired.empty()) { diag::Log("dock", "restore: no display available"); return false; }
         const bool moved = desired != projected;
         auto running = dock_sources::RunningApps();
-        // The right side represents open apps independently of pinned shortcuts
-        // and collections on the left.
         const bool managerOpen = managerVisible && managerVisible();
         if (managerOpen && options.managerWindow && !lumePath.empty())
             running.push_back({lumePath, "Lume", false, reinterpret_cast<std::uint64_t>(options.managerWindow())});
-        auto next = dock::DockItemsFor(prefs, targets, running, pathKey, lumePath, managerOpen, collectionTargets);
+        auto next = dock::DockItemsFor(prefs, ResolveRunningTargets(running), running, pathKey, lumePath, managerOpen, collectionTargets);
         for (auto& item : next)
             if (item.kind == dock::Kind::Lume) item.running = managerOpen;
         // Explorer can hide one of the two layered Dock windows while
@@ -1289,9 +1337,15 @@ struct DockSession::Impl {
         case dock::Kind::Pinned: {
             launchpad.Hide();
             const auto target = !item.runningProgram.empty() ? item.runningProgram :
-                item.orderIndex < targets.size() ? targets[item.orderIndex] : item.path;
+                !item.target.empty() ? item.target : item.path;
             ActiveDock().RecordAppClick(index, target);
-            if (!dock_sources::ActivateProgram(target,prefs.animation)) {
+            if (!dock_sources::ActivateProgram(target, prefs.animation, item.appId)) {
+                // Do not launch a second copy while the legacy pin is being
+                // resolved against the registered default shortcut.
+                if (item.appId.empty() && resolvingDefaultIds.valid() && defaultIdPaths.count(pathKey(item.path))) {
+                    SetTimer(helper, SettleTimer, 100, nullptr);
+                    return;
+                }
                 if (dock_sources::IsWindowsSettings(target)) OpenOrganizerTarget(L"ms-settings:");
                 else OpenDesktopApplication(OrganizerWide(item.path));
             }
@@ -1304,7 +1358,7 @@ struct DockSession::Impl {
             // A running entry only switches windows. A stale entry or a focus
             // refusal must never start another instance.
             if (IsLumePath(item.path)) { if (openManager) openManager(); }
-            else dock_sources::ActivateProgram(item.path,prefs.animation);
+            else dock_sources::ActivateProgram(item.path, prefs.animation, item.appId);
             SetTimer(helper, SettleTimer, 600, nullptr);
             return;
         case dock::Kind::Window:
@@ -1325,7 +1379,7 @@ struct DockSession::Impl {
         else if (item.kind == dock::Kind::Pinned && !item.path.empty() &&
                  dock::Unpin(next, item.path, pathKey) == dock::Change::Changed) Update(next);
         else if (item.kind == dock::Kind::Running && !item.path.empty() && !IsLumePath(item.path))
-            dock_sources::CloseProgram(item.path);
+            dock_sources::CloseProgram(item.path, item.appId);
     }
     // Answered on every drag movement, so the shortcut lookup is cached per path.
     bool RecycleBinItem(const std::string& path) {
@@ -1387,12 +1441,18 @@ struct DockSession::Impl {
     }
     // Running Explorer locations do not have a filesystem path of their own.
     // Store the same shortcut type used for direct drops.
-    std::optional<std::string> PinPath(const std::string& path) {
+    std::optional<std::string> PinPath(const std::string& path, std::string_view appId = {}) {
+        if (!appId.empty()) {
+            const auto pinned = std::find_if(targets.begin(), targets.end(),
+                [&](const auto& target) { return appId == target.appId; });
+            if (pinned != targets.end()) return prefs.pinned[static_cast<std::size_t>(pinned - targets.begin())];
+            return dock_sources::InstalledAppShortcut(appId);
+        }
         const auto* location = DockShellLocation(OrganizerWide(path));
         if (!location) return path;
         const auto key = pathKey(path);
         for (std::size_t slot = 0; slot < targets.size(); ++slot)
-            if (pathKey(targets[slot]) == key) return prefs.pinned[slot];
+            if (pathKey(targets[slot].path) == key) return prefs.pinned[slot];
         return ShellLocationShortcut(location);
     }
     bool RequestMenuMaterial(UINT command) {
@@ -1406,6 +1466,8 @@ struct DockSession::Impl {
     std::wstring ContextPath(const dock::Item& item) const {
         using K = dock::Kind;
         if (item.kind != K::Pinned && item.kind != K::Running && item.kind != K::Window) return {};
+        // A running hosted app has no relevant Explorer verbs on the host EXE.
+        if (item.kind == K::Running && !item.appId.empty()) return {};
         const auto original = OrganizerWide(item.path);
         if (const auto* location = DockShellLocation(original)) return location;
         // System locations have no file. Send the namespace item itself,
@@ -1451,10 +1513,9 @@ struct DockSession::Impl {
         if (!shellItem) add(A::Open);
         const bool pinned = item.kind == K::Pinned || item.kind == K::Lume;
         if (pinned) add(A::Unpin);
-        else if (item.kind == K::Running && !item.path.empty()) {
-            add(A::Pin);
-            if (!IsLumePath(item.path)) add(A::CloseWindow);
-        }
+        else if (item.kind == K::Running && !item.path.empty()) add(A::Pin);
+        if ((item.kind == K::Running && !IsLumePath(item.path)) ||
+            (item.kind == K::Pinned && item.running && !item.appId.empty())) add(A::CloseWindow);
         return menu;
     }
     bool UseMenuOwner(HWND owner) {
@@ -1588,7 +1649,7 @@ struct DockSession::Impl {
         case Pin:
             if (item && IsLumePath(item->path)) { next.lumeVisible = true; Update(next); }
             else if (item && !item->path.empty()) {
-                const auto path = PinPath(item->path);
+                const auto path = PinPath(item->path, item->appId);
                 if (path && dock::Pin(next, *path, pathKey) == dock::Change::Changed) Update(next);
             }
             break;
@@ -1602,7 +1663,9 @@ struct DockSession::Impl {
             }
             break;
         case CloseWindow:
-            if (item && item->kind == dock::Kind::Running && !IsLumePath(item->path)) dock_sources::CloseProgram(item->path);
+            if (item && !IsLumePath(item->path) &&
+                (item->kind == dock::Kind::Running || (item->kind == dock::Kind::Pinned && !item->appId.empty())))
+                dock_sources::CloseProgram(item->path, item->appId);
             SetTimer(helper, SettleTimer, 600, nullptr);
             break;
         case Liquid: next.acrylic = false; next.frosted = false; next.transparent = false; Update(next); break;
@@ -1795,10 +1858,10 @@ struct DockSession::Impl {
             return;
         }
         auto path = items[index].path;
-        if (items[index].kind == dock::Kind::Running) {
+        if (items[index].kind == dock::Kind::Running && items[index].appId.empty()) {
             const auto program = pathKey(path);
             const auto existing = std::find_if(items.begin(), items.end(), [&](const auto& item) {
-                return item.kind == dock::Kind::Pinned && (pathKey(item.path) == program ||
+                return item.kind == dock::Kind::Pinned && item.appId.empty() && (pathKey(item.path) == program ||
                     (!item.target.empty() && pathKey(item.target) == program) ||
                     (!item.runningProgram.empty() && pathKey(item.runningProgram) == program));
             });
@@ -1808,7 +1871,7 @@ struct DockSession::Impl {
                 if (lumePosition != DockWindow::None && existing->orderIndex < static_cast<std::size_t>(prefs.lumePosition)) --lumePosition;
             }
         }
-        const auto pinnedPath = PinPath(path);
+        const auto pinnedPath = PinPath(path, items[index].kind == dock::Kind::Running ? items[index].appId : std::string_view{});
         if (!pinnedPath) { Refresh(true); return; }
         const auto change = dock::PinAt(next, *pinnedPath, pinnedSlot, pathKey);
         if (change == dock::Change::Limit) { error = "limit"; Changed(false); Refresh(true); return; }
