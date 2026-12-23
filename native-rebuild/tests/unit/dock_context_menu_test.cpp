@@ -296,7 +296,7 @@ void RunningAreaScenario() {
     wchar_t module[32768]{}; GetModuleFileNameW(nullptr, module, 32768);
     const auto lumePath = platform::windows::OrganizerUtf8(module);
     const std::vector<dock::RunningApp> apps{{"C:\\LumeContextFixture\\other-running.exe", "Other running app"}};
-    const auto hidden = dock::DockItemsFor(session.Snapshot(), prefs.pinned, apps,
+    const auto hidden = dock::DockItemsFor(session.Snapshot(), {}, apps,
         platform::windows::dock_sources::PathKey, lumePath, true);
     Check(std::none_of(hidden.begin(), hidden.end(), [](const auto& item) {
         return item.kind == dock::Kind::Running || item.kind == dock::Kind::Window;
@@ -599,7 +599,7 @@ void ShellMenuScenario() {
     };
     DockSession session(module, std::move(options), {}, {}, [&] { ++settings; }, {}, &files);
     Check(session.Restore() && session.Running(), "restore Dock with Shell menu service");
-    const auto items = lume::dock::DockItemsFor(prefs, prefs.pinned, {}, dock_sources::PathKey);
+    const auto items = lume::dock::DockItemsFor(prefs, {}, {}, dock_sources::PathKey);
     Check(items.front().kind == Kind::Launchpad && items.back().kind == Kind::SystemTray,
           "fixture contains both built-in Dock controls");
     const auto click = [&](std::size_t index, bool fallback = false) {
@@ -724,7 +724,7 @@ void Scenario() {
         summon();
         Check(topmost(icons) && topmost(bar), "the restored shortcut raises Dock again");
         summon();
-        const auto items = lume::dock::DockItems(prefs.pinned, prefs.pinned, {},
+        const auto items = lume::dock::DockItems(prefs.pinned, {}, {},
             lume::platform::windows::dock_sources::PathKey);
         for (int i = 0; i < 10; ++i) {
             RightClick(session, 2, 50);  // padding: no Item exists
@@ -793,7 +793,7 @@ void Scenario() {
         RightClick(session, 2, 50, Action::NewCollection); Pump(600);
         Check(session.Snapshot().dockCollections.size() == 1, "background right click creates Dock collection");
         const auto id = session.Snapshot().dockCollections[0];
-        const auto currentItems = lume::dock::DockItemsFor(session.Snapshot(), session.Snapshot().pinned, {},
+        const auto currentItems = lume::dock::DockItemsFor(session.Snapshot(), {}, {},
             lume::platform::windows::dock_sources::PathKey);
         Check(currentItems[1].kind == lume::dock::Kind::Collection, "collection initially next to launchpad");
         const auto groupSlot = DockWindow::Slot(currentItems, 1), source = DockWindow::Slot(currentItems, 3);
@@ -875,7 +875,7 @@ void Scenario() {
         GetModuleFileNameW(nullptr, module, 32768);
         const auto path = lume::platform::windows::OrganizerUtf8(module);
         const auto currentItems = [&] {
-            return lume::dock::DockItemsFor(session.Snapshot(), prefs.pinned, {},
+            return lume::dock::DockItemsFor(session.Snapshot(), {}, {},
                 lume::platform::windows::dock_sources::PathKey, path, managerOpen);
         };
         const auto checkWidth = [&] {

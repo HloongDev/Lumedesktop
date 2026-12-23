@@ -197,7 +197,7 @@ struct DockWindow::Impl {
                     if (item.window && item.animationWindows.empty()) add(dock_slots::WindowSlot, item.window, r, area);
                     const auto& path = !item.runningProgram.empty() ? item.runningProgram :
                                        !item.target.empty() ? item.target : item.path;
-                    add(dock_slots::ProgramSlot, dock_slots::ProgramKey(OrganizerWide(path)), r, area);
+                    if (item.appId.empty()) add(dock_slots::ProgramSlot, dock_slots::ProgramKey(OrganizerWide(path)), r, area);
                 }
             }
         }
@@ -228,8 +228,14 @@ struct DockWindow::Impl {
             } else if (item.kind == dock::Kind::Pinned || item.kind == dock::Kind::Running) {
                 const float size = IconSize * motion[Key(item)].scale.value, bottom = Headroom + BarHeight - IconBottom;
                 r = ScreenRect(Physical({barLeft + Visual(i), bottom - size, size, size}));
-                slot.kind = dock_slots::ProgramSlot;
-                slot.key = dock_slots::ProgramKey(OrganizerWide(item.target.empty() ? item.path : item.target));
+                if (!item.appId.empty()) {
+                    slot.kind = dock_slots::WindowSlot;
+                    slot.key = item.window ? item.window : item.animationWindows.empty() ? 0 : item.animationWindows.front();
+                    if (!slot.key) continue;
+                } else {
+                    slot.kind = dock_slots::ProgramSlot;
+                    slot.key = dock_slots::ProgramKey(OrganizerWide(item.target.empty() ? item.path : item.target));
+                }
             } else continue;
             slot.left = r.left; slot.top = r.top; slot.right = r.right; slot.bottom = r.bottom;
             slots->slots[count++] = slot;
@@ -957,7 +963,7 @@ struct DockWindow::Impl {
         if (item.kind == dock::Kind::Window)
             previewWindows.push_back({item.path, item.name, item.window, true});
         else if (ports.windowsFor) previewWindows = ports.windowsFor(item);
-        else previewWindows = dock_sources::ProgramWindowsFor(item.path);
+        else previewWindows = dock_sources::ProgramWindowsFor(item.path, item.appId);
         previewWindows.erase(std::remove_if(previewWindows.begin(), previewWindows.end(), [](const auto& window) {
             return !IsWindow(reinterpret_cast<HWND>(window.handle));
         }), previewWindows.end());
@@ -1946,8 +1952,8 @@ RECT DockWindow::IconBounds(std::size_t index) const {
 void DockWindow::RecordAppClick(std::size_t index, const std::string& program) {
     auto& s = *impl_;
     if (!s.look.animation || !s.visible || index >= s.items.size()) return;
-    const auto key = dock_slots::ProgramKey(OrganizerWide(program));
     const auto& item = s.items[index];
+    const auto key = item.appId.empty() ? dock_slots::ProgramKey(OrganizerWide(program)) : 0;
     const auto window = item.kind == dock::Kind::Collection ? 0 :
         item.window ? item.window : item.animationWindows.empty() ? 0 : item.animationWindows.front();
     if (item.kind != dock::Kind::Running && item.kind != dock::Kind::Window) {
@@ -1957,7 +1963,7 @@ void DockWindow::RecordAppClick(std::size_t index, const std::string& program) {
             const auto& path = candidate.runningProgram.empty() ? candidate.path : candidate.runningProgram;
             const bool sameWindow = window && (candidate.window == window ||
                 std::find(candidate.animationWindows.begin(), candidate.animationWindows.end(), window) != candidate.animationWindows.end());
-            if ((sameWindow || (key && key == dock_slots::ProgramKey(OrganizerWide(path)))) &&
+            if ((sameWindow || (item.appId.empty() && candidate.appId.empty() && key && key == dock_slots::ProgramKey(OrganizerWide(path)))) &&
                 s.animationTargets.RecordClick(key, window, s.AnimationRect(i))) return;
         }
     }
