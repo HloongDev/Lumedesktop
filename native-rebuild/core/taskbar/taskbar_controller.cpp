@@ -150,11 +150,21 @@ bool Controller::ApplyHiding(const Preferences& preferences) {
         auto next = record_; next.ownsAutoHide = true; next.originalAutoHide = current;
         if (!Save(std::move(next))) return false;
     }
-    if (current != preferences.autoHideTaskbar &&
-        (error = port_.SetAutoHide(preferences.autoHideTaskbar)) != Error::None) return Fail(error);
+    const auto rollback = [this](Error failure) {
+        // An auto-hide write can take effect before readback fails, and a
+        // secondary taskbar can fail after the primary was already hidden.
+        // Fall back to the user's native taskbar instead of leaving partial
+        // effects in place during backoff. Unrestored entries stay journaled.
+        if (record_.ownsAutoHide || !record_.hiddenTaskbars.empty()) RestoreHiding();
+        return Fail(failure);
+    };
+    if (!current && (error = port_.SetAutoHide(true)) != Error::None) return rollback(error);
     observingAutoHide_ = true;
-    if (!ApplyVisibility(preferences.autoHideTaskbar && preferences.hideBehavior == HideBehavior::FullyHidden))
-        return false;
+    if (!ApplyVisibility(preferences.hideBehavior == HideBehavior::FullyHidden)) {
+        // An ordinary auto-hide request may be trying to restore visibility
+        // from full hiding. That restore is already handled by ApplyVisibility.
+        return preferences.hideBehavior == HideBehavior::FullyHidden ? rollback(error_) : false;
+    }
     hideApplied_ = true;
     return true;
 }
