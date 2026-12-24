@@ -1568,6 +1568,19 @@ bool InitializeAndRun(GlassInstance* glass) {
     const HRESULT vblankResult=presentationOutput?presentationOutput->WaitForVBlank():E_PENDING;
     if(SUCCEEDED(vblankResult)){
       vblankAt=std::chrono::steady_clock::now();
+      if(glass->frosted && glass->opticalProfile.load(std::memory_order_relaxed)==5){
+        // The Frosted Dynamic Island runs the full 81-tap backdrop blur.
+        // Captured backdrop updates wake this worker continuously, so at the
+        // panel's full refresh rate even a resting expanded island kept the
+        // iGPU busy. Keep the same material and pixels, but present this
+        // surface at most ~30 times per second. Other glass surfaces keep
+        // their normal display-rate pacing.
+        const auto until=vblankAt+std::chrono::milliseconds(33);
+        while(std::chrono::steady_clock::now()<until){
+          if(!presentationOutput || FAILED(presentationOutput->WaitForVBlank())) Sleep(1);
+        }
+        vblankAt=std::chrono::steady_clock::now();
+      }
       LARGE_INTEGER at{};QueryPerformanceCounter(&at);vblankQpc=at.QuadPart;
       revisionAtVblank=glass->revision.load();syncPending=true;
     }else{
