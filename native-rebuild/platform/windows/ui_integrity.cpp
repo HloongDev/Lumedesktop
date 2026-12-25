@@ -3,7 +3,10 @@
 #include <bcrypt.h>
 #include <array>
 #include <algorithm>
+#include <atomic>
 #include <fstream>
+#include <thread>
+#include <vector>
 
 namespace lume::platform::windows {
 namespace {
@@ -111,16 +114,62 @@ bool CopyVerified(const fs::path& source,const fs::path& cache,const UiIntegrity
 }
 const std::vector<UiIntegrityEntry>& BuiltUiManifest(){return UiIntegrityEntries;}
 const char* BuiltUiIdentity(){return UiIntegrityId;}
+bool UiDirectoryFingerprint(const fs::path& root,const std::vector<UiIntegrityEntry>& entries,
+    std::uint64_t& fingerprint){
+    if(entries.empty()||!root.is_absolute())return false;
+    std::uint64_t hash=14695981039346656037ULL;
+    const auto fold=[&](std::uint64_t value){
+        for(unsigned shift=0;shift<64;shift+=8){
+            hash^=(value>>shift)&0xFFull;
+            hash*=1099511628211ULL;
+        }
+    };
+    for(const auto& entry:entries){
+        if(!Relative(entry))return false;
+        const auto path=root/fs::path(entry.relative);
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        if(!GetFileAttributesExW(Native(path).c_str(),GetFileExInfoStandard,&info))return false;
+        if((info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||
+           ((static_cast<std::uint64_t>(info.nFileSizeHigh)<<32)|info.nFileSizeLow)!=entry.bytes)return false;
+        for(const wchar_t character:entry.relative)fold(static_cast<std::uint16_t>(character));
+        fold(entry.bytes);
+        fold((static_cast<std::uint64_t>(info.ftCreationTime.dwHighDateTime)<<32)|info.ftCreationTime.dwLowDateTime);
+        fold((static_cast<std::uint64_t>(info.ftLastWriteTime.dwHighDateTime)<<32)|info.ftLastWriteTime.dwLowDateTime);
+    }
+    fingerprint=hash;
+    return true;
+}
 UiIntegrityResult PrepareUiDirectory(const fs::path& ui,const fs::path& backup,const fs::path& cache,
     const std::vector<UiIntegrityEntry>& entries){
     UiIntegrityResult result;
     if(entries.empty()){result.failedFile=L"UI manifest";return result;}
-    for(const auto& entry:entries){
-        if(!Relative(entry)){result.failedFile=L"UI manifest";return result;}
-        if(!Matches(ui,entry)){
-            if(result.failedFile.empty())result.failedFile=entry.relative;
-            ++result.damaged;
+    for(const auto& entry:entries)if(!Relative(entry)){result.failedFile=L"UI manifest";return result;}
+    // 各文件彼此独立，可并发哈希：首次冷启动若串行读取整个 UI 目录会卡顿数秒。
+    // 结果按 manifest 顺序合并，确保 damaged 计数和首个失败路径保持稳定。
+    std::vector<unsigned char> intact(entries.size(),0);
+    std::atomic<std::size_t> next{0};
+    const auto scan=[&]{
+        for(;;){
+            const auto index=next.fetch_add(1);
+            if(index>=entries.size())return;
+            intact[index]=Matches(ui,entries[index])?1:0;
         }
+    };
+    const auto workers=entries.size()<16?std::size_t{1}:
+        std::min<std::size_t>({std::size_t{4},std::max(1u,std::thread::hardware_concurrency()),entries.size()});
+    if(workers<2)scan();
+    else {
+        std::vector<std::thread> threads;threads.reserve(workers-1);
+        for(std::size_t index=1;index<workers;++index)threads.emplace_back([&scan]{
+            SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+            scan();
+        });
+        scan();
+        for(auto& thread:threads)thread.join();
+    }
+    for(std::size_t index=0;index<entries.size();++index)if(!intact[index]){
+        if(result.failedFile.empty())result.failedFile=entries[index].relative;
+        ++result.damaged;
     }
     if(!result.damaged){result.directory=ui;return result;}
     // The installer already flushed and verified this independent copy. Prefer

@@ -10,6 +10,9 @@
 #include <vector>
 
 namespace lume::platform::windows {
+// 在工作线程上启动基于内置 manifest 的 UI 校验。首次打开管理器窗口时
+// 直接复用其结果，避免在打开路径上对 UI 目录树做哈希。
+void PrewarmWebViewIntegrity();
 // Owns only the presentation window and WebView lifetime. Business state stays in Shell.
 class WebViewPageWindow final {
 public:

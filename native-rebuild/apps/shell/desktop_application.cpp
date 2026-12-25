@@ -1609,6 +1609,9 @@ int RunDesktopApplication(HINSTANCE instance){
     if(!dataMoveError.empty())lume::platform::windows::diag::Log("app","data directory: "+dataMoveError);
     lume::platform::windows::diag::Log("app",std::string("Lume ")+lume::application_settings::CurrentVersion+" started"+
         (launch.kind==lume::platform::windows::ShellLaunchKind::TrayOnly?" at sign-in (tray only)":"")+", pid "+std::to_string(GetCurrentProcessId()));
+    // 在托盘/后台等待期间计算 UI 文件哈希，而不是等打开管理器窗口时才算；
+    // 首次打开直接复用这次校验结果，避免在打开路径上等待磁盘。
+    lume::platform::windows::PrewarmWebViewIntegrity();
     // The environment once per run, off the startup path.
     std::thread([]{
         try {
