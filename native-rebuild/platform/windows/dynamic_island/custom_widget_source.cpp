@@ -134,7 +134,8 @@ float EstimateItemTextWidth(const dynamic_island::CustomWidgetItem& item) {
     const float labelWidth = EstimateUtf8TextWidth(item.label);
     const float valueWidth = EstimateUtf8TextWidth(text::Utf8(value));
     const float subtextWidth = EstimateUtf8TextWidth(item.subtext);
-    return std::max({labelWidth, valueWidth, subtextWidth});
+    const float rowWidth = valueWidth + (subtextWidth > 0.f ? kRingSubGap + subtextWidth : 0.f);
+    return std::max(labelWidth, rowWidth);
 }
 
 }  // namespace
@@ -240,7 +241,8 @@ float MeasureCustomWidgetWidth(WidgetCanvas& canvas, const dynamic_island::Custo
             const float labelWidth = item.label.empty() ? 0.f : canvas.MeasureText(text::Wide(item.label), kRingLabelFont, WidgetTextWeight::Semibold);
             const float valueWidth = value.empty() ? 0.f : canvas.MeasureText(value, kRingValueFont, WidgetTextWeight::Medium);
             const float subtextWidth = item.subtext.empty() ? 0.f : canvas.MeasureText(text::Wide(item.subtext), kRingSubFont, WidgetTextWeight::Normal);
-            total += kRingDiameter + kRingGap + std::max({labelWidth, valueWidth, subtextWidth});
+            const float rowWidth = valueWidth + (subtextWidth > 0.f ? kRingSubGap + subtextWidth : 0.f);
+            total += kRingDiameter + kRingGap + std::max(labelWidth, rowWidth);
         } else {
             const std::wstring label = text::Wide(item.label);
             const std::wstring body = text::Wide(item.text);
