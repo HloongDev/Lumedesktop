@@ -39,7 +39,7 @@ jobs:
         working-directory: native-rebuild
         run: |
           chcp 65001 >nul
-          cmake --preset windows-release -DLUME_POWERSHELL=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
+          cmake --preset windows-release -DLUME_POWERSHELL=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -DLUME_MINIMIZE_POWERSHELL=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
           if errorlevel 1 exit /b 1
           cmake --build --preset windows-release --target LumeShell lume-custom-widget-test lume-dynamic-island-test
           if errorlevel 1 exit /b 1
