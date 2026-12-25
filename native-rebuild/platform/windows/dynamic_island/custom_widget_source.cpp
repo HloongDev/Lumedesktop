@@ -370,12 +370,12 @@ void DrawCustomWidget(WidgetCanvas& canvas, WidgetRect rect, const dynamic_islan
             float valueY = cy;
             float subtextY = cy;
             if (!item.subtext.empty() && !item.label.empty()) {
-                labelY = cy - 16.5f;
-                valueY = cy - 5.5f;
-                subtextY = cy + 6.5f;
+                labelY = cy - 17.f;
+                valueY = cy - 7.f;
+                subtextY = cy + 5.f;
             } else if (!item.subtext.empty()) {
-                valueY = cy - 8.f;
-                subtextY = cy + 4.f;
+                valueY = cy - 9.f;
+                subtextY = cy + 3.f;
             } else if (!item.label.empty()) {
                 labelY = cy - 11.f;
                 valueY = cy + 1.f;
@@ -411,7 +411,7 @@ void DrawCustomWidget(WidgetCanvas& canvas, WidgetRect rect, const dynamic_islan
             }
             if (!item.subtext.empty() && item.subtextWidth > 0.f) {
                 const std::wstring fitted = FitWeightedText(canvas, item.subtext, columnWidth, kRingSubFont, WidgetTextWeight::Normal);
-                canvas.Text(fitted, {textX, subtextY, columnWidth + 1.f, 9.f}, kRingSubFont, 0x8a94a6, .9f * alpha, WidgetTextWeight::Normal);
+                canvas.Text(fitted, {textX, subtextY, columnWidth + 1.f, 12.f}, kRingSubFont, 0x8a94a6, .9f * alpha, WidgetTextWeight::Normal);
             }
             x += item.fixedWidth + item.flexibleWidth * flexibleScale;
             continue;
