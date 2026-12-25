@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <algorithm>
+#include <chrono>
 
 namespace {
 namespace fs=std::filesystem;
@@ -32,6 +33,19 @@ int main(){
     }
     auto result=PrepareUiDirectory(ui,backup,cache,entries);
     Check(result.directory==ui&&!result.recovered&&!fs::exists(cache),"healthy UI needs no recovery cache or writes");
+    std::uint64_t firstFingerprint=0,secondFingerprint=0,changedFingerprint=0;
+    Check(UiDirectoryFingerprint(ui,entries,firstFingerprint)&&
+          UiDirectoryFingerprint(ui,entries,secondFingerprint)&&firstFingerprint==secondFingerprint,
+          "unchanged verified UI keeps a stable metadata fingerprint");
+    Zero(ui,entries[1]);
+    fs::last_write_time(ui/entries[1].relative,
+        fs::last_write_time(ui/entries[1].relative)+std::chrono::hours(1));
+    Check(UiDirectoryFingerprint(ui,entries,changedFingerprint)&&changedFingerprint!=firstFingerprint,
+          "rewriting a manifest file invalidates the cached verification fingerprint");
+    std::vector<UiIntegrityEntry> missingEntries=entries;
+    missingEntries.push_back(entries[0]);missingEntries.back().relative=L"missing-file.js";
+    Check(!UiDirectoryFingerprint(ui,missingEntries,changedFingerprint),
+          "a missing manifest file cannot produce a valid fingerprint");
     for(std::size_t index=1;index<entries.size();++index)Zero(ui,entries[index]);
     result=PrepareUiDirectory(ui,backup,cache,entries);
     Check(result.directory==backup&&result.recovered&&result.damaged==3&&!fs::exists(cache),"the three real all-zero scripts recover immediately from the exact-version backup without copying");
@@ -54,5 +68,5 @@ int main(){
     auto invalid=entries;invalid[0].relative=L"../settings.json";
     Check(PrepareUiDirectory(ui,backup,root/L"escape-cache",invalid).directory.empty()&&!fs::exists(root/L"settings.json"),"manifest paths cannot escape the dedicated UI tree");
     Check(PrepareUiDirectory(ui,backup,{},entries).directory.empty(),"failed cache availability does not launch unverified scripts");
-    std::cout<<"PASS UI integrity: real zero-file regression, exact hashes, cache repair/reuse, bad backup and path boundary; manifest="<<BuiltUiManifest().size()<<"\n";
+    std::cout<<"PASS UI integrity: real zero-file regression, exact hashes, cache repair/reuse, metadata fingerprint invalidation, bad backup and path boundary; manifest="<<BuiltUiManifest().size()<<"\n";
 }

@@ -15,6 +15,7 @@
 #include <shellscalingapi.h>
 #include "platform/windows/rounded_window_surface.h"
 #include <algorithm>
+#include <chrono>
 #include <numeric>
 #include <array>
 #include <cmath>
@@ -25,6 +26,7 @@
 #include <iostream>
 #include <atomic>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 namespace lume::platform::windows {
@@ -163,25 +165,69 @@ ComPtr<IStream> ReadMusicFont(const std::wstring& directory, std::wstring_view f
 }
 
 namespace {
+using IntegrityClock=std::chrono::steady_clock;
 struct UiIntegrityTask {
     std::atomic<bool> done{false};
     UiIntegrityResult result;
+    std::uint64_t fingerprint=0;
+    bool fingerprintValid=false;
+    IntegrityClock::time_point startedAt=IntegrityClock::now();
 };
+std::mutex& IntegrityMutex(){static std::mutex mutex;return mutex;}
 std::shared_ptr<UiIntegrityTask> StartIntegrityTask(const std::filesystem::path& directory,
-    const std::filesystem::path& cache,bool verification) {
-    static std::mutex mutex;
+    const std::filesystem::path& cache,bool verification,const char* origin) {
     static std::weak_ptr<UiIntegrityTask> active[2];
-    std::lock_guard lock(mutex);
-    auto& slot=active[verification?1:0];
+    // 已校验目录在轻量文件元数据未变时可继续复用。
+    // 任何改写、替换或删除都会使结果失效，并在下次打开时重新做完整 SHA-256 校验。
+    static std::shared_ptr<UiIntegrityTask> verified[2];
+    const std::size_t slotIndex=verification?1:0;
+    std::lock_guard lock(IntegrityMutex());
+    if(verified[slotIndex]){
+        const auto checkStart=IntegrityClock::now();
+        std::uint64_t current=0;
+        const bool valid=verified[slotIndex]->fingerprintValid&&
+            UiDirectoryFingerprint(verified[slotIndex]->result.directory,BuiltUiManifest(),current)&&
+            current==verified[slotIndex]->fingerprint;
+        const auto checkMs=std::chrono::duration_cast<std::chrono::milliseconds>(
+            IntegrityClock::now()-checkStart).count();
+        if(valid){
+            diag::Log("ui-integrity",std::string("cache-valid elapsedMs=")+std::to_string(checkMs));
+            return verified[slotIndex];
+        }
+        diag::Log("ui-integrity",std::string("cache-invalidated elapsedMs=")+std::to_string(checkMs));
+        verified[slotIndex].reset();
+    }
+    auto& slot=active[slotIndex];
     auto task=slot.lock();
-    // Reopening during slow I/O reuses the sole in-flight check. The worker
-    // owns only paths/results, never a window, COM interface or State pointer.
-    if(task&&!task->done.load())return task;
+    // 慢速 I/O 期间再次打开会复用同一个进行中的校验任务。worker 只持有路径和结果，
+    // 绝不持有窗口、COM 接口或 State 指针。
+    if(task&&!task->done.load()){
+        diag::Log("ui-integrity",std::string(origin)+" reuse-inflight");
+        return task;
+    }
     task=std::make_shared<UiIntegrityTask>();
+    task->startedAt=IntegrityClock::now();
     auto manifest=BuiltUiManifest();
-    std::thread([task,directory,cache,manifest=std::move(manifest)]{
+    std::thread([task,directory,cache,manifest=std::move(manifest),slotIndex,origin]{
+        // 保持低于普通优先级，避免与窗口启动或前台工作争抢 CPU。
+        SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
         try{task->result=PrepareUiDirectory(directory/L"ui",directory/L"ui-recovery",cache,manifest);}
         catch(...){task->result.failedFile=L"ui";}
+        if(!task->result.directory.empty()){
+            std::uint64_t fingerprint=0;
+            if(UiDirectoryFingerprint(task->result.directory,manifest,fingerprint)){
+                task->fingerprint=fingerprint;
+                task->fingerprintValid=true;
+                std::lock_guard lock(IntegrityMutex());
+                verified[slotIndex]=task;
+            }
+        }
+        const auto elapsedMs=std::chrono::duration_cast<std::chrono::milliseconds>(
+            IntegrityClock::now()-task->startedAt).count();
+        diag::Log("ui-integrity",std::string(origin)+" elapsedMs="+std::to_string(elapsedMs)+
+            " files="+std::to_string(manifest.size())+" damaged="+std::to_string(task->result.damaged)+
+            " recovered="+std::to_string(task->result.recovered?1:0)+
+            " cacheable="+std::to_string(task->fingerprintValid?1:0));
         task->done.store(true);
     }).detach();
     slot=task;
@@ -203,7 +249,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
     std::wstring error;
     std::filesystem::path uiDirectory;
     std::shared_ptr<UiIntegrityTask> integrityTask;
-    ULONGLONG startupAt=GetTickCount64();
+    IntegrityClock::time_point startupAt=IntegrityClock::now();
     std::wstring verificationReadyScript;
     CommandHandler handler;
     WallpaperHandler wallpaperHandler;
@@ -274,8 +320,10 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         musicFontAssetLookup = {};
     }
     void Startup(const char* stage){
-        diag::Log("webview-startup",std::string(stage)+" elapsedMs="+std::to_string(GetTickCount64()-startupAt));
-        if(verification)std::cout<<"webview-startup "<<stage<<" elapsedMs="<<GetTickCount64()-startupAt<<'\n';
+        const auto elapsedMs=std::chrono::duration_cast<std::chrono::milliseconds>(
+            IntegrityClock::now()-startupAt).count();
+        diag::Log("webview-startup",std::string(stage)+" elapsedMs="+std::to_string(elapsedMs));
+        if(verification)std::cout<<"webview-startup "<<stage<<" elapsedMs="<<elapsedMs<<'\n';
     }
     void Fail(const wchar_t* description, HRESULT code,
         const wchar_t* hint=L"请检查 Microsoft Edge WebView2 Runtime 和安装包内的 ui 目录。") {
@@ -674,7 +722,7 @@ struct WebViewPageWindow::State : std::enable_shared_from_this<State> {
         const auto profile = ProfileDirectory(verification);
         const auto cache=profile.empty()?std::filesystem::path{}:
             profile.parent_path()/L"UiRecovery"/BuiltUiIdentity();
-        try{integrityTask=StartIntegrityTask(directory,cache,verification);}
+        try{integrityTask=StartIntegrityTask(directory,cache,verification,"window");}
         catch(...){Fail(L"无法启动界面文件检查",E_FAIL);return;}
         if(!SetTimer(hwnd,kIntegrityPoll,50,nullptr)){
             integrityTask.reset();Fail(L"无法等待界面文件检查",HRESULT_FROM_WIN32(GetLastError()));return;
@@ -839,6 +887,12 @@ LRESULT CALLBACK WebViewPageWindow::WindowProc(HWND hwnd, UINT message, WPARAM w
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+void PrewarmWebViewIntegrity() {
+    const auto directory=ExecutableDirectory();
+    const auto profile=ProfileDirectory(false);
+    const auto cache=profile.empty()?std::filesystem::path{}:profile.parent_path()/L"UiRecovery"/BuiltUiIdentity();
+    try{StartIntegrityTask(directory,cache,false,"prewarm");}catch(...){}
+}
 int WebViewPageWindow::Run(HINSTANCE instance,CommandHandler handler,bool verification,
     const std::wstring& verificationReadyScript,unsigned verificationRasterDpi) {
     const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

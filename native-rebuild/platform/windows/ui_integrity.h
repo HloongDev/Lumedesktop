@@ -25,4 +25,8 @@ const char* BuiltUiIdentity();
 UiIntegrityResult PrepareUiDirectory(const std::filesystem::path& ui,
     const std::filesystem::path& backup,const std::filesystem::path& cache,
     const std::vector<UiIntegrityEntry>& entries);
+// 对已通过校验的 UI 目录树生成轻量元数据指纹（路径、大小、创建时间、最后写入时间）。
+// manifest 中文件变化或缺失时返回 false。调用方仍须用 PrepareUiDirectory 做权威的 SHA-256 校验。
+bool UiDirectoryFingerprint(const std::filesystem::path& root,
+    const std::vector<UiIntegrityEntry>& entries,std::uint64_t& fingerprint);
 }

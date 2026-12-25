@@ -37,6 +37,8 @@ cmake --build --preset windows-release
 
 `chcp 65001` 让 Ninja 正确识别中文系统下编译器的依赖输出，建议保留。
 
+如果使用 MSYS2 自带的 CMake 4.4.x 搭配 MSVC 时资源编译报 `weather_assets.rc.res: RC1107 invalid usage`，请改用 Visual Studio Build Tools 自带的 CMake 和 Ninja（已验证 CMake 3.31.6-msvc6），并把它们的 `bin` 目录放在 `PATH` 最前面后重新配置。
+
 产物在 `build-artifacts/native-rebuild/release/`（与 `native-rebuild/` 同级）。主要文件：
 
 - `LumeShell.exe`：主程序；`LumeLauncher.exe`：启动器
