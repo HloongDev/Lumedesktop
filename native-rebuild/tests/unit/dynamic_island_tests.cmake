@@ -1,3 +1,12 @@
+add_executable(lume-custom-widget-test custom_widget_test.cpp)
+target_compile_definitions(lume-custom-widget-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_compile_features(lume-custom-widget-test PRIVATE cxx_std_17)
+target_link_libraries(lume-custom-widget-test PRIVATE lume-dynamic-island ole32 gdiplus)
+set_target_properties(lume-custom-widget-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+lume_enable_native_warnings(lume-custom-widget-test)
+add_test(NAME lume-custom-widget-test COMMAND lume-custom-widget-test)
+set_tests_properties(lume-custom-widget-test PROPERTIES TIMEOUT 15 RUN_SERIAL TRUE LABELS "isolated;dynamic-island")
+
 add_executable(lume-external-lyrics-test external_lyrics_test.cpp ../../core/dynamic_island/island_model.cpp)
 target_compile_definitions(lume-external-lyrics-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(lume-external-lyrics-test PRIVATE lume-core lume-music-accounts)
