@@ -17,6 +17,15 @@ constexpr float kLabelGap = 4.f;
 constexpr float kDividerSideGap = 8.f;
 constexpr float kDividerWidth = 1.f;
 constexpr float kDividerStep = kDividerSideGap * 2.f + kDividerWidth;
+constexpr float kRingDiameter = 30.f;
+constexpr float kRingGap = 6.f;
+constexpr float kRingOuterRadius = kRingDiameter * .5f;
+constexpr float kRingOuterThickness = 3.6f;
+constexpr float kRingGapBetween = 2.6f;
+constexpr float kRingInnerThickness = 2.8f;
+constexpr float kRingLabelFont = 9.5f;
+constexpr float kRingValueFont = 11.f;
+constexpr float kRingSubFont = 8.f;
 
 struct ItemColors {
     std::uint32_t dot;
@@ -34,6 +43,18 @@ ItemColors ColorsFor(dynamic_island::CustomWidgetLevel level) {
     default:
         return {0x35c978, 0xb8c2d0, 0xf4f7fb};
     }
+}
+
+// Ring colour by remaining percentage: >20 green, 10-20 amber, <10 red.
+std::uint32_t RingColor(float percent) {
+    if (percent > 20.f) return 0x35c978;
+    if (percent >= 10.f) return 0xffc845;
+    return 0xff5c5c;
+}
+
+std::wstring PercentText(float percent) {
+    const auto rounded = static_cast<long>(std::lround(std::clamp(percent, 0.f, 100.f)));
+    return std::to_wstring(rounded) + L"%";
 }
 
 float EstimateUtf8TextWidth(std::string_view text) {
@@ -86,6 +107,33 @@ bool ReadBoundedFile(const std::wstring& path, std::string& out) {
     CloseHandle(file);
     out.resize(totalRead);
     return !out.empty();
+}
+
+std::wstring RingValueText(const dynamic_island::CustomWidgetItem& item, std::wstring& separator) {
+    separator.clear();
+    if (item.hasPercent && item.hasPercent2) {
+        separator = L" / ";
+        return PercentText(item.percent) + separator + PercentText(item.percent2);
+    }
+    if (item.hasPercent) return PercentText(item.percent);
+    if (item.hasPercent2) return PercentText(item.percent2);
+    return {};
+}
+
+float EstimateItemTextWidth(const dynamic_island::CustomWidgetItem& item) {
+    if (!item.Ring()) {
+        float width = 0.f;
+        if (!item.label.empty()) width += EstimateUtf8TextWidth(item.label);
+        if (!item.label.empty() && !item.text.empty()) width += kLabelGap;
+        if (!item.text.empty()) width += EstimateUtf8TextWidth(item.text);
+        return width;
+    }
+    std::wstring separator;
+    const std::wstring value = RingValueText(item, separator);
+    const float labelWidth = EstimateUtf8TextWidth(item.label);
+    const float valueWidth = EstimateUtf8TextWidth(text::Utf8(value));
+    const float subtextWidth = EstimateUtf8TextWidth(item.subtext);
+    return std::max({labelWidth, valueWidth, subtextWidth});
 }
 
 }  // namespace
@@ -170,10 +218,11 @@ float EstimateCustomWidgetWidth(const dynamic_island::CustomWidgetState& state) 
     for (std::size_t i = 0; i < state.items.size(); ++i) {
         if (i > 0) total += kDividerStep;
         const auto& item = state.items[i];
-        total += kDotSize + kDotGap;
-        if (!item.label.empty()) total += EstimateUtf8TextWidth(item.label);
-        if (!item.label.empty() && !item.text.empty()) total += kLabelGap;
-        if (!item.text.empty()) total += EstimateUtf8TextWidth(item.text);
+        if (item.Ring()) {
+            total += kRingDiameter + kRingGap + EstimateItemTextWidth(item);
+        } else {
+            total += kDotSize + kDotGap + EstimateItemTextWidth(item);
+        }
     }
     return total;
 }
@@ -184,12 +233,21 @@ float MeasureCustomWidgetWidth(WidgetCanvas& canvas, const dynamic_island::Custo
     for (std::size_t i = 0; i < state.items.size(); ++i) {
         if (i > 0) total += kDividerStep;
         const auto& item = state.items[i];
-        const std::wstring label = text::Wide(item.label);
-        const std::wstring body = text::Wide(item.text);
-        total += kDotSize + kDotGap;
-        if (!label.empty()) total += canvas.MeasureText(label, kFontSize, WidgetTextWeight::Semibold);
-        if (!label.empty() && !body.empty()) total += kLabelGap;
-        if (!body.empty()) total += canvas.MeasureText(body, kFontSize, WidgetTextWeight::Medium);
+        if (item.Ring()) {
+            std::wstring separator;
+            const std::wstring value = RingValueText(item, separator);
+            const float labelWidth = item.label.empty() ? 0.f : canvas.MeasureText(text::Wide(item.label), kRingLabelFont, WidgetTextWeight::Semibold);
+            const float valueWidth = value.empty() ? 0.f : canvas.MeasureText(value, kRingValueFont, WidgetTextWeight::Medium);
+            const float subtextWidth = item.subtext.empty() ? 0.f : canvas.MeasureText(text::Wide(item.subtext), kRingSubFont, WidgetTextWeight::Normal);
+            total += kRingDiameter + kRingGap + std::max({labelWidth, valueWidth, subtextWidth});
+        } else {
+            const std::wstring label = text::Wide(item.label);
+            const std::wstring body = text::Wide(item.text);
+            total += kDotSize + kDotGap;
+            if (!label.empty()) total += canvas.MeasureText(label, kFontSize, WidgetTextWeight::Semibold);
+            if (!label.empty() && !body.empty()) total += kLabelGap;
+            if (!body.empty()) total += canvas.MeasureText(body, kFontSize, WidgetTextWeight::Medium);
+        }
     }
     return total;
 }
@@ -198,90 +256,182 @@ void DrawCustomWidget(WidgetCanvas& canvas, WidgetRect rect, const dynamic_islan
     if (state.Empty() || alpha <= .01f || rect.width <= 12.f) return;
 
     struct MeasuredItem {
+        bool ring = false;
         std::wstring label;
         std::wstring text;
+        std::wstring subtext;
+        std::wstring outerValue;
+        std::wstring innerValue;
+        std::wstring separator;
         float labelWidth = 0.f;
         float textWidth = 0.f;
+        float subtextWidth = 0.f;
+        float outerValueWidth = 0.f;
+        float innerValueWidth = 0.f;
+        float separatorWidth = 0.f;
+        float valueWidth = 0.f;
         float fixedWidth = 0.f;
+        float flexibleWidth = 0.f;
         ItemColors colors{};
+        std::uint32_t outerColor = 0x35c978;
+        std::uint32_t innerColor = 0x35c978;
+        float percent = 0.f;
+        float percent2 = 0.f;
+        bool hasPercent = false;
+        bool hasPercent2 = false;
     };
 
     std::vector<MeasuredItem> measured;
     measured.reserve(state.items.size());
-    float totalNatural = 0.f;
     float totalFixed = 0.f;
     float totalFlexible = 0.f;
     for (std::size_t i = 0; i < state.items.size(); ++i) {
         if (i > 0) totalFixed += kDividerStep;
         const auto& item = state.items[i];
         MeasuredItem entry;
-        entry.label = text::Wide(item.label);
-        entry.text = text::Wide(item.text);
+        entry.ring = item.Ring();
         entry.colors = ColorsFor(item.level);
-        entry.fixedWidth = kDotSize + kDotGap;
-        if (!entry.label.empty()) {
-            entry.labelWidth = canvas.MeasureText(entry.label, kFontSize, WidgetTextWeight::Semibold);
-            entry.fixedWidth += entry.labelWidth;
+        entry.hasPercent = item.hasPercent;
+        entry.hasPercent2 = item.hasPercent2;
+        entry.percent = item.percent;
+        entry.percent2 = item.percent2;
+        entry.outerColor = RingColor(item.percent);
+        entry.innerColor = RingColor(item.percent2);
+
+        if (entry.ring) {
+            entry.label = text::Wide(item.label);
+            entry.subtext = text::Wide(item.subtext);
+            entry.outerValue = item.hasPercent ? PercentText(item.percent) : std::wstring();
+            entry.innerValue = item.hasPercent2 ? PercentText(item.percent2) : std::wstring();
+            entry.separator = (item.hasPercent && item.hasPercent2) ? L" / " : std::wstring();
+            entry.labelWidth = entry.label.empty() ? 0.f : canvas.MeasureText(entry.label, kRingLabelFont, WidgetTextWeight::Semibold);
+            entry.subtextWidth = entry.subtext.empty() ? 0.f : canvas.MeasureText(entry.subtext, kRingSubFont, WidgetTextWeight::Normal);
+            entry.outerValueWidth = entry.outerValue.empty() ? 0.f : canvas.MeasureText(entry.outerValue, kRingValueFont, WidgetTextWeight::Medium);
+            entry.innerValueWidth = entry.innerValue.empty() ? 0.f : canvas.MeasureText(entry.innerValue, kRingValueFont, WidgetTextWeight::Medium);
+            entry.separatorWidth = entry.separator.empty() ? 0.f : canvas.MeasureText(entry.separator, kRingValueFont, WidgetTextWeight::Medium);
+            entry.valueWidth = entry.outerValueWidth + entry.separatorWidth + entry.innerValueWidth;
+            entry.fixedWidth = kRingDiameter + kRingGap;
+            entry.flexibleWidth = std::max({entry.labelWidth, entry.valueWidth, entry.subtextWidth});
+        } else {
+            entry.label = text::Wide(item.label);
+            entry.text = text::Wide(item.text);
+            entry.labelWidth = entry.label.empty() ? 0.f : canvas.MeasureText(entry.label, kFontSize, WidgetTextWeight::Semibold);
+            entry.textWidth = entry.text.empty() ? 0.f : canvas.MeasureText(entry.text, kFontSize, WidgetTextWeight::Medium);
+            entry.fixedWidth = kDotSize + kDotGap + (entry.label.empty() ? 0.f : entry.labelWidth) +
+                (!entry.label.empty() && !entry.text.empty() ? kLabelGap : 0.f);
+            entry.flexibleWidth = entry.textWidth;
         }
-        if (!entry.label.empty() && !entry.text.empty()) entry.fixedWidth += kLabelGap;
-        if (!entry.text.empty()) entry.textWidth = canvas.MeasureText(entry.text, kFontSize, WidgetTextWeight::Medium);
         totalFixed += entry.fixedWidth;
-        totalFlexible += entry.textWidth;
+        totalFlexible += entry.flexibleWidth;
         measured.push_back(std::move(entry));
     }
-    totalNatural = totalFixed + totalFlexible;
 
-    float textScale = 1.f;
-    float labelBudgetScale = 1.f;
-    if (totalNatural > rect.width) {
-        const float remainingForText = rect.width - totalFixed;
-        if (totalFlexible > 0.f && remainingForText >= 0.f) {
-            textScale = remainingForText / totalFlexible;
-        } else {
-            textScale = 0.f;
-            const float fixedOverhead = static_cast<float>(measured.size() - 1) * kDividerStep +
-                static_cast<float>(measured.size()) * (kDotSize + kDotGap);
-            const float totalLabels = std::max(0.f, totalFixed - fixedOverhead);
-            const float availableLabels = std::max(0.f, rect.width - fixedOverhead);
-            labelBudgetScale = totalLabels > 0.f ? std::min(1.f, availableLabels / totalLabels) : 0.f;
-        }
+    float flexibleScale = 1.f;
+    if (totalFixed + totalFlexible > rect.width) {
+        const float available = rect.width - totalFixed;
+        flexibleScale = totalFlexible > 0.f ? std::max(0.f, available / totalFlexible) : 0.f;
     }
 
     float drawTotal = 0.f;
-    std::vector<float> drawnLabelWidths(measured.size(), 0.f);
-    std::vector<float> drawnTextWidths(measured.size(), 0.f);
     for (std::size_t i = 0; i < measured.size(); ++i) {
         if (i > 0) drawTotal += kDividerStep;
-        drawnLabelWidths[i] = measured[i].labelWidth * labelBudgetScale;
-        drawnTextWidths[i] = measured[i].textWidth * textScale;
-        drawTotal += kDotSize + kDotGap + drawnLabelWidths[i] +
-            (!measured[i].label.empty() && !measured[i].text.empty() ? kLabelGap : 0.f) +
-            drawnTextWidths[i];
+        drawTotal += measured[i].fixedWidth + measured[i].flexibleWidth * flexibleScale;
     }
 
     const float cy = rect.y + rect.height * .5f;
-    const float textTop = cy - 9.f;
     float x = rect.x + (drawTotal < rect.width ? (rect.width - drawTotal) * .5f : 0.f);
-
     canvas.PushClip(rect);
+
     for (std::size_t i = 0; i < measured.size(); ++i) {
         if (i > 0) {
             canvas.Rounded({x + kDividerSideGap, cy - 6.f, kDividerWidth, 12.f}, .5f, 0xffffff, .18f * alpha);
             x += kDividerStep;
         }
-        const auto& item = measured[i];
+        auto& item = measured[i];
+        if (item.ring) {
+            const float centerX = x + kRingOuterRadius;
+            const float outerInner = kRingOuterRadius - kRingOuterThickness;
+            const float innerOuter = outerInner - kRingGapBetween;
+            const float innerInner = std::max(1.5f, innerOuter - kRingInnerThickness);
+            canvas.AnnularSector(centerX, cy, outerInner, kRingOuterRadius, 0.f, 360.f, 0xffffff, .12f * alpha);
+            canvas.AnnularSector(centerX, cy, innerInner, innerOuter, 0.f, 360.f, 0xffffff, .12f * alpha);
+            if (item.hasPercent && item.percent > 0.f) {
+                canvas.AnnularSector(centerX, cy, outerInner, kRingOuterRadius, 0.f,
+                    std::min(360.f, item.percent * 3.6f), item.outerColor, .95f * alpha);
+            }
+            if (item.hasPercent2 && item.percent2 > 0.f) {
+                canvas.AnnularSector(centerX, cy, innerInner, innerOuter, 0.f,
+                    std::min(360.f, item.percent2 * 3.6f), item.innerColor, .95f * alpha);
+            }
+
+            const float textX = x + kRingDiameter + kRingGap;
+            const float columnWidth = std::max(1.f, item.flexibleWidth * flexibleScale);
+            float labelY = cy;
+            float valueY = cy;
+            float subtextY = cy;
+            if (!item.subtext.empty() && !item.label.empty()) {
+                labelY = cy - 14.f;
+                valueY = cy - 3.f;
+                subtextY = cy + 9.f;
+            } else if (!item.subtext.empty()) {
+                valueY = cy - 6.f;
+                subtextY = cy + 7.f;
+            } else if (!item.label.empty()) {
+                labelY = cy - 11.f;
+                valueY = cy + 2.f;
+            }
+
+            if (!item.label.empty() && item.labelWidth > 0.f) {
+                const std::wstring fitted = FitWeightedText(canvas, item.label, columnWidth, kRingLabelFont, WidgetTextWeight::Semibold);
+                canvas.Text(fitted, {textX, labelY, columnWidth + 1.f, 11.f}, kRingLabelFont, 0xb8c2d0, alpha, WidgetTextWeight::Semibold);
+            }
+            float valueX = textX;
+            const float scale = item.valueWidth > 0.f ? std::min(1.f, columnWidth / item.valueWidth) : 1.f;
+            if (item.hasPercent && item.outerValueWidth > 0.f) {
+                const float width = item.outerValueWidth * scale;
+                if (width > 1.f) {
+                    const std::wstring fitted = FitWeightedText(canvas, item.outerValue, width, kRingValueFont, WidgetTextWeight::Medium);
+                    canvas.Text(fitted, {valueX, valueY, width + 1.f, 14.f}, kRingValueFont, item.outerColor, alpha, WidgetTextWeight::Medium);
+                    valueX += width;
+                }
+            }
+            if (!item.separator.empty() && item.separatorWidth > 0.f) {
+                const float width = item.separatorWidth * scale;
+                if (width > 1.f) {
+                    canvas.Text(item.separator, {valueX, valueY, width + 1.f, 14.f}, kRingValueFont, 0x8a94a6, alpha, WidgetTextWeight::Medium);
+                    valueX += width;
+                }
+            }
+            if (item.hasPercent2 && item.innerValueWidth > 0.f) {
+                const float width = item.innerValueWidth * scale;
+                if (width > 1.f) {
+                    const std::wstring fitted = FitWeightedText(canvas, item.innerValue, width, kRingValueFont, WidgetTextWeight::Medium);
+                    canvas.Text(fitted, {valueX, valueY, width + 1.f, 14.f}, kRingValueFont, item.innerColor, alpha, WidgetTextWeight::Medium);
+                }
+            }
+            if (!item.subtext.empty() && item.subtextWidth > 0.f) {
+                const std::wstring fitted = FitWeightedText(canvas, item.subtext, columnWidth, kRingSubFont, WidgetTextWeight::Normal);
+                canvas.Text(fitted, {textX, subtextY, columnWidth + 1.f, 10.f}, kRingSubFont, 0x8a94a6, .9f * alpha, WidgetTextWeight::Normal);
+            }
+            x += item.fixedWidth + item.flexibleWidth * flexibleScale;
+            continue;
+        }
+
         canvas.Rounded({x, cy - kDotSize * .5f, kDotSize, kDotSize}, kDotSize * .5f, item.colors.dot, alpha);
         x += kDotSize + kDotGap;
-        if (!item.label.empty() && drawnLabelWidths[i] > 1.f) {
-            const std::wstring fitted = FitWeightedText(canvas, item.label, drawnLabelWidths[i], kFontSize, WidgetTextWeight::Semibold);
-            canvas.Text(fitted, {x, textTop, drawnLabelWidths[i] + 1.f, 18.f}, kFontSize, item.colors.label, alpha, WidgetTextWeight::Semibold);
-            x += drawnLabelWidths[i];
+        if (!item.label.empty() && item.labelWidth > 0.f) {
+            const std::wstring fitted = FitWeightedText(canvas, item.label, item.labelWidth, kFontSize, WidgetTextWeight::Semibold);
+            canvas.Text(fitted, {x, cy - 9.f, item.labelWidth + 1.f, 18.f}, kFontSize, item.colors.label, alpha, WidgetTextWeight::Semibold);
+            x += item.labelWidth;
         }
         if (!item.label.empty() && !item.text.empty()) x += kLabelGap;
-        if (!item.text.empty() && drawnTextWidths[i] > 1.f) {
-            const std::wstring fitted = FitWeightedText(canvas, item.text, drawnTextWidths[i], kFontSize, WidgetTextWeight::Medium);
-            canvas.Text(fitted, {x, textTop, drawnTextWidths[i] + 1.f, 18.f}, kFontSize, item.colors.text, alpha, WidgetTextWeight::Medium);
-            x += drawnTextWidths[i];
+        if (!item.text.empty()) {
+            const float width = std::max(0.f, item.textWidth * flexibleScale);
+            if (width > 1.f) {
+                const std::wstring fitted = FitWeightedText(canvas, item.text, width, kFontSize, WidgetTextWeight::Medium);
+                canvas.Text(fitted, {x, cy - 9.f, width + 1.f, 18.f}, kFontSize, item.colors.text, alpha, WidgetTextWeight::Medium);
+                x += width;
+            }
         }
     }
     canvas.PopClip();

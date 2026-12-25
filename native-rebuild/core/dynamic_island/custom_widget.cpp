@@ -2,6 +2,7 @@
 #include "vendor/nlohmann/json.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 
 namespace lume::dynamic_island {
@@ -11,6 +12,7 @@ constexpr std::size_t kMaxPayloadBytes = 65536;
 constexpr std::size_t kMaxItems = 6;
 constexpr std::size_t kMaxLabelBytes = 64;
 constexpr std::size_t kMaxTextBytes = 160;
+constexpr std::size_t kMaxSubtextBytes = 48;
 constexpr std::int64_t kMinPollMs = 500;
 constexpr std::int64_t kMaxPollMs = 60000;
 
@@ -47,6 +49,22 @@ std::string SanitizeField(std::string_view raw, std::size_t maxBytes) {
     }
     while (!cleaned.empty() && IsAsciiSpace(cleaned.back())) cleaned.pop_back();
     return TruncateUtf8(cleaned, maxBytes);
+}
+
+bool ParsePercent(const nlohmann::json& value, float& out) {
+    double number = 0.0;
+    if (value.is_number_unsigned()) {
+        number = static_cast<double>(value.get<std::uint64_t>());
+    } else if (value.is_number_integer()) {
+        number = static_cast<double>(value.get<std::int64_t>());
+    } else if (value.is_number_float()) {
+        number = value.get<double>();
+    } else {
+        return false;
+    }
+    if (!std::isfinite(number)) return false;
+    out = static_cast<float>(std::clamp(number, 0.0, 100.0));
+    return true;
 }
 
 CustomWidgetLevel ParseLevel(std::string_view raw) {
@@ -87,7 +105,13 @@ CustomWidgetState ParseCustomWidgetJson(std::string_view utf8Json) {
             item.label = SanitizeField(labelIt->get_ref<const std::string&>(), kMaxLabelBytes);
         if (const auto textIt = entry.find("text"); textIt != entry.end() && textIt->is_string())
             item.text = SanitizeField(textIt->get_ref<const std::string&>(), kMaxTextBytes);
-        if (item.label.empty() && item.text.empty()) continue;
+        if (const auto subtextIt = entry.find("subtext"); subtextIt != entry.end() && subtextIt->is_string())
+            item.subtext = SanitizeField(subtextIt->get_ref<const std::string&>(), kMaxSubtextBytes);
+        if (const auto percentIt = entry.find("percent"); percentIt != entry.end())
+            item.hasPercent = ParsePercent(*percentIt, item.percent);
+        if (const auto percent2It = entry.find("percent2"); percent2It != entry.end())
+            item.hasPercent2 = ParsePercent(*percent2It, item.percent2);
+        if (item.label.empty() && item.text.empty() && item.subtext.empty() && !item.Ring()) continue;
         if (const auto levelIt = entry.find("level"); levelIt != entry.end() && levelIt->is_string())
             item.level = ParseLevel(levelIt->get_ref<const std::string&>());
         state.items.push_back(std::move(item));

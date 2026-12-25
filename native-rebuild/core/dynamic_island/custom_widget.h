@@ -11,11 +11,22 @@ struct CustomWidgetItem {
     std::string label;
     std::string text;
     CustomWidgetLevel level = CustomWidgetLevel::Ok;
+    // Optional ring mode. When either percentage is present the item is drawn
+    // as a concentric progress ring instead of plain text.
+    bool hasPercent = false;
+    float percent = 0.f;
+    bool hasPercent2 = false;
+    float percent2 = 0.f;
+    std::string subtext;
 
     bool operator==(const CustomWidgetItem& other) const {
-        return label == other.label && text == other.text && level == other.level;
+        return label == other.label && text == other.text && level == other.level &&
+            hasPercent == other.hasPercent && percent == other.percent &&
+            hasPercent2 == other.hasPercent2 && percent2 == other.percent2 &&
+            subtext == other.subtext;
     }
     bool operator!=(const CustomWidgetItem& other) const { return !(*this == other); }
+    bool Ring() const { return hasPercent || hasPercent2; }
 };
 
 struct CustomWidgetState {

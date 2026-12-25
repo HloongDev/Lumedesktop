@@ -52,7 +52,30 @@ int main() {
     Require(parsed.items[2].level == CustomWidgetLevel::Alert, "alert level");
     Require(parsed.items[3].level == CustomWidgetLevel::Ok, "unknown level defaults to ok");
 
-    // 2. PollMs upper clamp & max items cap (6).
+    // 2. Optional ring fields: percentages clamp to 0-100, strings are ignored,
+    //    subtext is sanitized, and text-only items still fall back to text mode.
+    const auto rings = ParseCustomWidgetJson(R"({
+        "items": [
+            { "label": "Gemini", "percent": 73, "percent2": 1, "subtext": "重置 17:20" },
+            { "label": "Claude", "percent": 93.5, "percent2": "86" },
+            { "label": "OnlyInner", "percent2": 42 },
+            { "label": "Clamp", "percent": 150, "percent2": -5 },
+            { "label": "TextOnly", "text": "plain", "level": "warn" }
+        ]
+    })");
+    Require(rings.items.size() == 5, "ring sample parses every item");
+    Require(rings.items[0].Ring() && rings.items[0].hasPercent && rings.items[0].hasPercent2,
+            "both rings detected");
+    Require(rings.items[0].percent == 73.f && rings.items[0].percent2 == 1.f, "ring values parsed");
+    Require(rings.items[0].subtext == "重置 17:20", "subtext sanitized");
+    Require(rings.items[1].percent == 93.5f && !rings.items[1].hasPercent2,
+            "fractional percent kept, string percent2 ignored");
+    Require(!rings.items[2].hasPercent && rings.items[2].hasPercent2 && rings.items[2].percent2 == 42.f,
+            "inner-only ring detected");
+    Require(rings.items[3].percent == 100.f && rings.items[3].percent2 == 0.f, "percent clamps to 0-100");
+    Require(!rings.items[4].Ring() && rings.items[4].level == CustomWidgetLevel::Warn, "text-only fallback");
+
+    // 3. PollMs upper clamp & max items cap (6).
     const auto capped = ParseCustomWidgetJson(R"({
         "pollMs": 999999,
         "items": [
@@ -125,6 +148,6 @@ int main() {
     Require(!source.Active(), "deleted file hides widget");
     std::filesystem::remove_all(tempDir, ec);
 
-    std::printf("PASS: lume-custom-widget-test\n");
+    std::printf("PASS: %s\n", "custom-widget");
     return 0;
 }
