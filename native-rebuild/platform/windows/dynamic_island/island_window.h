@@ -122,6 +122,7 @@ struct IslandDisplay {
     unsigned countdownBackgroundAlpha = 255;
     unsigned countdownSolidAlpha = 255;
     std::wstring screenIdentity; // Explicit screen choices survive Windows renumbering.
+    std::wstring customWidgetPath; // Optional local JSON status widget source path.
 };
 inline bool operator==(const IslandDisplay& a, const IslandDisplay& b) {
     return a.expandedWidgets==b.expandedWidgets&&a.screen==b.screen&&a.screenIdentity==b.screenIdentity&&
@@ -135,7 +136,8 @@ inline bool operator==(const IslandDisplay& a, const IslandDisplay& b) {
            a.countdownReminder == b.countdownReminder && a.countdownStyle == b.countdownStyle &&
            a.countdownTextColor == b.countdownTextColor && a.countdownBackgroundColor == b.countdownBackgroundColor &&
            a.countdownSolidColor == b.countdownSolidColor && a.countdownTextAlpha == b.countdownTextAlpha &&
-           a.countdownBackgroundAlpha == b.countdownBackgroundAlpha && a.countdownSolidAlpha == b.countdownSolidAlpha;
+           a.countdownBackgroundAlpha == b.countdownBackgroundAlpha && a.countdownSolidAlpha == b.countdownSolidAlpha &&
+           a.customWidgetPath == b.customWidgetPath;
 }
 inline bool operator!=(const IslandDisplay& a, const IslandDisplay& b) { return !(a == b); }
 struct IslandPreviewFrame {

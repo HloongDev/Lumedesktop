@@ -1,5 +1,6 @@
 #include "platform/windows/dynamic_island/island_window.h"
 #include "platform/windows/dynamic_island/compact_widgets.h"
+#include "platform/windows/dynamic_island/custom_widget_source.h"
 #include "platform/windows/dynamic_island/island_performance_card.h"
 #include "platform/windows/dynamic_island/island_clock_card.h"
 #include "platform/windows/dynamic_island/island_almanac_card.h"
@@ -381,6 +382,10 @@ struct IslandWindow::Impl {
     // Retain a stable allocation through transitions; release expanded high
     // water pixels once the compact shape has settled.
     float canvasWidth=480,canvasHeight=260;
+    CustomWidgetSource customWidget;
+    float customWidgetMeasuredWidth=0.f;
+    bool customWidgetWidthValid=false;
+    bool customWidgetResizePending=false;
     ULONGLONG activeUntil = 0;
     ULONGLONG automaticActiveUntil = 0;
     HWINEVENTHOOK foregroundHook = nullptr;
@@ -408,6 +413,12 @@ struct IslandWindow::Impl {
     bool HasMedia() const { return view.media.available; }
     bool HasCompactWidgets() const {
         return display.leftWidget!=dynamic_island::CompactWidget::None||display.rightWidget!=dynamic_island::CompactWidget::None;
+    }
+    bool HasCustomWidget() const { return customWidget.Active(); }
+    void InvalidateCustomWidgetWidth() {
+        customWidgetMeasuredWidth=0.f;
+        customWidgetWidthValid=false;
+        customWidgetResizePending=false;
     }
     bool ReadMonitor(MONITORINFO& info) const {
         if(targetMonitor){info.rcMonitor=targetMonitor->bounds;info.rcWork=targetMonitor->work;info.dwFlags=targetMonitor->primary?MONITORINFOF_PRIMARY:0;return true;}
@@ -500,9 +511,30 @@ struct IslandWindow::Impl {
         if(!expanded&&!notice&&HasCompactWidgets()){
             width.target=260.f;height.target=36.f;
         }
+        if(!expanded&&!notice&&!copyFeedback&&HasCustomWidget()){
+            // Each built-in side widget is 98 DIP, inset 12 DIP plus the shoulder,
+            // and the custom lane sits another 6 DIP inboard of each side widget,
+            // so the full side span is 2*(inset+104). Reserve that span and add the
+            // measured content width plus padding: the centred custom content can
+            // never overlap or clip a built-in widget.
+            const float inset=12.f+dynamic_island::IslandShoulder(36.f)*(Attached()?1.f:0.f);
+            const float maxCompactWidth=std::min(560.f,std::min(CanvasWidth-16.f,ToolPanelWidth(560.f)));
+            const float contentWidth=customWidgetWidthValid
+                ?customWidgetMeasuredWidth
+                :EstimateCustomWidgetWidth(customWidget.State());
+            if(HasCompactWidgets()){
+                const float sideReserve=2.f*(inset+104.f);
+                width.target=std::clamp(sideReserve+contentWidth+12.f,260.f,maxCompactWidth);
+                height.target=36.f;
+            }else{
+                width.target=std::clamp(contentWidth+inset*2.f+12.f,220.f,maxCompactWidth);
+                height.target=36.f;
+            }
+        }
         presence.target = Wanted() ? 1.f : 0.f;
         const bool idle = display.autoHide && GetTickCount64() >= std::max(activeUntil, automaticActiveUntil);
-        tuck.target = idle && !hovered && !expanded && !notice ? 1.f : 0.f;
+        const bool pinCustom = HasCustomWidget() && customWidget.State().alwaysVisible;
+        tuck.target = idle && !hovered && !expanded && !notice && !pinCustom ? 1.f : 0.f;
     }
     void SyncIdleTimer() {
         if (!hwnd) return;
@@ -712,7 +744,7 @@ struct IslandWindow::Impl {
             return visible && !suppressed && notice->presentationActive && tuck.target < 1 &&
                 (!notice->audioPlaying || notice->audioPlaying());
         return visible && !suppressed && view.media.playing && !notice && tuck.target < 1 &&
-               (!expanded ? !HasCompactWidgets() :
+               (!expanded ? (!HasCompactWidgets() && !HasCustomWidget()) :
                 page == IslandPage::Music && (!Workspace()||dynamic_island::HasExpandedWidget(display.expandedWidgets,dynamic_island::ExpandedWidget::Music)));
     }
     void Pulse() {
@@ -755,6 +787,13 @@ struct IslandWindow::Impl {
         if (!surface.Upload(bitmap, static_cast<unsigned>(liveWidth), static_cast<unsigned>(liveHeight)) ||
             !surface.Compose(hwnd, at, {liveWidth, liveHeight}, {}, opacity)) return false;
         SubmitGlass();
+        // The custom lane's exact width is only known once DirectWrite measured it
+        // during this draw. Retarget once, from a settled (non-animating) frame, so
+        // hot reload resizes smoothly without nesting paint/animate loops.
+        if (customWidgetResizePending && !animating) {
+            customWidgetResizePending = false;
+            Animate();
+        }
         return true;
     }
 
@@ -968,6 +1007,25 @@ struct IslandWindow::Impl {
     }
     void Compact(float w, float h, float alpha) {
         if(alpha<=.01f)return;
+        if(HasCustomWidget()){
+            const float exactWidth=MeasureCustomWidgetWidth(*canvas,customWidget.State());
+            if(!customWidgetWidthValid||std::fabs(exactWidth-customWidgetMeasuredWidth)>3.f){
+                customWidgetMeasuredWidth=exactWidth;
+                customWidgetWidthValid=true;
+                customWidgetResizePending=true;
+            }
+            const float inset=12+dynamic_island::IslandShoulder(h)*std::clamp(shape.x,0.f,1.f);
+            if(HasCompactWidgets()){
+                DrawCompact(*canvas,display.leftWidget,{inset,1,98,h-2},compactData,weather,performanceSample,view.english,alpha);
+                DrawCompact(*canvas,display.rightWidget,{w-inset-98,1,98,h-2},compactData,weather,performanceSample,view.english,alpha,true);
+                const float midWidth=w-2.f*(inset+104.f);
+                if(midWidth>40.f)
+                    DrawCustomWidget(*canvas,{inset+104.f,1,midWidth,h-2},customWidget.State(),alpha);
+                return;
+            }
+            DrawCustomWidget(*canvas,{inset,1,w-2.f*inset,h-2},customWidget.State(),alpha);
+            return;
+        }
         if(HasCompactWidgets()){
             const float inset=12+dynamic_island::IslandShoulder(h)*std::clamp(shape.x,0.f,1.f);
             DrawCompact(*canvas,display.leftWidget,{inset,1,98,h-2},compactData,weather,performanceSample,view.english,alpha);
@@ -2599,8 +2657,13 @@ struct IslandWindow::Impl {
         const float w = std::clamp(width.x, 1.f, CanvasWidth), h = std::clamp(height.x, 1.f, CanvasHeight);
         drawnWidth = w;
         drawnHeight = h;
-        if(!expanded&&width.Settled()&&height.Settled()){
-            canvasWidth=480;canvasHeight=260;
+        if(!expanded){
+            const float neededWidth=std::min(CanvasWidth,std::max(480.f,std::ceil(std::max(w,width.target)+24.f)));
+            if(width.Settled()&&height.Settled()){
+                canvasWidth=neededWidth;canvasHeight=260;
+            }else{
+                canvasWidth=std::max(canvasWidth,neededWidth);
+            }
         }
         if(expanded&&!notificationDetail){
             const float contentWidth=ToolPage()?ToolPanelWidth():
@@ -2724,6 +2787,13 @@ struct IslandWindow::Impl {
         if (hwnd && display.topmost!=options.topmost) Stop();
         const bool popupChanged = display.autoPopupEnabled != options.autoPopupEnabled;
         display = options;
+        if (customWidget.Path() != display.customWidgetPath) {
+            customWidget.SetPath(display.customWidgetPath);
+            InvalidateCustomWidgetWidth();
+        }
+        if (customWidget.Poll(true)) {
+            InvalidateCustomWidgetWidth();
+        }
         todoCacheValid = false;
         calendarInfo.clear();
         if (hwnd) {
@@ -3434,6 +3504,12 @@ struct IslandWindow::Impl {
                 }
                 self->SyncPerformance();
                 self->compactData.Refresh();self->compactData.files=static_cast<unsigned>(self->tools->files.size());
+                if (self->customWidget.Poll()) {
+                    // Invalidate the cached width; the next draw re-measures it and
+                    // Place() retargets once from that exact width (see Place()).
+                    self->InvalidateCustomWidgetWidth();
+                    self->Animate();
+                }
                 self->TickClockFlip();
                 if(self->visible&&!self->animating)self->Place();
                 self->CheckForeground();

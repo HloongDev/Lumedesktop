@@ -21,6 +21,7 @@
 #include <cwchar>
 #include <deque>
 #include <atomic>
+#include <filesystem>
 #include <limits>
 #include <shellapi.h>
 
@@ -157,6 +158,7 @@ struct DynamicIslandSession::Impl {
     ULONGLONG screensChecked=0;
     std::string error;
     IslandDisplay display;
+    std::string customWidgetPathConfig;
     int lastCountdownNoticeDay=0;
     std::unique_ptr<IslandPreviewRenderer> previewRenderer;
     bool stopped = false, english = false;
@@ -419,6 +421,30 @@ struct DynamicIslandSession::Impl {
             value==dynamic_island::ExpandedWidget::System||value==dynamic_island::ExpandedWidget::Countdown;
     }
     void StopWindows() {analysisVisible=false;mirrors.clear();window.Stop();}
+    std::wstring ResolveCustomWidgetPath() const {
+        if (!customWidgetPathConfig.empty()) {
+            auto configured = std::filesystem::u8path(customWidgetPathConfig);
+            if (configured.is_relative() && !options.preferencesPath.empty()) {
+                const auto parent = std::filesystem::u8path(options.preferencesPath).parent_path();
+                if (!parent.empty()) configured = parent / configured;
+            }
+            return configured.wstring();
+        }
+        const DWORD envLen = GetEnvironmentVariableW(L"LUME_CUSTOM_WIDGET_PATH", nullptr, 0);
+        if (envLen > 1 && envLen <= 32768) {
+            std::wstring envPath(envLen - 1, L'\0');
+            const DWORD written = GetEnvironmentVariableW(L"LUME_CUSTOM_WIDGET_PATH", envPath.data(), envLen);
+            if (written > 0 && written < envLen) {
+                envPath.resize(written);  // trim the buffer to the real length
+                return envPath;
+            }
+        }
+        if (!options.preferencesPath.empty()) {
+            const auto parent = std::filesystem::u8path(options.preferencesPath).parent_path();
+            if (!parent.empty()) return (parent / L"custom-widget.json").wstring();
+        }
+        return {};
+    }
     bool ProjectDisplay(const widget::Preferences& next,const IslandDisplay& value) {
         if(!next.enabled){StopWindows();return true;}
         if(screens.empty())return false;
@@ -438,7 +464,8 @@ struct DynamicIslandSession::Impl {
             AttachHistory(*mirror);
             mirror->SetTodoSource(options.todos);mirrors.push_back(std::move(mirror));
         }
-        const auto released=ReleasedDisplay(value);
+        auto released=ReleasedDisplay(value);
+        released.customWidgetPath=ResolveCustomWidgetPath();
         for(std::size_t index=0;index<targets.size();++index){
             auto& target=index==0?window:*mirrors[index-1];
             target.SetMonitor(targets[index]);
@@ -592,6 +619,12 @@ struct DynamicIslandSession::Impl {
         color("countdownTextAlpha",display.countdownTextAlpha,255);
         color("countdownBackgroundAlpha",display.countdownBackgroundAlpha,255);
         color("countdownSolidAlpha",display.countdownSolidAlpha,255);
+        const auto customWidgetPath=json.find("customWidgetPath");
+        if(customWidgetPath!=json.end()&&customWidgetPath->is_string()){
+            const auto& value=customWidgetPath->get_ref<const std::string&>();
+            if(value.size()<=512&&value.find('\0')==std::string::npos)
+                customWidgetPathConfig=value;
+        }
     }
     bool SaveDisplay(const IslandDisplay& next) {
         const auto path=DisplayPath();if(path.empty())return true;
@@ -613,6 +646,7 @@ struct DynamicIslandSession::Impl {
             {"leftWidget",dynamic_island::CompactWidgetId(next.leftWidget)},
             {"rightWidget",dynamic_island::CompactWidgetId(next.rightWidget)}};
         if(next.screen>0&&!next.screenIdentity.empty())json["screenIdentity"]=lume::text::Utf8(next.screenIdentity);
+        if(!customWidgetPathConfig.empty())json["customWidgetPath"]=customWidgetPathConfig;
         const auto text=json.dump();
         const auto temporary=path+".tmp";
         if(files.Write(temporary,text)&&files.Rename(temporary,path))return true;
