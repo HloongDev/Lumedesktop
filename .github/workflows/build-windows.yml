@@ -47,6 +47,7 @@ jobs:
       - name: Run unit tests
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           $bin = Join-Path $PWD 'build-artifacts\native-rebuild\release'
           & (Join-Path $bin 'lume-custom-widget-test.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
