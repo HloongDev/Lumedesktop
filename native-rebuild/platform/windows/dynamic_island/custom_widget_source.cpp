@@ -26,6 +26,7 @@ constexpr float kRingInnerThickness = 2.8f;
 constexpr float kRingLabelFont = 9.5f;
 constexpr float kRingValueFont = 11.f;
 constexpr float kRingSubFont = 8.f;
+constexpr float kRingSubGap = 6.f;
 
 struct ItemColors {
     std::uint32_t dot;
@@ -311,7 +312,8 @@ void DrawCustomWidget(WidgetCanvas& canvas, WidgetRect rect, const dynamic_islan
             entry.separatorWidth = entry.separator.empty() ? 0.f : canvas.MeasureText(entry.separator, kRingValueFont, WidgetTextWeight::Medium);
             entry.valueWidth = entry.outerValueWidth + entry.separatorWidth + entry.innerValueWidth;
             entry.fixedWidth = kRingDiameter + kRingGap;
-            entry.flexibleWidth = std::max({entry.labelWidth, entry.valueWidth, entry.subtextWidth});
+            const float rowWidth = entry.valueWidth + (entry.subtextWidth > 0.f ? kRingSubGap + entry.subtextWidth : 0.f);
+            entry.flexibleWidth = std::max(entry.labelWidth, rowWidth);
         } else {
             entry.label = text::Wide(item.label);
             entry.text = text::Wide(item.text);
@@ -366,27 +368,18 @@ void DrawCustomWidget(WidgetCanvas& canvas, WidgetRect rect, const dynamic_islan
 
             const float textX = x + kRingDiameter + kRingGap;
             const float columnWidth = std::max(1.f, item.flexibleWidth * flexibleScale);
-            float labelY = cy;
-            float valueY = cy;
-            float subtextY = cy;
-            if (!item.subtext.empty() && !item.label.empty()) {
-                labelY = cy - 17.f;
-                valueY = cy - 7.f;
-                subtextY = cy + 5.f;
-            } else if (!item.subtext.empty()) {
-                valueY = cy - 9.f;
-                subtextY = cy + 3.f;
-            } else if (!item.label.empty()) {
-                labelY = cy - 11.f;
-                valueY = cy + 1.f;
-            }
+            const float labelY = cy - 11.f;
+            const float valueY = cy + 1.f;
+            const float rowScale = (item.valueWidth + (item.subtextWidth > 0.f ? kRingSubGap + item.subtextWidth : 0.f)) > 0.f
+                ? std::min(1.f, columnWidth / (item.valueWidth + (item.subtextWidth > 0.f ? kRingSubGap + item.subtextWidth : 0.f)))
+                : 1.f;
 
             if (!item.label.empty() && item.labelWidth > 0.f) {
                 const std::wstring fitted = FitWeightedText(canvas, item.label, columnWidth, kRingLabelFont, WidgetTextWeight::Semibold);
                 canvas.Text(fitted, {textX, labelY, columnWidth + 1.f, 10.f}, kRingLabelFont, 0xb8c2d0, alpha, WidgetTextWeight::Semibold);
             }
             float valueX = textX;
-            const float scale = item.valueWidth > 0.f ? std::min(1.f, columnWidth / item.valueWidth) : 1.f;
+            const float scale = rowScale;
             if (item.hasPercent && item.outerValueWidth > 0.f) {
                 const float width = item.outerValueWidth * scale;
                 if (width > 1.f) {
@@ -407,11 +400,16 @@ void DrawCustomWidget(WidgetCanvas& canvas, WidgetRect rect, const dynamic_islan
                 if (width > 1.f) {
                     const std::wstring fitted = FitWeightedText(canvas, item.innerValue, width, kRingValueFont, WidgetTextWeight::Medium);
                     canvas.Text(fitted, {valueX, valueY, width + 1.f, 12.f}, kRingValueFont, item.innerColor, alpha, WidgetTextWeight::Medium);
+                    valueX += width;
                 }
             }
             if (!item.subtext.empty() && item.subtextWidth > 0.f) {
-                const std::wstring fitted = FitWeightedText(canvas, item.subtext, columnWidth, kRingSubFont, WidgetTextWeight::Normal);
-                canvas.Text(fitted, {textX, subtextY, columnWidth + 1.f, 12.f}, kRingSubFont, 0x8a94a6, .9f * alpha, WidgetTextWeight::Normal);
+                const float width = item.subtextWidth * rowScale;
+                if (width > 1.f) {
+                    const float subtextX = valueX + kRingSubGap;
+                    const std::wstring fitted = FitWeightedText(canvas, item.subtext, width, kRingSubFont, WidgetTextWeight::Normal);
+                    canvas.Text(fitted, {subtextX, valueY + 1.f, width + 1.f, 11.f}, kRingSubFont, 0x8a94a6, .9f * alpha, WidgetTextWeight::Normal);
+                }
             }
             x += item.fixedWidth + item.flexibleWidth * flexibleScale;
             continue;
