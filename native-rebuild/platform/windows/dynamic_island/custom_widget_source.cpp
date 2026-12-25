@@ -284,10 +284,7 @@ void DrawCustomWidget(WidgetCanvas& canvas, WidgetRect rect, const dynamic_islan
 
     std::vector<MeasuredItem> measured;
     measured.reserve(state.items.size());
-    float totalFixed = 0.f;
-    float totalFlexible = 0.f;
     for (std::size_t i = 0; i < state.items.size(); ++i) {
-        if (i > 0) totalFixed += kDividerStep;
         const auto& item = state.items[i];
         MeasuredItem entry;
         entry.ring = item.Ring();
@@ -323,16 +320,13 @@ void DrawCustomWidget(WidgetCanvas& canvas, WidgetRect rect, const dynamic_islan
                 (!entry.label.empty() && !entry.text.empty() ? kLabelGap : 0.f);
             entry.flexibleWidth = entry.textWidth;
         }
-        totalFixed += entry.fixedWidth;
-        totalFlexible += entry.flexibleWidth;
         measured.push_back(std::move(entry));
     }
 
-    float flexibleScale = 1.f;
-    if (totalFixed + totalFlexible > rect.width) {
-        const float available = rect.width - totalFixed;
-        flexibleScale = totalFlexible > 0.f ? std::max(0.f, available / totalFlexible) : 0.f;
-    }
+    // Draw at natural widths: the island's width target is computed from the
+    // same measurements below, so shrinking here would only turn numbers into
+    // ellipses. If an extreme payload exceeds the capsule cap it is clipped.
+    const float flexibleScale = 1.f;
 
     float drawTotal = 0.f;
     for (std::size_t i = 0; i < measured.size(); ++i) {
@@ -367,12 +361,10 @@ void DrawCustomWidget(WidgetCanvas& canvas, WidgetRect rect, const dynamic_islan
             }
 
             const float textX = x + kRingDiameter + kRingGap;
-            const float columnWidth = std::max(1.f, item.flexibleWidth * flexibleScale);
+            const float columnWidth = std::max(1.f, item.flexibleWidth);
             const float labelY = cy - 11.f;
             const float valueY = cy + 1.f;
-            const float rowScale = (item.valueWidth + (item.subtextWidth > 0.f ? kRingSubGap + item.subtextWidth : 0.f)) > 0.f
-                ? std::min(1.f, columnWidth / (item.valueWidth + (item.subtextWidth > 0.f ? kRingSubGap + item.subtextWidth : 0.f)))
-                : 1.f;
+            const float rowScale = 1.f;
 
             if (!item.label.empty() && item.labelWidth > 0.f) {
                 const std::wstring fitted = FitWeightedText(canvas, item.label, columnWidth, kRingLabelFont, WidgetTextWeight::Semibold);
