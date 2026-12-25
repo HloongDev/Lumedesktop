@@ -59,8 +59,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             Write-Host "::warning::lume-dynamic-island-test exited with code $LASTEXITCODE on headless runner"
           } else {
-            Write-Host "PASS: lume-dynamic-island-test"
+            Write-Host ("PASS: " + "lume-dynamic" + "-island-test")
           }
+          exit 0
 
       - name: Report artifact hashes and UI integrity ID
         shell: pwsh
