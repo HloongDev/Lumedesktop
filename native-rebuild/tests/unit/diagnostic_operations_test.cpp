@@ -15,7 +15,10 @@ int main() {
     Check(module(PageCommand::CalendarTextColor) == "-" && module(PageCommand::CalendarHighlightColor) == "-" && module(PageCommand::CalendarPanelColor) == "-", "calendar colours excluded");
     Check(module(PageCommand::WeatherCityNanjing) == "weather" && module(PageCommand::WeatherLocationSettings) == "-", "weather");
     Check(module(PageCommand::RadialCaptureBegin) == "-" && module(PageCommand::RadialShortcutLast) == "radial", "radial");
-    Check(module(PageCommand::DockLaunchpadIconScaleLast) == "dock" && module(PageCommand::TaskbarReset) == "taskbar", "dock, taskbar");
+    Check(module(PageCommand::DockLaunchpadIconScaleLast) == "dock" && module(PageCommand::TaskbarReset) == "taskbar" &&
+          module(PageCommand::TaskbarNativeHideOn) == "taskbar" &&
+          module(PageCommand::TaskbarNativeHideOff) == "taskbar" &&
+          module(PageCommand::MinimizeEnable) == "minimize", "dock, taskbar, minimize");
     Check(module(PageCommand::DockShowRunningOn) == "dock" && module(PageCommand::DockShowRunningOff) == "dock", "running section commands retain Dock diagnostics");
     Check(module(PageCommand::Ready) == "-" && module(PageCommand::Invalid) == "-", "non-module commands");
     Check(shell::DiagnosticModuleForMessage({{"type", "settings"}}) == "clock", "clock settings message");

@@ -7,6 +7,9 @@ namespace lume::platform::windows::taskbar_visibility {
 bool Capture(HWND, taskbar::Visibility&);
 bool Hide(HWND);
 bool Restore(HWND, const taskbar::Visibility&);
+// Native hiding only changes window visibility and preserves styles/ownership.
+bool HideNative(HWND);
+bool RestoreNative(HWND, const taskbar::Visibility&);
 // True when the window carries exactly the fully-hidden marks Hide() applies:
 // layered, click-through and zero alpha. Explorer never sets these itself.
 bool LooksHidden(HWND);

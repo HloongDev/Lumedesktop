@@ -49,11 +49,17 @@ const char* ModeName(Mode mode) {
 namespace {
 bool Valid(const Record& r) {
     if (r.appearances.size() > MaxTaskbars || r.hiddenTaskbars.size() > MaxTaskbars ||
+        r.nativeHiddenTaskbars.size() > MaxTaskbars ||
         (r.preferences.hideBehavior != HideBehavior::AutoHide && r.preferences.hideBehavior != HideBehavior::FullyHidden)) return false;
     for (std::size_t i = 0; i < r.hiddenTaskbars.size(); ++i) {
         const auto& a = r.hiddenTaskbars[i];
         if (!a.window || !a.process || !a.processCreated || a.layeredFlags > 3) return false;
         for (std::size_t j = 0; j < i; ++j) if (SameTarget(a, r.hiddenTaskbars[j])) return false;
+    }
+    for (std::size_t i = 0; i < r.nativeHiddenTaskbars.size(); ++i) {
+        const auto& a = r.nativeHiddenTaskbars[i];
+        if (!a.window || !a.process || !a.processCreated || a.layeredFlags > 3) return false;
+        for (std::size_t j = 0; j < i; ++j) if (SameTarget(a, r.nativeHiddenTaskbars[j])) return false;
     }
     for (std::size_t i = 0; i < r.appearances.size(); ++i) {
         const auto& a = r.appearances[i];
@@ -79,10 +85,16 @@ bool Encode(const Record& r, std::string& out) {
         {"window", a.window}, {"process", a.process}, {"processCreated", a.processCreated},
         {"extendedStyle", a.extendedStyle}, {"colorKey", a.colorKey}, {"alpha", a.alpha},
         {"layeredFlags", a.layeredFlags}, {"visible", a.visible}});
-    const auto text = Json{{"version", 2}, {"enabled", r.preferences.enabled},
+    Json nativeHidden = Json::array();
+    for (const auto& a : r.nativeHiddenTaskbars) nativeHidden.push_back({
+        {"window", a.window}, {"process", a.process}, {"processCreated", a.processCreated},
+        {"extendedStyle", a.extendedStyle}, {"colorKey", a.colorKey}, {"alpha", a.alpha},
+        {"layeredFlags", a.layeredFlags}, {"visible", a.visible}});
+    const auto text = Json{{"version", 3}, {"enabled", r.preferences.enabled},
         {"transparentTaskbar", r.preferences.transparentTaskbar}, {"autoHideTaskbar", r.preferences.autoHideTaskbar},
+        {"hideWindowsTaskbar", r.preferences.hideWindowsTaskbar},
         {"hideBehavior", r.preferences.hideBehavior == HideBehavior::FullyHidden ? "fully-hidden" : "auto-hide"},
-        {"hiddenTaskbars", std::move(hidden)},
+        {"hiddenTaskbars", std::move(hidden)}, {"nativeHiddenTaskbars", std::move(nativeHidden)},
         {"ownsAutoHide", r.ownsAutoHide}, {"originalAutoHide", r.originalAutoHide},
         {"ownsCore", r.ownsCore}, {"appearances", std::move(appearances)}}.dump();
     if (text.size() > MaxRecordBytes) return false;
@@ -103,7 +115,9 @@ bool Decode(std::string_view text, Record& out) {
     if (duplicate || data.is_discarded() || !data.is_object() ||
         !data.contains("version") || !data["version"].is_number_unsigned()) return false;
     const bool legacy = data["version"] == 1;
-    if (!(legacy ? data.size() == 8 : data["version"] == 2 && data.size() == 10)) return false;
+    const bool version2 = data["version"] == 2;
+    const bool version3 = data["version"] == 3;
+    if (!(legacy ? data.size() == 8 : version2 ? data.size() == 10 : version3 && data.size() == 12)) return false;
     Record r;
     if (!legacy) {
         const auto behavior = data.find("hideBehavior");
@@ -130,6 +144,28 @@ bool Decode(std::string_view text, Record& out) {
             a.visible = row["visible"].get<bool>();
             r.hiddenTaskbars.push_back(a);
         }
+        if (version3) {
+            const auto native = data.find("nativeHiddenTaskbars");
+            if (native == data.end() || !native->is_array() || native->size() > MaxTaskbars) return false;
+            for (const auto& row : *native) {
+                if (!row.is_object() || row.size() != 8 || !row.contains("visible") || !row["visible"].is_boolean()) return false;
+                Visibility a; std::uint64_t value = 0;
+                if (!Unsigned(row, "window", UINT64_MAX, a.window) ||
+                    !Unsigned(row, "processCreated", UINT64_MAX, a.processCreated) ||
+                    !Unsigned(row, "process", UINT32_MAX, value)) return false;
+                a.process = static_cast<std::uint32_t>(value);
+                if (!Unsigned(row, "extendedStyle", UINT32_MAX, value)) return false;
+                a.extendedStyle = static_cast<std::uint32_t>(value);
+                if (!Unsigned(row, "colorKey", UINT32_MAX, value)) return false;
+                a.colorKey = static_cast<std::uint32_t>(value);
+                if (!Unsigned(row, "alpha", UINT8_MAX, value)) return false;
+                a.alpha = static_cast<std::uint8_t>(value);
+                if (!Unsigned(row, "layeredFlags", 3, value)) return false;
+                a.layeredFlags = static_cast<std::uint32_t>(value);
+                a.visible = row["visible"].get<bool>();
+                r.nativeHiddenTaskbars.push_back(a);
+            }
+        }
     }
     const auto boolean = [&](const char* key, bool& target) {
         const auto it = data.find(key);
@@ -139,6 +175,7 @@ bool Decode(std::string_view text, Record& out) {
     if (!boolean("enabled", r.preferences.enabled) ||
         !boolean("transparentTaskbar", r.preferences.transparentTaskbar) ||
         !boolean("autoHideTaskbar", r.preferences.autoHideTaskbar) ||
+        (version3 && !boolean("hideWindowsTaskbar", r.preferences.hideWindowsTaskbar)) ||
         !boolean("ownsAutoHide", r.ownsAutoHide) ||
         !boolean("originalAutoHide", r.originalAutoHide) ||
         !boolean("ownsCore", r.ownsCore)) return false;

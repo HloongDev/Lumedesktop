@@ -33,6 +33,17 @@ bool Capture(HWND window, taskbar::Visibility& out) {
     }
     return true;
 }
+bool HideNative(HWND window) {
+    if (!IsWindow(window)) return false;
+    if (IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
+    return IsWindow(window) && !IsWindowVisible(window);
+}
+bool RestoreNative(HWND window, const taskbar::Visibility& original) {
+    if (!IsWindow(window)) return false;
+    // ShowWindowAsync reports the previous visibility rather than success.
+    ShowWindow(window, original.visible ? SW_SHOWNA : SW_HIDE);
+    return IsWindow(window) && (IsWindowVisible(window) != FALSE) == original.visible;
+}
 bool Hide(HWND window) {
     if (!IsWindow(window)) return false;
     const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
@@ -62,7 +73,8 @@ bool Restore(HWND window, const taskbar::Visibility& original) {
             flags != original.layeredFlags || ((flags & LWA_COLORKEY) && key != original.colorKey) ||
             ((flags & LWA_ALPHA) && alpha != original.alpha)) return false;
     }
-    if (!ShowWindowAsync(window, original.visible ? SW_SHOWNA : SW_HIDE)) return false;
+    ShowWindow(window, original.visible ? SW_SHOWNA : SW_HIDE);
+    if ((IsWindowVisible(window) != FALSE) != original.visible) return false;
     RemovePropW(window, OwnerMark);
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
     return true;

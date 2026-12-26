@@ -39,9 +39,12 @@ export function taskbarStatus(state) {
   if(state.taskbarStatus==='saving')return '';
   const messages=errors();
   let message=messages[state.taskbarError] || '';
-  const hiding=(state.taskbar.enabled && state.taskbar.autoHideTaskbar) || state.taskbar.autoHideDemand;
-  const hideApplied=hiding && state.taskbar.hideApplied && state.taskbar.effectiveAutoHide;
-  const hideMessage=state.taskbar.fullyHidden?t('任务栏完全隐藏已应用','Complete taskbar hiding is applied'):
+  const autoHideRequested=(state.taskbar.enabled && state.taskbar.autoHideTaskbar) || state.taskbar.autoHideDemand;
+  const hiding=autoHideRequested || state.taskbar.hideWindowsTaskbar;
+  const hideApplied=(!autoHideRequested || (state.taskbar.hideApplied && state.taskbar.effectiveAutoHide)) &&
+    (!state.taskbar.hideWindowsTaskbar || state.taskbar.nativeTaskbarHidden);
+  const hideMessage=state.taskbar.hideWindowsTaskbar?t('Windows 任务栏已隐藏','Windows taskbar is hidden'):
+    state.taskbar.fullyHidden?t('任务栏完全隐藏已应用','Complete taskbar hiding is applied'):
     state.taskbar.autoHideDemand && !state.taskbar.autoHideTaskbar?t('Dock 请求的任务栏自动隐藏已应用','Taskbar auto-hide requested by Dock is applied'):
       t('任务栏自动隐藏已应用','Taskbar auto-hide is applied');
   if(!message && state.taskbarLoadStatus==='failed')message=messages.load;
@@ -52,8 +55,8 @@ export function taskbarStatus(state) {
     return message && message!==recovery ? `${message}${t('；','; ')}${recovery}` : recovery;
   }
   if(message)return hideApplied?`${message}${t('；','; ')}${hideMessage}`:message;
-  if(state.taskbar.enabled && !state.taskbar.running)return t('任务栏服务未运行，尚未应用设置，请重新启用','The taskbar service is not running. Settings have not been applied. Enable it again.');
-  if(!state.taskbar.enabled && state.taskbar.running && !state.taskbar.autoHideDemand)return t('任务栏服务尚未停止，请再次关闭功能重试','The taskbar service has not stopped. Try disabling it again.');
+  if((state.taskbar.enabled || state.taskbar.hideWindowsTaskbar) && !state.taskbar.running)return t('任务栏服务未运行，尚未应用设置，请重新启用','The taskbar service is not running. Settings have not been applied. Enable it again.');
+  if(!state.taskbar.enabled && state.taskbar.running && !state.taskbar.autoHideDemand && !state.taskbar.hideWindowsTaskbar)return t('任务栏服务尚未停止，请再次关闭功能重试','The taskbar service has not stopped. Try disabling it again.');
   if(state.taskbar.enabled && state.taskbar.transparentTaskbar && state.taskbar.effectStatus!=='applied') {
     const transparent=state.taskbar.effectStatus==='failed'?t('任务栏背景透明效果应用失败，请导出问题反馈报告','Taskbar background transparency failed. Export a diagnostic report.'):
       t('任务栏服务正在运行，正在等待背景透明效果确认','The taskbar service is running. Waiting for background transparency confirmation.');
@@ -75,6 +78,7 @@ export function taskbarPage(state,tab='settings') {
   const row=(label,action,value)=>`<div class="setting-row"><label>${label}</label>${toggle(value,label,`taskbar-${action}`,busy)}</div>`;
   const body=tab==='settings'?
     settingsGroup(row(t('任务栏透明化','Taskbar transparency'),'transparent',p.transparentTaskbar))+
+    settingsGroup(row(t('隐藏 Windows 任务栏','Hide Windows taskbar'),'hideWindows',p.hideWindowsTaskbar))+
     settingsGroup(row(t('自动隐藏任务栏','Automatically hide taskbar'),'autoHide',p.autoHideTaskbar)+
       `<div class="setting-row" data-taskbar-hide-behavior ${p.autoHideTaskbar?'':'hidden'}><label>${t('隐藏行为','Hiding behavior')}</label>${settingsSelect('taskbar-hide-behavior',t('隐藏行为','Hiding behavior'),p.hideBehavior,hideBehaviorOptions(),busy || !p.autoHideTaskbar)}</div>`)+
     `${settingsReset('taskbar-reset',busy)}`:
@@ -85,7 +89,7 @@ export function taskbarPage(state,tab='settings') {
 const hideBehaviorOptions=()=>[['fully-hidden',t('完全隐藏','Completely hidden')],['auto-hide',t('自动隐藏','Auto-hide')]];
 export function syncTaskbarControls(root,state) {
   const busy=['saving','loading'].includes(state.taskbarStatus),p=taskbarDisplayedPreferences(state);
-  for(const [action,value] of [['toggle',p.enabled],['transparent',p.transparentTaskbar],['autoHide',p.autoHideTaskbar]]) {
+  for(const [action,value] of [['toggle',p.enabled],['transparent',p.transparentTaskbar],['autoHide',p.autoHideTaskbar],['hideWindows',p.hideWindowsTaskbar]]) {
     root.querySelectorAll(`[data-action="taskbar-${action}"]`).forEach(button=>{
       button.classList.toggle('checked',value);button.setAttribute('aria-checked',String(value));
       button.setAttribute('aria-busy',String(state.taskbarStatus==='saving'));

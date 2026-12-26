@@ -23,7 +23,7 @@ bool Equal(const taskbar::Status& a, const taskbar::Status& b) {
         a.running == b.running && a.pendingRecovery == b.pendingRecovery && a.taskbars == b.taskbars &&
         a.active == b.active && a.hideApplied == b.hideApplied &&
         a.effectiveAutoHide == b.effectiveAutoHide && a.fullyHidden == b.fullyHidden &&
-        a.autoHideDemand == b.autoHideDemand;
+        a.autoHideDemand == b.autoHideDemand && a.nativeTaskbarHidden == b.nativeTaskbarHidden;
 }
 bool Equal(const taskbar::TransparencyStatus& a, const taskbar::TransparencyStatus& b) {
     return a.effectStatus == b.effectStatus && a.taskbarType == b.taskbarType && a.stage == b.stage && a.hresult == b.hresult &&
@@ -100,7 +100,7 @@ struct TaskbarRuntime::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             if (next) pending = *next;
             if (demand) demandValue = *demand; // No worker runs, so the mutex owns it.
-            if (!next && !demandValue && !revealUntil && !status.state.preferences.enabled && !status.state.pendingRecovery) return true;
+            if (!next && !demandValue && !revealUntil && !status.state.active && !status.state.pendingRecovery) return true;
             requestEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             if (!requestEvent) { status.state.error = taskbar::Error::Watch; return false; }
             cancel = false; status.worker = true; status.applying = true;
@@ -156,7 +156,7 @@ struct TaskbarRuntime::Impl {
             const bool reloaded = before.error == taskbar::Error::CoreRestartRequired && port->CoreReloadResolved();
             if (reloaded) port->ResetCoreFailure();
             if (request) { failures = 0; settle = false; }
-            const bool wantsActive = before.active || (request && request->enabled);
+            const bool wantsActive = before.active || (request && (request->enabled || request->hideWindowsTaskbar));
             bool watchFailed = false;
             if (!watching && (before.pendingRecovery || wantsActive)) {
                 watching = watch.Start();
@@ -214,7 +214,11 @@ struct TaskbarRuntime::Impl {
                     due = GetTickCount64() + ClassicMaintainMs;
                 // Periodic readback also covers an external change without a
                 // shell event, without retrying terminal transparency failures.
-                if (state.running || state.hideApplied) {
+                const bool needsReadback = state.hideApplied || state.autoHideDemand ||
+                    state.preferences.hideWindowsTaskbar ||
+                    (state.preferences.enabled &&
+                     (state.preferences.transparentTaskbar || state.preferences.autoHideTaskbar));
+                if (state.running && needsReadback) {
                     const auto checkAt = GetTickCount64() + 1000;
                     if (!due || due > checkAt) due = checkAt;
                 }

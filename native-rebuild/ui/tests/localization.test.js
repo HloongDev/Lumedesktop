@@ -80,7 +80,7 @@ const chineseBaseline = {
   "organizer-details": "08bbec194e50f45333ba6de5114657ddfe4511a8aa54fee7597a9dfea7c62880",
   "icons-settings": "44f4069aea80854aad733975e3dcf41fd6574a17a6ec963da27e4ab16f096d26",
   "icons-details": "c8a8ece8dc85f2598b4681c3ef5c554d6792e7bf9c30aa743aee709a99134447",
-  "taskbar-settings": "0739de777f45a52e8934e8e51a5a35b13f8edb340552a8a0be21edffd5af1ccf",
+  "taskbar-settings": "b67681bacc3bc19f6895fffddf5c80076e3ecb91c76ab3c82f66735f622cdea7",
   "taskbar-details": "783a488bcd97f936b0fe7db28d9e0de07f6cbebaf30be23b141cbe51c3591a36",
   "minimize-settings": "c3912ce1f818ab1f9622859be2a51ef9f0aefd02d000ecd29f9940c798d571cd",
   "minimize-details": "783b9e445bceb7e4a9ae4ee57302771609fbc04b64d3af796fd45536fe6a9312",
@@ -199,7 +199,7 @@ test("every component settings and details page resolves translations at render 
     weather: ["Weather", "Material"],
     organizer: ["Icon organizer", "Material", "Icon size"],
     icons: ["Auto-hide idle desktop icons", "Auto-hide delay", "Restore icons on any input"],
-    taskbar: ["Taskbar transparency", "Automatically hide taskbar"],
+    taskbar: ["Taskbar transparency", "Hide Windows taskbar", "Automatically hide taskbar"],
     minimize: ["Animation duration (ms)", "Animation style", "Modern", "Classic"],
   };
   for (const [key, page] of Object.entries(componentPages)) {
