@@ -243,6 +243,68 @@ public:
     bool CoreAlive() const override { return false; }
     Error StopCore(bool) override { return Error::None; }
 };
+class NativePort final : public ITaskbarPort {
+public:
+    struct State {
+        std::mutex mutex;
+        std::vector<Visibility> windows;
+        bool autoHide = false, failRestore = false;
+        int acquired = 0, released = 0, hideCalls = 0, restoreCalls = 0;
+        bool All(bool visible) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (windows.empty()) return false;
+            for (const auto& window : windows) if (window.visible != visible) return false;
+            return true;
+        }
+        void SetWindows(std::vector<Visibility> next) {
+            std::lock_guard<std::mutex> lock(mutex); windows = std::move(next);
+        }
+        void SetVisible(bool visible) {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (auto& window : windows) window.visible = visible;
+        }
+    };
+    explicit NativePort(State& state) : state(state) {}
+    Error Acquire(bool transparency, Mode& mode) override {
+        if (transparency) return Error::Unsupported;
+        std::lock_guard<std::mutex> lock(state.mutex);
+        ++state.acquired; mode = Mode::Windows11X64; return Error::None;
+    }
+    void Release() override { std::lock_guard<std::mutex> lock(state.mutex); ++state.released; }
+    Error ReadAutoHide(bool& value) override {
+        std::lock_guard<std::mutex> lock(state.mutex); value = state.autoHide; return Error::None;
+    }
+    Error SetAutoHide(bool value) override {
+        std::lock_guard<std::mutex> lock(state.mutex); state.autoHide = value; return Error::None;
+    }
+    Error ReadVisibility(std::vector<Visibility>& out) override {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        out = state.windows; return out.empty() ? Error::Discover : Error::None;
+    }
+    Error HideNative(const Visibility& original) override {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        for (auto& window : state.windows) if (SameTarget(window, original)) {
+            window.visible = false; ++state.hideCalls; return Error::None;
+        }
+        return Error::ApplyVisibility;
+    }
+    RestoreResult RestoreNativeVisibility(const Visibility& original) override {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (state.failRestore) return RestoreResult::Failed;
+        for (auto& window : state.windows) if (SameTarget(window, original)) {
+            window.visible = original.visible; ++state.restoreCalls; return RestoreResult::Restored;
+        }
+        return RestoreResult::Gone;
+    }
+    Error ReadClassic(std::vector<Appearance>&) override { return Error::Unsupported; }
+    Error MakeTransparent(const Appearance&) override { return Error::Unsupported; }
+    RestoreResult RestoreAppearance(const Appearance&) override { return RestoreResult::Failed; }
+    Error StartCore() override { return Error::Unsupported; }
+    bool CoreAlive() const override { return false; }
+    Error StopCore(bool) override { return Error::None; }
+private:
+    State& state;
+};
 template<class Predicate> bool Wait(Predicate p, int milliseconds = 3000) {
     const auto start = GetTickCount64();
     while (!p()) {
@@ -939,6 +1001,52 @@ int main(int count, char** args) {
         const int stopped = writes;
         Sleep(250);
         Check(writes == stopped, "classic maintenance stops after shutdown");
+    }
+    {
+        Files nativeFiles; NativePort::State nativeState;
+        Visibility primary; primary.window = 401; primary.process = 77; primary.processCreated = 88;
+        Visibility secondary = primary; secondary.window = 402;
+        nativeState.windows = {primary, secondary};
+        Record persisted; persisted.preferences.hideWindowsTaskbar = true;
+        persisted.preferences.transparentTaskbar = false;
+        RecordStore nativeStore(nativeFiles);
+        Check(nativeStore.Save("taskbar.json", persisted), "seed persisted native hide preference");
+        TaskbarRuntime nativeRuntime(paths, {}, &nativeFiles,
+            [&](const auto&, const auto&) { return std::make_unique<NativePort>(nativeState); });
+        Check(nativeRuntime.Restore(), "persisted native hiding starts a worker without another command");
+        Check(Wait([&] {
+            const auto snapshot = nativeRuntime.Snapshot();
+            return !snapshot.applying && snapshot.state.nativeTaskbarHidden && nativeState.All(false);
+        }), "persisted native hiding hides primary and secondary taskbars after restart");
+        Visibility restartedPrimary = primary; restartedPrimary.window = 501; restartedPrimary.processCreated = 99;
+        Visibility restartedSecondary = secondary; restartedSecondary.window = 502; restartedSecondary.processCreated = 99;
+        nativeState.SetWindows({restartedPrimary, restartedSecondary});
+        const auto watch = CurrentWatchWindow();
+        Check(watch != nullptr && PostMessageW(watch, RegisterWindowMessageW(L"TaskbarCreated"), 0, 0),
+              "notify native hiding watcher of an Explorer restart");
+        Check(Wait([&] {
+            if (!nativeState.All(false)) return false;
+            const auto journal = nativeStore.Load("taskbar.json");
+            return journal.state == LoadState::Loaded && journal.record.nativeHiddenTaskbars.size() == 2 &&
+                journal.record.nativeHiddenTaskbars[0].window == 501 &&
+                journal.record.nativeHiddenTaskbars[1].window == 502;
+        }), "Explorer restart journals and automatically hides new primary and secondary taskbars");
+        nativeState.SetVisible(true);
+        Check(PostMessageW(watch, WM_THEMECHANGED, 0, 0) && Wait([&] { return nativeState.All(false); }, 1500),
+              "a taskbar revealed by Explorer is hidden again after a low-frequency event");
+        auto disabled = persisted.preferences; disabled.hideWindowsTaskbar = false;
+        Check(nativeRuntime.Apply(disabled) && Wait([&] {
+            const auto snapshot = nativeRuntime.Snapshot();
+            return !snapshot.applying && !snapshot.worker && nativeState.All(true);
+        }), "turning native hiding off restores every taskbar and releases the worker");
+        Check(nativeRuntime.Apply(persisted.preferences) && Wait([&] {
+            return nativeRuntime.Snapshot().state.nativeTaskbarHidden && nativeState.All(false);
+        }), "native hiding can be enabled again");
+        Check(nativeRuntime.Shutdown() && nativeState.All(true), "shutting down restores native taskbars");
+        const auto cleared = nativeStore.Load("taskbar.json");
+        Check(cleared.state == LoadState::Loaded && cleared.record.nativeHiddenTaskbars.empty() &&
+              cleared.record.preferences.hideWindowsTaskbar && !HasRecovery(cleared.record),
+              "exit clears native recovery ownership while retaining the saved preference");
     }
     std::cout << "taskbar runtime passed\n";
 }

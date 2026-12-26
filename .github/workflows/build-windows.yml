@@ -1,0 +1,120 @@
+name: Build Windows (LumeShell)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'feat/*'
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    steps:
+      - name: Configure Windows CRLF checkout for UI integrity parity
+        shell: pwsh
+        run: git config --global core.autocrlf true
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Inspect build toolchain
+        shell: pwsh
+        run: |
+          cl.exe 2>&1 | Select-Object -First 2
+          cmake --version
+          ninja --version
+          node --version
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Include'
+          Get-ChildItem $sdk -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'cppwinrt/winrt/Windows.Graphics.Capture.h') } | Select-Object -ExpandProperty Name
+
+      - name: Configure and build LumeShell and unit tests
+        shell: cmd
+        working-directory: native-rebuild
+        run: |
+          chcp 65001 >nul
+          cmake --preset windows-release -DLUME_POWERSHELL=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -DLUME_MINIMIZE_POWERSHELL=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
+          if errorlevel 1 exit /b 1
+          cmake --build --preset windows-release --target LumeShell lume-taskbar-controller-test lume-taskbar-store-test lume-taskbar-runtime-test lume-taskbar-visibility-test lume-taskbar-port-test lume-taskbar-session-test lume-page_bridge-test lume-diagnostic-operations-test
+          if errorlevel 1 exit /b 1
+
+      - name: Run C++ unit tests
+        shell: pwsh
+        run: |
+          $bin = Join-Path $PWD 'build-artifacts\native-rebuild\release'
+          $tests = @(
+            'lume-taskbar-controller-test.exe',
+            'lume-taskbar-store-test.exe',
+            'lume-taskbar-runtime-test.exe',
+            'lume-taskbar-visibility-test.exe',
+            'lume-taskbar-port-test.exe',
+            'lume-taskbar-session-test.exe',
+            'lume-page_bridge-test.exe',
+            'lume-diagnostic-operations-test.exe'
+          )
+          $failed = @()
+          foreach ($t in $tests) {
+            $match = Get-ChildItem -Path $bin -Recurse -Filter $t -File | Select-Object -First 1
+            if (-not $match) {
+              Write-Host "::error::Test binary not found under $bin`: $t"
+              $failed += $t
+              continue
+            }
+            Write-Host "=== Running $($match.FullName) ==="
+            & $match.FullName
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::$t failed with exit code $LASTEXITCODE"
+              $failed += $t
+            }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Error "Failed tests: $($failed -join ', ')"
+            exit 1
+          }
+
+      - name: Run UI unit tests
+        shell: pwsh
+        run: |
+          node --test `
+            native-rebuild/ui/tests/component-settings-commands.test.js `
+            native-rebuild/ui/tests/component-settings-controls.test.js `
+            native-rebuild/ui/tests/diagnostics.test.js `
+            native-rebuild/ui/tests/native-system-settings.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Report artifact hashes and UI integrity ID
+        shell: pwsh
+        run: |
+          $bin = Join-Path $PWD 'build-artifacts\native-rebuild\release'
+          $exe = Join-Path $bin 'LumeShell.exe'
+          $manifest = Join-Path $bin 'generated\ui_integrity_manifest.h'
+          if (Test-Path $exe) {
+            Write-Host "LumeShell.exe SHA256: $((Get-FileHash $exe -Algorithm SHA256).Hash)"
+            Write-Host "LumeShell.exe Size: $((Get-Item $exe).Length) bytes"
+          } else {
+            Write-Error "LumeShell.exe not found at $exe"
+            exit 1
+          }
+          if (Test-Path $manifest) {
+            Select-String -Path $manifest -Pattern 'UiIntegrityId'
+          } else {
+            Write-Host "Warning: ui_integrity_manifest.h not found at $manifest"
+          }
+
+      - name: Upload LumeShell artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lume-shell-windows-x64
+          path: |
+            build-artifacts/native-rebuild/release/LumeShell.exe
+            build-artifacts/native-rebuild/release/generated/ui_integrity_manifest.h
+            build-artifacts/native-rebuild/release/ui/**
+          if-no-files-found: error
+          retention-days: 14

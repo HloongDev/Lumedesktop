@@ -24,7 +24,7 @@ const components=[
   ['performance',performancePage,['performance-material']],
   ['organizer',organizerPage,['organizer-title','organizer-material','organizer-icon-scale','organizer-icon-spacing','organizer-show-names']],
   ['icons',desktopIconsPage,['icons-autoHide','icons-delay','icons-restoreOnInput']],
-  ['taskbar',taskbarPage,['taskbar-transparent','taskbar-autoHide']],
+  ['taskbar',taskbarPage,['taskbar-transparent','taskbar-hideWindows','taskbar-autoHide']],
   ['minimize',minimizePage,['minimize-durationMs','minimize-restore','minimize-launch','minimize-multiMonitor',
     'minimize-unhideTaskbar','minimize-unhideDurationMs','minimize-engine']],
 ];
@@ -70,7 +70,8 @@ function hostMessage(scope,enabled,{error='',revision=0,applied=false}={}) {
   const common={version:1,error,loadStatus:'loaded',result:applied?'applied':'snapshot',saved:applied&&!error};
   if(scope==='clock')return {version:1,type:'settings',clock:preferences,error,saved:!error};
   if(scope==='calendar')return {...common,type:'calendar-settings',calendar:preferences,materialStatus:'inactive'};
-  if(scope==='taskbar')return {version:1,type:'taskbar-state',...preferences,error,loadStatus:'loaded',revision};
+  if(scope==='taskbar')return {version:1,type:'taskbar-state',...preferences,error,loadStatus:'loaded',revision,
+    hideWindowsTaskbar:preferences.hideWindowsTaskbar===true,nativeTaskbarHidden:preferences.nativeTaskbarHidden===true};
   if(scope==='icons')return {...common,type:'icons-state',...preferences,desktops:preferences.running?1:0};
   if(scope==='minimize')return {...common,type:'minimize-state',...preferences,
     x64:preferences.running,x86:false,hosts:preferences.running?1:0,hooks:preferences.running?2:0,

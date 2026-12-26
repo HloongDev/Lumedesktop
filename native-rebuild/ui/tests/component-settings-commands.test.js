@@ -63,6 +63,7 @@ test('component buttons toggle the current confirmed property and preserve speci
     ['dock','show-notification-area','showNotificationArea','showNotificationArea'],
     ['icons','autoHide','autoHide','enableAutoHide'],['icons','restoreOnInput','restoreOnInput','showIconsOnAnyInput'],
     ['taskbar','transparent','transparent','transparentTaskbar'],['taskbar','autoHide','autoHide','autoHideTaskbar'],
+    ['taskbar','hideWindows','hideWindows','hideWindowsTaskbar'],
     ...['restore','launch','multiMonitor','unhideTaskbar'].map(key=>['minimize',key,key,key]),
   ]) for(const value of [true,false]) {
     f.state[scope][property]=value;f.controller.action(`${scope}-${action}`);

@@ -16,6 +16,7 @@ Preferences Controller::Effective() const {
         if (!value.enabled) { value.enabled = true; value.transparentTaskbar = false; }
         value.autoHideTaskbar = !trayReveal_;
     }
+    if (value.hideWindowsTaskbar) value.transparentTaskbar = false;
     return value;
 }
 bool Controller::Fail(Error error) {
@@ -51,6 +52,9 @@ bool Controller::Save(Record next) {
 }
 bool Controller::Apply(Preferences preferences) {
     if (loaded_ == LoadState::Failed) return Fail(Error::Load);
+    // Native hiding and transparency compete for the same Explorer taskbar.
+    // Persist the safe choice so the transparency core is stopped by this apply.
+    if (preferences.hideWindowsTaskbar) preferences.transparentTaskbar = false;
     const auto previous = record_.preferences;
     if (preferences.enabled != previous.enabled || preferences.autoHideTaskbar != previous.autoHideTaskbar ||
         preferences.hideBehavior != previous.hideBehavior) observingAutoHide_ = yieldedAutoHide_ = false;
@@ -89,6 +93,7 @@ bool Controller::RestoreOwned() {
         if (!Save(std::move(next))) { remember(error_); ++i; }
     }
     if (!RestoreHiding()) remember(error_);
+    if (!RestoreNativeTaskbars()) remember(error_);
     // Restore hiding before a potentially slow or denied core shutdown. A
     // failure restoring the background must not leave the user's taskbar hidden.
     if (record_.ownsCore) {
@@ -123,6 +128,51 @@ bool Controller::RestoreHiding() {
         if (failure == Error::None) failure = error;
     }
     return failure == Error::None ? true : Fail(failure);
+}
+bool Controller::RestoreNativeTaskbars() {
+    nativeTaskbarHidden_ = false;
+    bool ok = true;
+    for (std::size_t i = 0; i < record_.nativeHiddenTaskbars.size();) {
+        if (port_.RestoreNativeVisibility(record_.nativeHiddenTaskbars[i]) == RestoreResult::Failed) {
+            ok = false; ++i; continue;
+        }
+        auto next = record_;
+        next.nativeHiddenTaskbars.erase(next.nativeHiddenTaskbars.begin() + static_cast<std::ptrdiff_t>(i));
+        if (!Save(std::move(next))) return false;
+    }
+    return ok ? true : Fail(Error::Recovery);
+}
+bool Controller::ApplyNativeTaskbarHiding() {
+    nativeTaskbarHidden_ = false;
+    if (!record_.preferences.hideWindowsTaskbar) return RestoreNativeTaskbars();
+    std::vector<Visibility> windows;
+    const auto error = port_.ReadVisibility(windows);
+    if (error != Error::None) return Fail(error);
+    auto next = record_;
+    for (auto it = next.nativeHiddenTaskbars.begin(); it != next.nativeHiddenTaskbars.end();) {
+        bool found = false;
+        for (const auto& window : windows) if (SameTarget(*it, window)) { found = true; break; }
+        if (found) ++it; else it = next.nativeHiddenTaskbars.erase(it);
+    }
+    for (const auto& window : windows) {
+        if (!window.visible) continue;
+        bool found = false;
+        for (const auto& original : next.nativeHiddenTaskbars) if (SameTarget(original, window)) { found = true; break; }
+        if (!found) next.nativeHiddenTaskbars.push_back(window);
+    }
+    const auto sameJournal = [&] {
+        if (next.nativeHiddenTaskbars.size() != record_.nativeHiddenTaskbars.size()) return false;
+        for (std::size_t i = 0; i < next.nativeHiddenTaskbars.size(); ++i)
+            if (!SameTarget(next.nativeHiddenTaskbars[i], record_.nativeHiddenTaskbars[i]) ||
+                next.nativeHiddenTaskbars[i].visible != record_.nativeHiddenTaskbars[i].visible)
+                return false;
+        return true;
+    };
+    if (!sameJournal() && !Save(std::move(next))) return false;
+    for (const auto& window : record_.nativeHiddenTaskbars)
+        if (port_.HideNative(window) != Error::None) return Fail(Error::ApplyVisibility);
+    nativeTaskbarHidden_ = !record_.nativeHiddenTaskbars.empty();
+    return true;
 }
 bool Controller::ApplyHiding(const Preferences& preferences) {
     hideApplied_ = false;
@@ -163,11 +213,12 @@ bool Controller::MaintainHiding() {
     const auto previousError = error_;
     const bool wasRunning = running_;
     bool ok = true;
-    if ((Effective().enabled || record_.ownsAutoHide || !record_.hiddenTaskbars.empty()) &&
-        !acquired_) ok = Acquire(false);
+    if ((Effective().enabled || record_.preferences.hideWindowsTaskbar || record_.ownsAutoHide ||
+         !record_.hiddenTaskbars.empty() || !record_.nativeHiddenTaskbars.empty()) && !acquired_) ok = Acquire(false);
     if (ok) {
         const auto effective = Effective();
         ok = effective.enabled ? ApplyHiding(effective) : RestoreHiding();
+        if (ok) ok = ApplyNativeTaskbarHiding();
     }
     if (previousError != Error::None) error_ = previousError;
     if (ok) running_ = wasRunning;
@@ -225,14 +276,14 @@ bool Controller::Tick() {
             // cannot restore. Retain only that work, rather than restoring and
             // reapplying hiding on every subsequent retry.
             if (!record_.ownsCore || record_.ownsAutoHide || !record_.appearances.empty() ||
-                !record_.hiddenTaskbars.empty()) return false;
+                !record_.hiddenTaskbars.empty() || !record_.nativeHiddenTaskbars.empty()) return false;
             previousCoreError = error_;
             initialCoreRecovery_ = true;
         }
         initialRecovery_ = false;
     }
     const auto preferences = Effective();
-    if (!preferences.enabled) {
+    if (!preferences.enabled && !preferences.hideWindowsTaskbar) {
         if (!RestoreOwned()) return false;
         error_ = Error::None; return true;
     }
@@ -242,7 +293,10 @@ bool Controller::Tick() {
         // the independent recovery path, using its current preferences too.
         return Tick();
     }
-    if (!ApplyHiding(preferences)) return false;
+    if (preferences.enabled) {
+        if (!ApplyHiding(preferences)) return false;
+    } else if (!RestoreHiding()) return false;
+    if (!ApplyNativeTaskbarHiding()) return false;
     Error error = Error::None;
     if (previousCoreError != Error::None) return Fail(previousCoreError);
     if (initialCoreRecovery_) {
@@ -252,10 +306,12 @@ bool Controller::Tick() {
         auto next = record_; next.ownsCore = false;
         if (!Save(std::move(next))) return false;
     }
-    if (preferences.transparentTaskbar && !transparencyAcquired_) {
+    const bool wantsTransparency = preferences.enabled && preferences.transparentTaskbar &&
+                                   !preferences.hideWindowsTaskbar;
+    if (wantsTransparency && !transparencyAcquired_) {
         if (!Acquire(true)) return false;
     }
-    if (!preferences.transparentTaskbar) {
+    if (!wantsTransparency) {
         if (record_.ownsCore) {
             error = port_.StopCore(!startedCore_);
             if (error != Error::None) return Fail(error);
@@ -316,6 +372,7 @@ bool Controller::Shutdown(std::optional<Preferences> pending) {
     // start a core, or apply effects while shutting down.
     bool saved = true;
     Error saveError = Error::None;
+    if (pending && pending->hideWindowsTaskbar) pending->transparentTaskbar = false;
     if (pending && !(record_.preferences == *pending)) {
         saved = (acquired_ || Acquire(false));
         if (saved) { auto next = record_; next.preferences = *pending; saved = Save(std::move(next)); }
@@ -328,12 +385,14 @@ bool Controller::Shutdown(std::optional<Preferences> pending) {
 }
 Status Controller::Snapshot() const {
     Status status{record_.preferences, mode_, error_, running_, !running_ && HasRecovery(record_), record_.appearances.size(),
-                  Effective().enabled};
+                  Effective().enabled || record_.preferences.hideWindowsTaskbar};
     const auto effective = Effective();
     status.hideApplied = hideApplied_;
     status.effectiveAutoHide = effective.enabled && effective.autoHideTaskbar && !yieldedAutoHide_;
     status.fullyHidden = status.effectiveAutoHide && effective.hideBehavior == HideBehavior::FullyHidden;
     status.autoHideDemand = autoHideDemand_;
+    status.nativeTaskbarHidden = record_.preferences.hideWindowsTaskbar && nativeTaskbarHidden_ &&
+                                 !record_.nativeHiddenTaskbars.empty();
     return status;
 }
 }  // namespace lume::taskbar

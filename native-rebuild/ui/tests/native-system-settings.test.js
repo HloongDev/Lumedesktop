@@ -8,7 +8,8 @@ import {minimizePage,minimizeStatus,minimizeNotice} from '../minimize.js';
 
 const taskbarMessage=(fields={})=>({
   version:1,type:'taskbar-state',enabled:false,running:false,transparentTaskbar:true,
-  autoHideTaskbar:false,hideBehavior:'auto-hide',applying:false,pendingRecovery:false,taskbars:0,mode:'unavailable',
+  autoHideTaskbar:false,hideWindowsTaskbar:false,hideBehavior:'auto-hide',nativeTaskbarHidden:false,
+  applying:false,pendingRecovery:false,taskbars:0,mode:'unavailable',
   error:'',loadStatus:'fresh',revision:0,...fields,
 });
 const minimizeMessage=(fields={})=>({
@@ -21,7 +22,7 @@ const enabledMinimize={enabled:true,running:true,x64:true,x86:true,hosts:2,hooks
 
 test('taskbar and animation commands are exact and reject extra fields and coercion',()=>{
   const sent=[],bridge=createBridge({postMessage:value=>sent.push(value)});
-  for(const key of ['enabled','transparent','autoHide'])
+  for(const key of ['enabled','transparent','autoHide','hideWindows'])
     for(const value of [false,true])assert.equal(bridge.send('taskbar',key,value),true);
   for(const value of ['auto-hide','fully-hidden'])assert.equal(bridge.send('taskbar','hideBehavior',value),true);
   for(const key of ['enabled','restore','launch','multiMonitor','unhideTaskbar'])
@@ -68,7 +69,7 @@ test('taskbar access failure reaches the page with the precise error and no succ
   assert.equal(state.taskbarError,'core-access-denied');
   assert.match(taskbarStatus(state),/0x80070005/);
   assert.match(taskbarStatus(state),/已停止自动重试/);
-  assert.doesNotMatch(taskbarStatus(state),/已应用|已恢复|保存成功/);
+  assert.doesNotMatch(taskbarStatus(state),/任务栏设置已应用|已恢复|保存成功/);
   assert.equal(taskbarNotice(state,{hasInlineStatus:true}),null);
 });
 
@@ -113,6 +114,41 @@ test('taskbar reload, timeout and hiding have independent truthful notices',()=>
   assert.match(taskbarStatus(state),/等待任务栏隐藏效果确认/);
 });
 
+test('native taskbar hiding has an independent default-off switch and truthful confirmation',()=>{
+  const sent=[],bridge=createBridge({postMessage:value=>sent.push(value)});
+  assert.equal(initialState().taskbar.hideWindowsTaskbar,false);
+  assert.equal(bridge.send('taskbar','hideWindows',true),true);
+  assert.equal(sent.at(-1),'v1|taskbar|hideWindows|true');
+  let incomplete=reduce(initialState(),{type:'request',scope:'taskbar',key:'hideWindows',value:true});
+  assert.deepEqual(incomplete.taskbarPending,{hideWindowsTaskbar:true,transparentTaskbar:false});
+  incomplete=reduce(incomplete,{type:'host',message:taskbarMessage({revision:1,loadStatus:'loaded',running:true,
+    hideWindowsTaskbar:true,nativeTaskbarHidden:false,transparentTaskbar:false})});
+  assert.notEqual(incomplete.taskbarStatus,'applied','hide preference alone is not confirmation that Explorer hid');
+  assert.match(taskbarStatus(incomplete),/等待任务栏隐藏效果确认/);
+  assert.doesNotMatch(taskbarStatus(incomplete),/Windows 任务栏已隐藏/);
+  let stopped=reduce(initialState(),{type:'host',message:taskbarMessage({revision:1,loadStatus:'loaded',running:false,
+    hideWindowsTaskbar:true,nativeTaskbarHidden:false,transparentTaskbar:false})});
+  assert.equal(stopped.taskbarStatus,'error','native hiding without running service is reported as an error');
+  let state=reduce(initialState(),{type:'request',scope:'taskbar',key:'hideWindows',value:true});
+  assert.equal(state.taskbarStatus,'saving');
+  assert.equal(state.taskbar.hideWindowsTaskbar,false,'requested state stays pending until the host confirms it');
+  state=reduce(state,{type:'host',message:taskbarMessage({revision:1,loadStatus:'loaded',running:true,hideWindowsTaskbar:true,
+    nativeTaskbarHidden:true,transparentTaskbar:false})});
+  assert.equal(state.taskbarStatus,'applied');
+  assert.match(taskbarStatus(state),/Windows 任务栏已隐藏/);
+  state=reduce(state,{type:'request',scope:'taskbar',key:'hideWindows',value:false});
+  state=reduce(state,{type:'host',message:taskbarMessage({revision:2,loadStatus:'loaded',running:false,hideWindowsTaskbar:false,
+    nativeTaskbarHidden:false,transparentTaskbar:false})});
+  assert.equal(state.taskbarStatus,'applied');
+  assert.doesNotMatch(taskbarStatus(state),/Windows 任务栏已隐藏|自动隐藏已应用/);
+  assert.match(taskbarStatus(state),/原任务栏设置已恢复/);
+  const noHideError=reduce(initialState(),{type:'host',message:taskbarMessage({revision:3,loadStatus:'loaded',
+    enabled:true,running:false,error:'core-start',autoHideTaskbar:false,hideWindowsTaskbar:false})});
+  assert.doesNotMatch(taskbarStatus(noHideError),/隐藏已应用/);
+  assert.equal(validHostMessage(taskbarMessage({hideWindowsTaskbar:1})),false);
+  assert.equal(validHostMessage(taskbarMessage({nativeTaskbarHidden:1})),false);
+});
+
 test('animation state validates runtime evidence and keeps legitimate failure snapshots',()=>{
   assert.equal(validHostMessage(minimizeMessage()),true);
   assert.equal(validHostMessage({version:1,type:'navigate',page:'minimize'}),true);
@@ -150,7 +186,7 @@ test('native animation lifecycle snapshots reach the subscribed page state',()=>
 test('pages preserve source controls and report recovery or incomplete runtime without success notices',()=>{
   const initial=initialState(),taskbarHtml=taskbarPage(initial),minimizeHtml=minimizePage(initial);
   assert.match(taskbarHtml,/data-settings-scope="taskbar"/);
-  assert.match(taskbarHtml,/任务栏透明化/);assert.match(taskbarHtml,/自动隐藏任务栏/);
+  assert.match(taskbarHtml,/任务栏透明化/);assert.match(taskbarHtml,/隐藏 Windows 任务栏/);assert.match(taskbarHtml,/自动隐藏任务栏/);
   assert.match(minimizeHtml,/data-settings-scope="minimize"/);
   assert.match(minimizeHtml,/id="minimize-durationMs"[^>]+value="450"/);
   assert.match(minimizeHtml,/id="minimize-unhideDurationMs"[^>]+value="450"/);
@@ -159,7 +195,7 @@ test('pages preserve source controls and report recovery or incomplete runtime w
   for(const fields of [{error:'core-start'},{pendingRecovery:true},{enabled:true}]) {
     const state=reduce(reduce(initial,{type:'request',scope:'taskbar'}),
       {type:'host',message:taskbarMessage({revision:1,loadStatus:'loaded',...fields})});
-    assert.doesNotMatch(taskbarStatus(state),/已应用|已保存|保存成功/);
+    assert.doesNotMatch(taskbarStatus(state),/任务栏设置已应用|已保存|保存成功/);
     assert.equal(taskbarNotice(state,{hasInlineStatus:true}),null);
   }
   const unavailable=reduce(initial,{type:'unavailable',scope:'minimize'});
@@ -173,10 +209,11 @@ test('pages preserve source controls and report recovery or incomplete runtime w
 test('source defaults and direct settings routes are represented without optimistic enable',()=>{
   let state=initialState();
   assert.ok(state.taskbar);assert.ok(state.minimize);
-  assert.deepEqual([state.taskbar.enabled,state.taskbar.transparentTaskbar,state.taskbar.autoHideTaskbar],[false,true,false]);
+  assert.deepEqual([state.taskbar.enabled,state.taskbar.transparentTaskbar,state.taskbar.autoHideTaskbar,
+    state.taskbar.hideWindowsTaskbar],[false,true,false,false]);
   const reset=reduce({...state,taskbar:{...state.taskbar,enabled:true,autoHideTaskbar:true}},
     {type:'request',scope:'taskbar',key:'reset'});
-  assert.deepEqual(reset.taskbarPending,{transparentTaskbar:true,autoHideTaskbar:false,hideBehavior:'auto-hide'});
+  assert.deepEqual(reset.taskbarPending,{transparentTaskbar:true,autoHideTaskbar:false,hideWindowsTaskbar:false,hideBehavior:'auto-hide'});
   assert.equal(reset.taskbar.enabled,true,'reset preserves the confirmed enable state');
   assert.deepEqual([state.minimize.enabled,state.minimize.durationMs,state.minimize.restore,state.minimize.launch,
     state.minimize.multiMonitor,state.minimize.unhideTaskbar,state.minimize.unhideDurationMs,state.minimize.engine],
@@ -226,6 +263,7 @@ test('taskbar toggles respond immediately while confirmation and failures stay t
     assert.match(card({id:'taskbar',title:'任务栏透明化',toggle:true},state),/aria-checked="true"[^>]*data-action="taskbar-toggle" disabled/);
     assert.doesNotMatch(taskbarPage(state),/data-action="taskbar-toggle"/);
     assert.match(taskbarPage(state),/data-action="taskbar-transparent" disabled/);
+    assert.match(taskbarPage(state),/data-action="taskbar-hideWindows" disabled/);
     assert.match(taskbarPage(state),/data-action="taskbar-autoHide" disabled/);
     assert.equal(taskbarStatus(state),'');
     assert.doesNotMatch(taskbarStatus(state),/已应用|已保存/);

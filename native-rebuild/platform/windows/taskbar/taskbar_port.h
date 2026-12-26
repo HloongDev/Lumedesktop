@@ -15,6 +15,8 @@ public:
     taskbar::Error ReadVisibility(std::vector<taskbar::Visibility>&) override;
     taskbar::Error Hide(const taskbar::Visibility&) override;
     taskbar::RestoreResult RestoreVisibility(const taskbar::Visibility&) override;
+    taskbar::Error HideNative(const taskbar::Visibility&) override;
+    taskbar::RestoreResult RestoreNativeVisibility(const taskbar::Visibility&) override;
     void RepairHidden() override;
     taskbar::Error ReadClassic(std::vector<taskbar::Appearance>&) override;
     taskbar::Error MakeTransparent(const taskbar::Appearance&) override;

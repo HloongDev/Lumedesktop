@@ -212,11 +212,28 @@ taskbar::RestoreResult WindowsTaskbarPort::RestoreVisibility(const taskbar::Visi
     DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
     if (pid != original.process) return taskbar::RestoreResult::Gone;
     taskbar::Appearance current;
-    // A transient query/access failure is not proof that the original taskbar
-    // vanished. Keep its visibility journal until identity can be checked.
     if (!Identity(window, current)) return taskbar::RestoreResult::Failed;
     if (!taskbar::SameTarget(original, current)) return taskbar::RestoreResult::Gone;
     return taskbar_visibility::Restore(window, original)
+        ? taskbar::RestoreResult::Restored : taskbar::RestoreResult::Failed;
+}
+taskbar::Error WindowsTaskbarPort::HideNative(const taskbar::Visibility& original) {
+    if (!impl_->paths.allowSystemEffects) return Error::SystemEffectsDisabled;
+    if (!impl_->ownership) return Error::Busy;
+    const auto window = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(original.window));
+    if (!Current(original)) return Error::ApplyVisibility;
+    return taskbar_visibility::HideNative(window) ? Error::None : Error::ApplyVisibility;
+}
+taskbar::RestoreResult WindowsTaskbarPort::RestoreNativeVisibility(const taskbar::Visibility& original) {
+    if (!impl_->paths.allowSystemEffects || !impl_->ownership) return taskbar::RestoreResult::Failed;
+    const auto window = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(original.window));
+    if (!IsWindow(window)) return taskbar::RestoreResult::Gone;
+    DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
+    if (pid != original.process) return taskbar::RestoreResult::Gone;
+    taskbar::Appearance current;
+    if (!Identity(window, current)) return taskbar::RestoreResult::Failed;
+    if (!taskbar::SameTarget(original, current)) return taskbar::RestoreResult::Gone;
+    return taskbar_visibility::RestoreNative(window, original)
         ? taskbar::RestoreResult::Restored : taskbar::RestoreResult::Failed;
 }
 void WindowsTaskbarPort::RepairHidden() {

@@ -416,11 +416,11 @@ export function validHostMessage(m) {
     : m.page==="music"&&m.section==="desktop"?exactKeys(m,["version","type","page","section"])
     : exactKeys(m,["version","type","page"]) && ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","music","dock"].includes(m.page);
   if(m.type==='taskbar-state') {
-    return exactKeys(m,['version','type','enabled','running','transparentTaskbar','autoHideTaskbar','hideBehavior',
-      'applying','pendingRecovery','taskbars','mode','error','loadStatus','revision'],
+    return exactKeys(m,['version','type','enabled','running','transparentTaskbar','autoHideTaskbar','hideWindowsTaskbar','hideBehavior',
+      'applying','pendingRecovery','taskbars','mode','error','loadStatus','revision','nativeTaskbarHidden'],
       ['effectStatus','taskbarType','stage','hresult','registeredTaskbars','backgrounds','appliedTaskbars',
         'hideApplied','effectiveAutoHide','fullyHidden','autoHideDemand']) &&
-      ['enabled','running','transparentTaskbar','autoHideTaskbar','applying','pendingRecovery'].every(key=>typeof m[key]==='boolean') &&
+      ['enabled','running','transparentTaskbar','autoHideTaskbar','hideWindowsTaskbar','nativeTaskbarHidden','applying','pendingRecovery'].every(key=>typeof m[key]==='boolean') &&
       ['hideApplied','effectiveAutoHide','fullyHidden','autoHideDemand'].every(key=>!Object.hasOwn(m,key)||typeof m[key]==='boolean') &&
       (!Object.hasOwn(m,'effectStatus')||['inactive','initializing','applied','pending','failed'].includes(m.effectStatus)) &&
       (!Object.hasOwn(m,'taskbarType')||['unknown','classic','mixed','xaml'].includes(m.taskbarType)) &&
@@ -741,7 +741,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (action==='iconSpacing' && integerIn(value,4,24)) ||
             (action==='material' && [...materials,'none'].includes(value)))))) ||
         (kind === 'taskbar' && ((parts.length===2 && action==='reset') ||
-          (parts.length===3 && ((['enabled','transparent','autoHide'].includes(action) && typeof value==='boolean') ||
+          (parts.length===3 && ((['enabled','transparent','autoHide','hideWindows'].includes(action) && typeof value==='boolean') ||
             (action==='hideBehavior' && ['auto-hide','fully-hidden'].includes(value)))))) ||
         (kind === 'minimize' && ((parts.length===2 && action==='reset') ||
           (parts.length===3 && ((['enabled','restore','launch','multiMonitor','unhideTaskbar'].includes(action) && typeof value==='boolean') ||

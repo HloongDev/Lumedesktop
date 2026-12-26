@@ -16,6 +16,8 @@ public:
     virtual Error ReadVisibility(std::vector<Visibility>&) { return Error::Unsupported; }
     virtual Error Hide(const Visibility&) { return Error::Unsupported; }
     virtual RestoreResult RestoreVisibility(const Visibility&) { return RestoreResult::Failed; }
+    virtual Error HideNative(const Visibility&) { return Error::Unsupported; }
+    virtual RestoreResult RestoreNativeVisibility(const Visibility&) { return RestoreResult::Failed; }
     // Shows taskbars left fully hidden without a journal entry.
     virtual void RepairHidden() {}
     virtual Error ReadClassic(std::vector<Appearance>&) = 0;
@@ -60,6 +62,8 @@ private:
     bool RestoreOwned();
     bool RestoreHiding();
     bool ApplyHiding(const Preferences&);
+    bool RestoreNativeTaskbars();
+    bool ApplyNativeTaskbarHiding();
     bool ApplyVisibility(bool fullyHidden);
     bool Fail(Error);
     Preferences Effective() const;
@@ -73,7 +77,7 @@ private:
     bool acquired_ = false, transparencyAcquired_ = false;
     bool running_ = false, initialRecovery_ = false, startedCore_ = false;
     bool initialCoreRecovery_ = false;
-    bool hideApplied_ = false;
+    bool hideApplied_ = false, nativeTaskbarHidden_ = false;
     bool observingAutoHide_ = false, yieldedAutoHide_ = false;
     bool autoHideDemand_ = false;
     bool trayReveal_ = false;

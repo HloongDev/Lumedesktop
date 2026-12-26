@@ -17,7 +17,7 @@ window.chrome={webview:{
 const receive=data=>callbacks.forEach(fn=>fn({data}));
 const taskbar=(fields={})=>receive({
   version:1,type:'taskbar-state',enabled:false,running:false,transparentTaskbar:true,autoHideTaskbar:true,
-  applying:false,pendingRecovery:false,taskbars:0,mode:'classic',error:'',loadStatus:'loaded',revision:0,...fields,
+  hideWindowsTaskbar:false,nativeTaskbarHidden:false,applying:false,pendingRecovery:false,taskbars:0,mode:'classic',error:'',loadStatus:'loaded',revision:0,...fields,
 });
 const minimize=(fields={})=>receive({
   version:1,type:'minimize-state',enabled:false,running:false,durationMs:450,restore:true,launch:false,

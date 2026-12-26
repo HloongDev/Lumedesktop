@@ -56,7 +56,8 @@ void TestExactVersionedCommands() {
            ParsePageCommand(L"v1|dock|summonShortcut|4096") == PageCommand::Invalid,
            "reserved and out-of-range Dock summon shortcuts are rejected");
     for (const auto* message : {L"v1|taskbar|enabled|true",L"v1|taskbar|transparent|false",
-        L"v1|taskbar|autoHide|true",L"v1|taskbar|hideBehavior|auto-hide",L"v1|taskbar|hideBehavior|fully-hidden",L"v1|taskbar|reset",L"v1|minimize|enabled|true",
+        L"v1|taskbar|autoHide|true",L"v1|taskbar|hideBehavior|auto-hide",L"v1|taskbar|hideBehavior|fully-hidden",
+        L"v1|taskbar|hideWindows|true",L"v1|taskbar|hideWindows|false",L"v1|taskbar|reset",L"v1|minimize|enabled|true",
         L"v1|minimize|restore|false",L"v1|minimize|launch|true",L"v1|minimize|multiMonitor|false",
         L"v1|minimize|unhideTaskbar|true",L"v1|minimize|durationMs|50",L"v1|minimize|durationMs|2000",
         L"v1|minimize|unhideDurationMs|0",L"v1|minimize|unhideDurationMs|5000",
@@ -97,9 +98,14 @@ void TestExactVersionedCommands() {
     const auto hidden=lume::ui::TaskbarPreferencesForPage(ParsePageCommand(L"v1|taskbar|hideBehavior|fully-hidden"),*taskbar);
     Expect(hidden&&hidden->hideBehavior==lume::taskbar::HideBehavior::FullyHidden&&!hidden->enabled&&
            !hidden->transparentTaskbar&&!hidden->autoHideTaskbar,"hide behavior changes only its own preference");
-    const auto reset=lume::ui::TaskbarPreferencesForPage(PageCommand::TaskbarReset,*hidden);
+    const auto nativeHidden=lume::ui::TaskbarPreferencesForPage(ParsePageCommand(L"v1|taskbar|hideWindows|true"),*hidden);
+    Expect(nativeHidden&&nativeHidden->hideWindowsTaskbar&&!nativeHidden->enabled&&
+           nativeHidden->hideBehavior==lume::taskbar::HideBehavior::FullyHidden,
+           "native hide protocol changes only its independent preference");
+    const auto reset=lume::ui::TaskbarPreferencesForPage(PageCommand::TaskbarReset,*nativeHidden);
     Expect(reset&&reset->hideBehavior==lume::taskbar::HideBehavior::AutoHide&&!reset->enabled&&
-           reset->transparentTaskbar&&!reset->autoHideTaskbar,"reset enables transparency and disables auto-hide");
+           reset->transparentTaskbar&&!reset->autoHideTaskbar&&!reset->hideWindowsTaskbar,
+           "reset disables native hiding and restores transparency and auto-hide defaults");
     for (int delay = 3; delay <= 60; ++delay) {
         const auto message = L"v1|icons|delay|" + std::to_wstring(delay);
         Expect(ParsePageCommand(message) ==

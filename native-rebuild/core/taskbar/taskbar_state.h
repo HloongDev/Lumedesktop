@@ -9,11 +9,13 @@ struct Preferences {
     bool enabled = false;
     bool transparentTaskbar = true;
     bool autoHideTaskbar = false;
+    bool hideWindowsTaskbar = false;
     HideBehavior hideBehavior = HideBehavior::AutoHide;
 };
 inline bool operator==(const Preferences& a, const Preferences& b) {
     return a.enabled == b.enabled && a.transparentTaskbar == b.transparentTaskbar &&
-           a.autoHideTaskbar == b.autoHideTaskbar && a.hideBehavior == b.hideBehavior;
+           a.autoHideTaskbar == b.autoHideTaskbar && a.hideWindowsTaskbar == b.hideWindowsTaskbar &&
+           a.hideBehavior == b.hideBehavior;
 }
 enum class Mode { Unknown, Classic, Windows11X64, Windows11Arm64 };
 enum class Error {
@@ -53,9 +55,11 @@ struct Record {
     bool ownsCore = false;
     std::vector<Appearance> appearances;
     std::vector<Visibility> hiddenTaskbars;
+    std::vector<Visibility> nativeHiddenTaskbars;
 };
 inline bool HasRecovery(const Record& record) {
-    return record.ownsAutoHide || record.ownsCore || !record.appearances.empty() || !record.hiddenTaskbars.empty();
+    return record.ownsAutoHide || record.ownsCore || !record.appearances.empty() ||
+           !record.hiddenTaskbars.empty() || !record.nativeHiddenTaskbars.empty();
 }
 // A live core is not evidence that Explorer's XAML background was found or
 // changed. This evidence comes from the verified, current core's status channel.
@@ -77,5 +81,6 @@ struct Status {
     bool active = false;
     // Hiding is applied independently of transparency, including Dock demand.
     bool hideApplied = false, effectiveAutoHide = false, fullyHidden = false, autoHideDemand = false;
+    bool nativeTaskbarHidden = false;
 };
 }  // namespace lume::taskbar

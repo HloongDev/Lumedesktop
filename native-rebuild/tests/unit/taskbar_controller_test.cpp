@@ -31,7 +31,7 @@ public:
     Files* files = nullptr;
     int touches = 0, starts = 0, stops = 0, writes = 0, releases = 0, resetFailures = 0;
     bool autoHide = false, core = false, failRestore = false, failStart = false;
-    bool fullyHidden = false, failHide = false;
+    bool fullyHidden = false, failHide = false, failNativeRestore = false;
     std::vector<Visibility> visibility;
     Mode mode = Mode::Classic;
     Error acquireError = Error::None, transparencyAcquireError = Error::None;
@@ -49,6 +49,23 @@ public:
     }
     Error ReadVisibility(std::vector<Visibility>& out) override {
         out = visibility; return out.empty() ? Error::Discover : Error::None;
+    }
+    Error HideNative(const Visibility& value) override {
+        Record before;
+        Check(files && Decode(files->data.at("taskbar.json"), before), "native visibility journal readable before hide");
+        bool found = false;
+        for (const auto& original : before.nativeHiddenTaskbars) if (SameTarget(original, value)) found = true;
+        Check(found, "native visibility is durable before hiding any taskbar");
+        for (auto& window : visibility) if (SameTarget(window, value)) window.visible = false;
+        return Error::None;
+    }
+    RestoreResult RestoreNativeVisibility(const Visibility& value) override {
+        if (failNativeRestore) return RestoreResult::Failed;
+        for (auto& window : visibility) if (SameTarget(window, value)) {
+            window.visible = value.visible;
+            return RestoreResult::Restored;
+        }
+        return RestoreResult::Gone;
     }
     Error Hide(const Visibility& value) override {
         Record before;
@@ -95,6 +112,53 @@ public:
 };
 }
 int main() {
+    {
+        Files nativeFiles; RecordStore nativeStore(nativeFiles);
+        Port native; native.files = &nativeFiles; native.mode = Mode::Windows11X64;
+        Visibility visible; visible.window = 301; visible.process = 20; visible.processCreated = 30;
+        Visibility alreadyHidden = visible; alreadyHidden.window = 302; alreadyHidden.visible = false;
+        native.visibility = {visible, alreadyHidden};
+        Controller c(nativeStore, "taskbar.json", native);
+        Preferences p; p.hideWindowsTaskbar = true; p.transparentTaskbar = true;
+        Check(c.Apply(p) && !c.Journal().preferences.transparentTaskbar && native.starts == 0 &&
+              c.Snapshot().nativeTaskbarHidden,
+              "native hiding disables conflicting transparency, skips core start, and reports hidden state");
+        Check(native.visibility[0].visible == false && native.visibility[1].visible == false &&
+              c.Journal().nativeHiddenTaskbars.size() == 1 && c.Journal().nativeHiddenTaskbars[0].window == visible.window,
+              "only a taskbar actually visible before Lume hides it is journaled");
+        Visibility restarted = visible; restarted.window = 303; restarted.processCreated = 31;
+        native.visibility = {restarted};
+        Check(c.Tick() && !native.visibility[0].visible && c.Journal().nativeHiddenTaskbars.size() == 1 &&
+              c.Journal().nativeHiddenTaskbars[0].window == restarted.window,
+              "Explorer restart with a same-sized taskbar set journals and hides the new HWND");
+        p.hideWindowsTaskbar = false;
+        Check(c.Apply(p) && native.visibility[0].visible && c.Journal().nativeHiddenTaskbars.empty(),
+              "disabling native hiding restores the new Explorer taskbar and clears ownership");
+        Check(c.Shutdown(), "native-only taskbar session shuts down cleanly");
+    }
+    {
+        Files failureFiles; RecordStore failureStore(failureFiles);
+        Port failure; failure.files = &failureFiles; failure.mode = Mode::Windows11X64;
+        Visibility primary; primary.window = 311; primary.process = 21; primary.processCreated = 31;
+        failure.visibility = {primary};
+        Controller c(failureStore, "taskbar.json", failure);
+        Preferences on; on.hideWindowsTaskbar = true;
+        Check(c.Apply(on) && !failure.visibility[0].visible, "native hiding applies before restore failure");
+        failure.failNativeRestore = true;
+        Preferences off = on; off.hideWindowsTaskbar = false;
+        Check(!c.Apply(off) && c.Snapshot().pendingRecovery && c.Snapshot().error == Error::Recovery &&
+              c.Snapshot().preferences == off && c.Journal().nativeHiddenTaskbars.size() == 1 &&
+              !failure.visibility[0].visible,
+              "toggle off persists the choice and retains journal when native restore fails");
+        failure.failNativeRestore = false;
+        Check(c.Tick() && failure.visibility[0].visible && c.Journal().nativeHiddenTaskbars.empty() &&
+              !c.Snapshot().pendingRecovery,
+              "retry clears native recovery after the taskbar becomes visible");
+        Check(c.Apply(on) && !failure.visibility[0].visible, "native hiding reapplies for exit recovery test");
+        Check(c.Shutdown() && failure.visibility[0].visible && c.Journal().nativeHiddenTaskbars.empty() &&
+              !HasRecovery(c.Journal()) && c.Journal().preferences.hideWindowsTaskbar,
+              "shutdown restores native visibility, clears recovery and keeps the saved preference");
+    }
     {
         Files hiddenFiles; RecordStore hiddenStore(hiddenFiles);
         Port hidden; hidden.files = &hiddenFiles; hidden.mode = Mode::Windows11X64;

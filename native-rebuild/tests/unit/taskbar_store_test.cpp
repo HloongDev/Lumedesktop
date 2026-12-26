@@ -47,8 +47,11 @@ int main() {
           decoded.preferences.autoHideTaskbar, "journal exact roundtrip preserves saved auto-hide on");
     auto legacy = nlohmann::json::parse(text);
     legacy["version"] = 1; legacy.erase("hideBehavior"); legacy.erase("hiddenTaskbars");
+    legacy.erase("hideWindowsTaskbar"); legacy.erase("nativeHiddenTaskbars");
     Check(Decode(legacy.dump(), decoded) && decoded.preferences.hideBehavior == HideBehavior::AutoHide &&
-          decoded.hiddenTaskbars.empty() && decoded.ownsAutoHide, "version 1 migrates without losing recovery or changing hiding behavior");
+          decoded.hiddenTaskbars.empty() && !decoded.preferences.hideWindowsTaskbar &&
+          decoded.nativeHiddenTaskbars.empty() && decoded.ownsAutoHide,
+          "version 1 migrates without losing recovery or changing hiding behavior");
     source.preferences.hideBehavior = HideBehavior::FullyHidden;
     Visibility hidden; hidden.window = 77; hidden.process = 22; hidden.processCreated = 9876543210ULL;
     hidden.extendedStyle = 0x800a0; hidden.alpha = 177; hidden.layeredFlags = 3; hidden.colorKey = 123; hidden.visible = false;
@@ -57,6 +60,17 @@ int main() {
           decoded.hiddenTaskbars[0].processCreated == hidden.processCreated && decoded.hiddenTaskbars[0].alpha == 177 &&
           !decoded.hiddenTaskbars[0].visible && decoded.preferences.hideBehavior == HideBehavior::FullyHidden,
           "full-hide behavior and original visibility survive durable roundtrip");
+    Visibility nativeHidden = hidden; nativeHidden.window = 78; nativeHidden.visible = true;
+    source.preferences.hideWindowsTaskbar = true;
+    source.nativeHiddenTaskbars = {nativeHidden};
+    Check(Encode(source, text) && Decode(text, decoded) && decoded.preferences.hideWindowsTaskbar &&
+          decoded.nativeHiddenTaskbars.size() == 1 && decoded.nativeHiddenTaskbars[0].window == nativeHidden.window &&
+          decoded.nativeHiddenTaskbars[0].visible,
+          "native hide preference and original HWND visibility survive version 3 journal roundtrip");
+    auto version2 = nlohmann::json::parse(text);
+    version2["version"] = 2; version2.erase("hideWindowsTaskbar"); version2.erase("nativeHiddenTaskbars");
+    Check(Decode(version2.dump(), decoded) && !decoded.preferences.hideWindowsTaskbar &&
+          decoded.nativeHiddenTaskbars.empty(), "version 2 migrates with native hiding disabled by default");
     for (const auto& invalidBehavior : {nlohmann::json(true), nlohmann::json("hidden")}) {
         auto bad = nlohmann::json::parse(text); bad["hideBehavior"] = invalidBehavior;
         Check(!Decode(bad.dump(), decoded), "invalid hide behavior rejected");

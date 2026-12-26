@@ -64,7 +64,9 @@ struct TaskbarSession::Impl {
         const auto text = nlohmann::json{
             {"version", 1}, {"type", "taskbar-state"}, {"enabled", p.enabled},
             {"transparentTaskbar", p.transparentTaskbar}, {"autoHideTaskbar", p.autoHideTaskbar},
+            {"hideWindowsTaskbar", p.hideWindowsTaskbar},
             {"hideBehavior", p.hideBehavior == taskbar::HideBehavior::FullyHidden ? "fully-hidden" : "auto-hide"},
+            {"nativeTaskbarHidden", status.state.nativeTaskbarHidden},
             {"running", status.state.running}, {"applying", status.applying},
             {"pendingRecovery", status.state.pendingRecovery}, {"taskbars", status.state.taskbars},
             {"hideApplied", status.state.hideApplied}, {"effectiveAutoHide", status.state.effectiveAutoHide},
@@ -100,6 +102,7 @@ struct TaskbarSession::Impl {
         // Respect both committed runtime state and a newly accepted hide edit,
         // including an independent Dock demand before the worker applies it.
         return stopped || status.applying || state.fullyHidden || state.effectiveAutoHide || state.autoHideDemand ||
+            state.nativeTaskbarHidden || state.preferences.hideWindowsTaskbar || requested.hideWindowsTaskbar ||
             (requested.enabled && requested.autoHideTaskbar);
     }
     void StopRecovery() {

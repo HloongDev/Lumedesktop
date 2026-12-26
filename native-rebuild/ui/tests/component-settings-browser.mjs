@@ -21,7 +21,7 @@ export const components=[
   {scope:'performance',controls:['performance-material']},
   {scope:'organizer',controls:['organizer-material']},
   {scope:'icons',controls:['icons-autoHide','icons-delay','icons-restoreOnInput']},
-  {scope:'taskbar',controls:['taskbar-transparent','taskbar-autoHide']},
+  {scope:'taskbar',controls:['taskbar-transparent','taskbar-hideWindows','taskbar-autoHide']},
   {scope:'minimize',controls:['minimize-durationMs','minimize-restore','minimize-launch',
     'minimize-multiMonitor','minimize-unhideTaskbar','minimize-unhideDurationMs','minimize-engine']},
 ];
@@ -45,7 +45,8 @@ function componentMessage(scope,enabled,{error='',applied=false}={}) {
   if(scope==='taskbar')return {version:1,type:'taskbar-state',...preferences,error,loadStatus:'loaded',revision:0,
     effectStatus:enabled?(error?'failed':'applied'):'inactive',
     registeredTaskbars:enabled?1:0,backgrounds:enabled?1:0,appliedTaskbars:enabled&&!error?1:0,
-    hideApplied:false,effectiveAutoHide:false,fullyHidden:false};
+    hideApplied:false,effectiveAutoHide:false,fullyHidden:false,
+    hideWindowsTaskbar:preferences.hideWindowsTaskbar===true,nativeTaskbarHidden:preferences.hideWindowsTaskbar===true};
   if(scope==='icons')return {...common,type:'icons-state',...preferences,desktops:preferences.running?1:0};
   if(scope==='minimize')return {...common,type:'minimize-state',...preferences,
     x64:preferences.running,x86:false,hosts:preferences.running?1:0,hooks:preferences.running?2:0,

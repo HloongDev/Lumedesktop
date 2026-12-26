@@ -62,8 +62,8 @@ function eventDetails(message) {
 
 const healthFields = {
   "dock-state": ["enabled", "running", "pinned", "added", "visibleItems", "layersVisible", "materialStatus", "loadStatus", "error"],
-  "taskbar-state": ["enabled", "running", "transparentTaskbar", "autoHideTaskbar", "applying", "pendingRecovery", "taskbars", "mode", "error", "loadStatus",
-    "effectStatus", "taskbarType", "stage", "hresult", "registeredTaskbars", "backgrounds", "appliedTaskbars", "hideApplied", "effectiveAutoHide", "fullyHidden", "autoHideDemand"],
+  "taskbar-state": ["enabled", "running", "transparentTaskbar", "autoHideTaskbar", "hideWindowsTaskbar", "applying", "pendingRecovery", "taskbars", "mode", "error", "loadStatus",
+    "effectStatus", "taskbarType", "stage", "hresult", "registeredTaskbars", "backgrounds", "appliedTaskbars", "hideApplied", "effectiveAutoHide", "fullyHidden", "autoHideDemand", "nativeTaskbarHidden"],
   "wallpaper-state": ["status", "loadStatus", "catalogStatus", "catalogError", "playerAvailable", "pauseFullscreen"],
   "icons-state": ["enabled", "running", "desktops", "autoHidden", "pendingRestores", "loadStatus", "error"],
   "organizer-state": ["enabled", "running", "count", "mode", "layout", "loadStatus", "error"],

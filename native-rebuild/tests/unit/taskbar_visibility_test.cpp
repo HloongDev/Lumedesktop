@@ -101,6 +101,29 @@ int main() {
         Check(IsWindowVisible(window) && !(GetWindowLongPtrW(window, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TRANSPARENT)), "visible and opaque again");
         DestroyWindow(window);
     }
+    {
+        const HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"Native taskbar visibility fixture", WS_POPUP,
+            -30000, -30000, 160, 40, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Check(window != nullptr, "native visibility fixture created");
+        ShowWindow(window, SW_SHOWNA);
+        const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        lume::taskbar::Visibility original;
+        Check(taskbar_visibility::Capture(window, original) && original.visible, "capture native-visible original");
+        Check(taskbar_visibility::HideNative(window) && !IsWindowVisible(window), "native hiding makes taskbar invisible");
+        Check(GetWindowLongPtrW(window, GWL_EXSTYLE) == style, "native hiding preserves window styles");
+        Check(taskbar_visibility::HideNative(window), "native hiding is idempotent");
+        Check(taskbar_visibility::RestoreNative(window, original) && IsWindowVisible(window),
+              "native restore shows the taskbar and verifies visibility");
+        Check(GetWindowLongPtrW(window, GWL_EXSTYLE) == style, "native restore preserves window styles");
+        ShowWindow(window, SW_HIDE);
+        Check(taskbar_visibility::Capture(window, original) && !original.visible, "capture initially hidden original");
+        Check(taskbar_visibility::HideNative(window) && !IsWindowVisible(window), "initially hidden taskbar stays hidden");
+        Check(taskbar_visibility::RestoreNative(window, original) && !IsWindowVisible(window),
+              "native restore preserves an originally hidden window");
+        DestroyWindow(window);
+    }
+    Check(!taskbar_visibility::HideNative(nullptr) && !taskbar_visibility::RestoreNative(nullptr, {}),
+          "invalid native visibility target rejected");
     Check(!taskbar_visibility::Hide(nullptr), "invalid target rejected");
     std::cout << "taskbar visibility passed; Explorer untouched\n";
 }
