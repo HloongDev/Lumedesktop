@@ -140,7 +140,11 @@ test('native taskbar hiding has an independent default-off switch and truthful c
   state=reduce(state,{type:'host',message:taskbarMessage({revision:2,loadStatus:'loaded',running:false,hideWindowsTaskbar:false,
     nativeTaskbarHidden:false,transparentTaskbar:false})});
   assert.equal(state.taskbarStatus,'applied');
-  assert.doesNotMatch(taskbarStatus(state),/Windows 任务栏已隐藏/);
+  assert.doesNotMatch(taskbarStatus(state),/Windows 任务栏已隐藏|自动隐藏已应用/);
+  assert.match(taskbarStatus(state),/原任务栏设置已恢复/);
+  const noHideError=reduce(initialState(),{type:'host',message:taskbarMessage({revision:3,loadStatus:'loaded',
+    enabled:true,running:false,error:'core-start',autoHideTaskbar:false,hideWindowsTaskbar:false})});
+  assert.doesNotMatch(taskbarStatus(noHideError),/隐藏已应用/);
   assert.equal(validHostMessage(taskbarMessage({hideWindowsTaskbar:1})),false);
   assert.equal(validHostMessage(taskbarMessage({nativeTaskbarHidden:1})),false);
 });

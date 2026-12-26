@@ -372,6 +372,7 @@ bool Controller::Shutdown(std::optional<Preferences> pending) {
     // start a core, or apply effects while shutting down.
     bool saved = true;
     Error saveError = Error::None;
+    if (pending && pending->hideWindowsTaskbar) pending->transparentTaskbar = false;
     if (pending && !(record_.preferences == *pending)) {
         saved = (acquired_ || Acquire(false));
         if (saved) { auto next = record_; next.preferences = *pending; saved = Save(std::move(next)); }

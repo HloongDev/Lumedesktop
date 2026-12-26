@@ -41,7 +41,8 @@ export function taskbarStatus(state) {
   let message=messages[state.taskbarError] || '';
   const autoHideRequested=(state.taskbar.enabled && state.taskbar.autoHideTaskbar) || state.taskbar.autoHideDemand;
   const hiding=autoHideRequested || state.taskbar.hideWindowsTaskbar;
-  const hideApplied=(!autoHideRequested || (state.taskbar.hideApplied && state.taskbar.effectiveAutoHide)) &&
+  const hideApplied=hiding &&
+    (!autoHideRequested || (state.taskbar.hideApplied && state.taskbar.effectiveAutoHide)) &&
     (!state.taskbar.hideWindowsTaskbar || state.taskbar.nativeTaskbarHidden);
   const hideMessage=state.taskbar.hideWindowsTaskbar?t('Windows 任务栏已隐藏','Windows taskbar is hidden'):
     state.taskbar.fullyHidden?t('任务栏完全隐藏已应用','Complete taskbar hiding is applied'):

@@ -60,9 +60,13 @@ jobs:
             'lume-diagnostic-operations-test.exe'
           )
           foreach ($t in $tests) {
-            $exe = Join-Path $bin $t
-            Write-Host "=== Running $t ==="
-            & $exe
+            $match = Get-ChildItem -Path $bin -Recurse -Filter $t -File | Select-Object -First 1
+            if (-not $match) {
+              Write-Error "Test binary not found under $bin`: $t"
+              exit 1
+            }
+            Write-Host "=== Running $($match.FullName) ==="
+            & $match.FullName
             if ($LASTEXITCODE -ne 0) {
               Write-Error "$t failed with exit code $LASTEXITCODE"
               exit $LASTEXITCODE
