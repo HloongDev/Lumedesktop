@@ -59,18 +59,24 @@ jobs:
             'lume-page_bridge-test.exe',
             'lume-diagnostic-operations-test.exe'
           )
+          $failed = @()
           foreach ($t in $tests) {
             $match = Get-ChildItem -Path $bin -Recurse -Filter $t -File | Select-Object -First 1
             if (-not $match) {
-              Write-Error "Test binary not found under $bin`: $t"
-              exit 1
+              Write-Host "::error::Test binary not found under $bin`: $t"
+              $failed += $t
+              continue
             }
             Write-Host "=== Running $($match.FullName) ==="
             & $match.FullName
             if ($LASTEXITCODE -ne 0) {
-              Write-Error "$t failed with exit code $LASTEXITCODE"
-              exit $LASTEXITCODE
+              Write-Host "::error::$t failed with exit code $LASTEXITCODE"
+              $failed += $t
             }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Error "Failed tests: $($failed -join ', ')"
+            exit 1
           }
 
       - name: Run UI unit tests

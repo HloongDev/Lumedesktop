@@ -47,8 +47,11 @@ int main() {
           decoded.preferences.autoHideTaskbar, "journal exact roundtrip preserves saved auto-hide on");
     auto legacy = nlohmann::json::parse(text);
     legacy["version"] = 1; legacy.erase("hideBehavior"); legacy.erase("hiddenTaskbars");
+    legacy.erase("hideWindowsTaskbar"); legacy.erase("nativeHiddenTaskbars");
     Check(Decode(legacy.dump(), decoded) && decoded.preferences.hideBehavior == HideBehavior::AutoHide &&
-          decoded.hiddenTaskbars.empty() && decoded.ownsAutoHide, "version 1 migrates without losing recovery or changing hiding behavior");
+          decoded.hiddenTaskbars.empty() && !decoded.preferences.hideWindowsTaskbar &&
+          decoded.nativeHiddenTaskbars.empty() && decoded.ownsAutoHide,
+          "version 1 migrates without losing recovery or changing hiding behavior");
     source.preferences.hideBehavior = HideBehavior::FullyHidden;
     Visibility hidden; hidden.window = 77; hidden.process = 22; hidden.processCreated = 9876543210ULL;
     hidden.extendedStyle = 0x800a0; hidden.alpha = 177; hidden.layeredFlags = 3; hidden.colorKey = 123; hidden.visible = false;
