@@ -268,6 +268,22 @@ int main() {
     Check(WithPump([&] { return runtime.Stop(); }) && IsWindowVisible(list),
           "later shutdown retries retained recovery target");
     Report("disabled_after_stalled_restore",Resources());
+    // 启动时桌面线程尚未泵消息：隐藏请求在 200ms 内无法确认，
+    // 但服务应保持运行并在桌面响应后继续重试，而不是退出。
+    Check(runtime.Start(preferences, callbacks) &&
+          runtime.Snapshot().running && runtime.Snapshot().desktops == 1 &&
+          runtime.Snapshot().error == DesktopIconsError::Visibility &&
+          runtime.Snapshot().scheduled,
+          "startup visibility timeout keeps worker alive and retries");
+    Check(PumpUntil([&] {
+        const auto state = runtime.Snapshot();
+        return state.running && state.desktops == 1 && state.inputDevices == 2 &&
+               state.eventHooks == 1 && state.error == DesktopIconsError::None &&
+               !state.scheduled && !IsWindowVisible(list);
+    }), "startup visibility timeout recovers once desktop responds");
+    Check(WithPump([&] { return runtime.Stop(); }) && IsWindowVisible(list) &&
+          DesktopIconsRuntime::ActiveWorkers() == 0 && RawDevicesFor() == 0,
+          "recovered startup hides and restores private desktop cleanly");
     const auto recreateAndRecover = [&] {
         Check(WithPump([&] { return runtime.Start(preferences, callbacks); }), "start before desktop recreation");
         {

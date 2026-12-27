@@ -338,7 +338,12 @@ struct DesktopIconsRuntime::Impl {
             window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"", WS_POPUP,
                                       0, 0, 0, 0, nullptr, nullptr, wc.hInstance, this);
             if (!window) throw DesktopIconsError::Startup;
-            if (!AcquireInput() || !Rescan()) throw error;
+            if (!AcquireInput()) throw error;
+            if (!Rescan()) {
+                // 启动时桌面可能尚未就绪：保留工作线程，按 rescanDue 周期重试，避免一次瞬时失败就永久退出。
+                rescanError = error;
+                rescanDue = GetTickCount64() + 1000;
+            }
             if (persistEnable && !Save(preferences)) throw DesktopIconsError::Save;
             running = true; Refresh();
             ready.set_value(true); signalled = true;
