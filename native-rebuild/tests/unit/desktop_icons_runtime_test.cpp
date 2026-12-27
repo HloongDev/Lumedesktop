@@ -256,11 +256,21 @@ int main() {
     prior.dwFlags = RIDEV_REMOVE; prior.hwndTarget = nullptr;
     Check(RegisterRawInputDevices(&prior, 1, sizeof(prior)), "release fixture input ownership");
     Report("disabled_after_input_conflict",Resources());
+    // 第一次 Stop 在桌面短暂无响应后恢复响应时，应通过内部重试直接还原。
+    Check(WithPump([&] { return runtime.Start(preferences, callbacks); }), "start before delayed desktop recovery");
+    auto delayedStop = std::async(std::launch::async, [&] { return runtime.Stop(); });
+    Sleep(350);
+    Check(PumpUntil([&] {
+        return delayedStop.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
+    }, 3000) && delayedStop.get() && IsWindowVisible(list),
+          "first stop retries until desktop responds");
+    Check(DesktopIconsRuntime::ActiveWorkers() == 0 && RawDevicesFor() == 0,
+          "delayed recovery releases input hooks and worker");
     Check(WithPump([&] { return runtime.Start(preferences, callbacks); }), "start before stalled desktop shutdown");
     auto stalledStop = std::async(std::launch::async, [&] { return runtime.Stop(); });
     // Hold only this test window's owning thread. A queued ShowWindowAsync must
     // not be reported as a successful restoration until this thread pumps again.
-    Sleep(650);
+    Sleep(1500);
     Check(stalledStop.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready &&
           !stalledStop.get(), "unresponsive target reports incomplete restoration");
     Check(DesktopIconsRuntime::ActiveWorkers() == 0 && RawDevicesFor() == 0,
@@ -334,6 +344,22 @@ int main() {
     }
     Check(WithinBaseline(finalResources,recoveryBaseline),
           "repeated start, rescan and stop return process resources to the matched baseline");
+    // 启动时桌面已经隐藏且持久化状态为手动隐藏：退出时仍必须恢复图标。
+    preferences.manuallyHidden = true;
+    ShowWindow(list, SW_HIDE);
+    Check(WithPump([&] { return runtime.Start(preferences, callbacks); }) &&
+          !IsWindowVisible(list), "already hidden desktop keeps manual hidden state on start");
+    Check(WithPump([&] { return runtime.Stop(); }) && IsWindowVisible(list),
+          "already hidden desktop is restored on stop");
+    // 没有手动隐藏偏好时，外部隐藏的桌面不能被误认领并强行显示。
+    auto externalHidden = preferences;
+    externalHidden.manuallyHidden = false;
+    ShowWindow(list, SW_HIDE);
+    Check(WithPump([&] { return runtime.Start(externalHidden, callbacks); }),
+          "start with externally hidden desktop and no manual preference");
+    Check(WithPump([&] { return runtime.Stop(); }) && !IsWindowVisible(list),
+          "externally hidden desktop stays untouched without manual preference");
+    ShowWindow(list, SW_SHOWNA);
     preferences.manuallyHidden = false;
     Check(WithPump([&] { return runtime.Start(preferences, callbacks); }), "restart after conflict disappears");
     DestroyWindow(shell);

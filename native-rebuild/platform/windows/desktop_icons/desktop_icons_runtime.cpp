@@ -196,8 +196,16 @@ struct DesktopIconsRuntime::Impl {
         desktops = std::move(next);
         if ((different || (hooks.empty() && !desktops.empty())) && !WatchTargets()) return false;
         for (auto& desktop : desktops) {
+            const auto observation = ObserveDesktopIcons(desktop.target);
+            // 持久化了手动隐藏且目标在启动前已经隐藏：也视为已接管，
+            // 否则 touched 保持 false，退出时 Restore 会直接跳过。
+            if (!desktop.touched && desktop.policy.Settings().enabled &&
+                desktop.policy.Settings().manuallyHidden &&
+                observation.available && !observation.visible) {
+                desktop.touched = true;
+            }
             // Only apply a persisted manual state when the target is first attached.
-            if (!desktop.touched && !Apply(desktop, desktop.policy.Attached(ObserveDesktopIcons(desktop.target))))
+            if (!desktop.touched && !Apply(desktop, desktop.policy.Attached(observation)))
                 return false;
         }
         Refresh();
@@ -436,21 +444,22 @@ struct DesktopIconsRuntime::Impl {
         return result.get();
     }
     bool Stop() {
-        const bool joining = worker.joinable();
         if (cancel) SetEvent(cancel);
         const DWORD id = threadId.load();
         if (id) CoCancelCall(id, 0);
         if (worker.joinable()) worker.join();
         if (cancel) { CloseHandle(cancel); cancel = nullptr; }
         if (wake) { CloseHandle(wake); wake = nullptr; }
-        // The first Stop reports its actual failure. A later call rechecks the
-        // same target identities, rather than forgetting recovery after join.
-        if (!joining && !pendingRestores.empty()) {
-            pendingRestores.erase(std::remove_if(pendingRestores.begin(), pendingRestores.end(),
-                [](const auto& target) {
-                    return !ValidDesktopIconsTarget(target) ||
-                        SetDesktopIconsVisible(target, true) == DesktopVisibilityResult::Applied;
-                }), pendingRestores.end());
+        // 退出时桌面可能短暂忙碌：在有限时间内重试尚未完成的恢复，避免只等一次 200ms。
+        if (!pendingRestores.empty()) {
+            for (unsigned attempt = 0; attempt < 3 && !pendingRestores.empty(); ++attempt) {
+                pendingRestores.erase(std::remove_if(pendingRestores.begin(), pendingRestores.end(),
+                    [](const auto& target) {
+                        return !ValidDesktopIconsTarget(target) ||
+                            SetDesktopIconsVisible(target, true) == DesktopVisibilityResult::Applied;
+                    }), pendingRestores.end());
+                if (!pendingRestores.empty() && attempt + 1 < 3) Sleep(50);
+            }
             restoreOk = pendingRestores.empty();
             if (restoreOk && error == DesktopIconsError::Rollback) error = DesktopIconsError::None;
             Publish();
