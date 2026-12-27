@@ -2,6 +2,7 @@
 #include "apps/shell/resource_snapshot.h"
 #include "apps/shell/self_check.h"
 #include "apps/shell/wallpaper_resource_history.h"
+#include "platform/windows/desktop_host.h"
 #include "platform/windows/diagnostics/runtime_log.h"
 #include "platform/windows/text_util.h"
 
@@ -359,7 +360,7 @@ Json ShellEnvironment() {
     result["secondaryTaskbars"] = 0;
     for (HWND window = nullptr; (window = FindWindowExW(nullptr, window, L"Shell_SecondaryTrayWnd", nullptr));)
         result["secondaryTaskbars"] = result["secondaryTaskbars"].get<int>() + 1;
-    result["progman"] = FindWindowW(L"Progman", nullptr) != nullptr;
+    result["progman"] = lume::platform::windows::FindTopLevelByClass(L"Progman") != nullptr;
     DWORD explorer = 0;
     if (tray) GetWindowThreadProcessId(tray, &explorer);
     result["explorerPid"] = explorer;

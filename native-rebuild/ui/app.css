@@ -100,7 +100,9 @@ svg {
 .module-tab {
   position: relative;
   z-index: 1;
-  flex: 1 1 0;
+  /* Never shrink below the label: "Official wallpapers" is wider than the
+     92px minimum and used to spill out of the selected highlight (#152). */
+  flex: 1 0 auto;
   min-width: 92px;
   height: 36px;
   padding: 0 18px;

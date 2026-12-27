@@ -394,7 +394,16 @@ struct NativeWidgetWindow::State {
             case WM_CANCELMODE:
                 s->moveAnchored=false;s->ClearSnapGuides();s->Paint();
                 break;
-            case WM_CONTEXTMENU:{POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};if(pt.x==-1&&pt.y==-1)GetCursorPos(&pt);s->Menu(pt);return 0;}
+            case WM_CONTEXTMENU:
+                // A locked widget passes clicks through and must not open its
+                // menu; unlock it from the settings page (#174).
+                if(!s->prefs.locked){POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};if(pt.x==-1&&pt.y==-1)GetCursorPos(&pt);s->Menu(pt);}
+                return 0;
+            case WM_SYSCOMMAND:
+                // Alt+F4 on the desktop must not close a Lume widget (#163).
+                // WM_CLOSE itself still closes it, for the menu and shutdown.
+                if((w&0xFFF0)==SC_CLOSE)return 0;
+                break;
             case WM_SIZE:
                 s->hitDirty=true;
                 if(!s->configuring)s->Paint();

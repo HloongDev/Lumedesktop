@@ -72,11 +72,15 @@ function createFacade({ providers, mediaUrl, store }) {
         const key = stableId(id, song.id);
         remember(stateOf(id).songs, key, song, 4096);
         const artists = list(song.artists).map(artist => text(artist.name)).filter(Boolean).join(', ');
+        // Once the account like state is warmed the host marks each song's
+        // like flag; the UI whitelist accepts it (issue #51).
+        const liked = stateOf(id).liked ? stateOf(id).liked.has(String(provider.library?.getSongLikeId?.(song) ?? song.id)) : undefined;
         return { id: key, title: pageText(song.name), artist: pageText(artists),
             album: pageText(song.album?.name), artwork: image(song.album?.coverUrl),
             duration: Math.max(0, Math.min(604800, Number(song.durationMs) / 1000 || 0)), source: `online:${key}`,
             vipRequired: song.sourceRef.providerData?.lumeVipRequired === true || Number(song.fee) === 1 || Number(song.fee) === 4,
-            ...(song.sourceRef.providerData?.lumeMembershipBadge ? { membershipBadge: song.sourceRef.providerData.lumeMembershipBadge } : {}) };
+            ...(song.sourceRef.providerData?.lumeMembershipBadge ? { membershipBadge: song.sourceRef.providerData.lumeMembershipBadge } : {}),
+            ...(liked === undefined ? {} : { liked }) };
     };
     const keepCollection = (id, raw) => {
         if (requestCancelled()) fail('cancelled');
@@ -89,9 +93,11 @@ function createFacade({ providers, mediaUrl, store }) {
         // Public recommendations must not overwrite private routing of a list the account owns.
         remember(map, key, existing?.isOwned && !collection.isOwned ? existing : collection, 1024);
         stateOf(id).collectionsDirty = true;
+        const trackCount = Number(collection.trackCount);
         return { id: key, providerId: id, type: collection.type === 'album' ? 'album' : 'playlist', title: pageText(collection.name),
             artwork: image(collection.coverUrl), owned: collection.isOwned === true,
             description: pageText(collection.description || collection.creator?.nickname, 2000),
+            ...(Number.isFinite(trackCount) && trackCount >= 0 ? { trackCount } : {}),
             ...(id === 'qq' && collection.isOwned === true && collection.isLiked ? { isLiked: true } : {}) };
     };
     const saveCollections = id => {

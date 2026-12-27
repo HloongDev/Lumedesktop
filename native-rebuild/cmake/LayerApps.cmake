@@ -3,6 +3,9 @@
 # layer any of its sources belong to.
 
 add_executable(LumeLauncher WIN32 apps/launcher/main.cpp platform/windows/lume_app.rc)
+# The launcher forwards the command line and reports a missing shell with a
+# message box (issue #74).
+target_link_libraries(LumeLauncher PRIVATE shell32 user32)
 
 add_executable(LumeShell WIN32 apps/shell/main.cpp platform/windows/lume_app.rc)
 

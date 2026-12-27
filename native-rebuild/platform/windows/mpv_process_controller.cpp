@@ -1,5 +1,6 @@
 #include "platform/windows/mpv_process_controller.h"
 #include "platform/windows/display_monitors.h"
+#include "platform/windows/desktop_host.h"
 #include "platform/windows/text_util.h"
 #include "platform/windows/diagnostics/runtime_log.h"
 
@@ -196,7 +197,10 @@ struct DesktopParent {
 
 DesktopParent FindDesktopParent(bool refresh = false) {
     DesktopParent result;
-    const auto progman = FindWindowW(L"Progman", nullptr);
+    // Resolve the desktop host by class name: on Windows 11 26H2 (build 26300)
+    // Explorer registers Progman in the local atom range and FindWindowW
+    // returns 0, which silently disabled the wallpaper mount as well.
+    const auto progman = FindDesktopHostWindow();
     if (!progman) return result;
     const auto spawn = [&] {
         DWORD_PTR reply = 0;
@@ -206,19 +210,20 @@ DesktopParent FindDesktopParent(bool refresh = false) {
     if (refresh) spawn();
     const auto discover = [&] {
         result = {};
-        result.shellView = FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr);
+        // Class-name lookups (not FindWindowExW) for the same local-atom reason.
+        result.shellView = FindDesktopIconViewWindow(progman);
         EnumWindows([](HWND top, LPARAM context) -> BOOL {
             auto& target = *reinterpret_cast<DesktopParent*>(context);
-            const auto view = FindWindowExW(top, nullptr, L"SHELLDLL_DefView", nullptr);
+            const auto view = FindDesktopIconViewWindow(top);
             if (view) {
                 target.shellView = view;
-                target.worker = FindWindowExW(nullptr, top, L"WorkerW", nullptr);
+                target.worker = FindTopLevelByClassAfter(top, L"WorkerW");
             }
             return TRUE;
         }, reinterpret_cast<LPARAM>(&result));
         if ((GetWindowLongPtrW(progman, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0 &&
             result.shellView) {
-            const auto worker = FindWindowExW(progman, nullptr, L"WorkerW", nullptr);
+            const auto worker = FindChildByClass(progman, L"WorkerW");
             if (worker) {
                 result.worker = worker;
                 result.parent = progman;

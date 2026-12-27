@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include "platform/windows/desktop_host.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include <cwchar>
@@ -29,7 +30,9 @@ inline bool NotificationSink(HWND window) {
 // A window of this process may stand in for the host: isolated tests have no
 // Explorer of their own.
 inline bool HostsDesktopIcons(HWND window) {
-    if (!FindWindowExW(window, nullptr, L"SHELLDLL_DefView", nullptr) || NotificationSink(window)) return false;
+    // Class-name comparison: FindWindowExW cannot match a SHELLDLL_DefView
+    // registered in the local atom range (Windows 11 26H2, build 26300).
+    if (!lume::platform::windows::HasDesktopIconView(window) || NotificationSink(window)) return false;
     DWORD pid = 0, shell = 0;
     GetWindowThreadProcessId(window, &pid);
     if (pid == GetCurrentProcessId()) return true;
@@ -382,8 +385,11 @@ inline void Place(HWND window, bool show, bool raise) {
     HWND ceiling = ApplicationCeiling(host);
     if(selectedWidget && selectedWidget!=window && IsWindowVisible(selectedWidget) &&
        BandOf(selectedWidget)==BandOf(window) && (!ceiling || !Above(selectedWidget,ceiling)))ceiling=selectedWidget;
-    // Show Desktop raises Explorer above still-visible application windows.
-    // Those covered windows are no longer a ceiling until an app is restored.
+    // Show Desktop (Win+D, taskbar corner) raises Explorer above still-visible
+    // application windows. Those covered windows are no longer a ceiling until
+    // an app is restored, even while another shell surface (tray overflow,
+    // Alt+Tab) holds the foreground. Otherwise leaving the desktop foreground
+    // would insert desktop components below the raised host.
     if (DesktopForeground(host) && Above(host, ceiling)) ceiling = nullptr;
     if (!host) { RequestPlacement(window, HWND_BOTTOM, flags, nullptr); KeepOwnedGlassBelow(window); return; }
     if (AtBottom(window)) {
@@ -490,6 +496,76 @@ inline void RequestAllImpl(bool immediate, HWND (WINAPI* foreground)()) {
 } // namespace detail
 inline void RequestAll(bool immediate) { detail::RequestAllImpl(immediate, &GetForegroundWindow); }
 
+// Taskbar clicks, the tray overflow and the Alt+Tab switcher belong to the
+// desktop interaction. While one of them holds the foreground the desktop host
+// is still the reference for placement; treating them as an application would
+// drop components behind a raised host (and make the shell appear to flicker).
+inline bool ShellSurface(HWND window) {
+    if (!window) return false;
+    const HWND root = GetAncestor(window, GA_ROOT);
+    if (!root) return false;
+    wchar_t name[48]{};
+    if (!GetClassNameW(root, name, 48)) return false;
+    const bool taskbar = !wcscmp(name, L"Shell_TrayWnd") || !wcscmp(name, L"Shell_SecondaryTrayWnd");
+    const bool overflow = !wcscmp(name, L"NotifyIconOverflowWindow") || !wcscmp(name, L"TopLevelWindowForOverflowXamlIsland");
+    const bool switcher = !wcscmp(name, L"MultitaskingViewFrame") || !wcscmp(name, L"XamlExplorerHostIslandWindow") ||
+                          !wcscmp(name, L"ForegroundStaging");
+    if (!taskbar && !overflow && !switcher) return false;
+    DWORD pid = 0, shell = 0;
+    GetWindowThreadProcessId(root, &pid);
+    GetWindowThreadProcessId(GetShellWindow(), &shell);
+    // Alt+Tab and the taskbar always live in the shell process. Explorer's
+    // XAML overflow host may be owned by it or by a shell host process, so the
+    // unique class name is sufficient there.
+    return overflow || (shell && pid == shell);
+}
+// Explorer's Show Desktop (Win+D) can leave desktop components hidden or
+// below the raised host. Briefly showing a transparent foreground window and
+// destroying it makes Windows hand the foreground back to the desktop,
+// repeating the desktop activation so the ordinary restore path repairs them.
+inline bool NeedsDesktopRepair(HWND host) {
+    if (!host) return false;
+    for (const auto& pair : window_layer::windows) {
+        const HWND window = pair.first;
+        const auto& entry = pair.second;
+        if (!window_layer::ResidentDesktop(entry) || !entry.wanted || entry.suppressed ||
+            window_layer::Suppressed(window) || !IsWindow(window)) continue;
+        if (!IsWindowVisible(window) || IsIconic(window) || !Above(window, host)) return true;
+    }
+    return false;
+}
+// True while no visible normal application window covers the desktop host.
+inline bool DesktopShown(HWND host) {
+    if (!host || !IsWindowVisible(host)) return false;
+    for (HWND above = GetWindow(host, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV)) {
+        if (!IsWindowVisible(above) || IsIconic(above) || InDesktopLayer(above) ||
+            window_layer::ShellDesktop(above) || NotificationSink(above) ||
+            (GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST)) continue;
+        DWORD cloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(above, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) continue;
+        return false;
+    }
+    return true;
+}
+inline HWND CreateTransparentWindow() {
+    const HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+        L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (window) SetLayeredWindowAttributes(window, 0, 0, LWA_ALPHA);
+    return window;
+}
+inline void ActivateTransparentWindow(HWND window) {
+    if (!window) return;
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+    const HWND foreground = GetForegroundWindow();
+    const DWORD foregroundThread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+    const DWORD currentThread = GetCurrentThreadId();
+    const bool attached = foregroundThread && foregroundThread != currentThread &&
+        AttachThreadInput(currentThread, foregroundThread, TRUE);
+    BringWindowToTop(window);
+    SetForegroundWindow(window);
+    if (attached) AttachThreadInput(currentThread, foregroundThread, FALSE);
+}
+
 // Watches Explorer for desktop host changes and asks widgets to restack.
 // Owned by the UI thread; it relies on that thread's message loop.
 class Watcher {
@@ -531,15 +607,92 @@ public:
             desktopPlacementAnchor.Reset();
         }
         foregroundDesktop = nullptr;
+        if (window_) KillTimer(window_, NudgeTimer);
+        nudgePending_ = false;
         if (hook_) { UnhookWinEvent(hook_); hook_ = nullptr; }
         if (foregroundHook_) { UnhookWinEvent(foregroundHook_); foregroundHook_ = nullptr; }
         if (locationHook_) { UnhookWinEvent(locationHook_); locationHook_ = nullptr; }
+        if (nudgeWindow_) { DestroyWindow(nudgeWindow_); nudgeWindow_ = nullptr; }
+        nudgeReturnPending_ = false;
+        nudgeNotBefore_ = 0;
+        nudgeAttempts_ = 0;
         if (window_) { DestroyWindow(window_); window_ = nullptr; }
         if (current_ == this) current_ = nullptr;
     }
 private:
-    static constexpr UINT_PTR SweepTimer = 1, SettleTimer = 2, DesktopTimer = 3, PolicyTimer = 4;
+    static constexpr UINT_PTR SweepTimer = 1, SettleTimer = 2, DesktopTimer = 3, PolicyTimer = 4, NudgeTimer = 5;
     static constexpr UINT PolicyMessage = WM_APP + 0x7d1;
+    static constexpr UINT NudgeDelayMs = 180, NudgeHoldMs = 70, NudgeCooldownMs = 600;
+    static constexpr unsigned MaxNudgeAttempts = 2;
+    static bool DesktopActive(HWND host) {
+        return host && IsDesktopInteractionForeground(GetForegroundWindow(), host);
+    }
+    // A foreign application, including the taskbar, owns the foreground: never
+    // pull focus away from it for a desktop repair.
+    static bool SafeForDesktopForeground(HWND foreground, HWND nudge) {
+        if (!foreground || !IsWindow(foreground) || foreground == nudge) return true;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(foreground, &pid);
+        return pid == GetCurrentProcessId() || window_layer::ShellDesktop(foreground);
+    }
+    // Queue one transparent-window activation only when desktop components
+    // are actually missing while the desktop itself is shown and active.
+    void QueueNudge() {
+        if (!window_ || nudgeWindow_ || nudgePending_ || GetTickCount64() < nudgeNotBefore_) return;
+        const HWND host = Host();
+        if (!host || !NeedsDesktopRepair(host)) { nudgeAttempts_ = 0; nudgeNotBefore_ = 0; return; }
+        if (nudgeAttempts_ >= MaxNudgeAttempts || !DesktopShown(host) || !DesktopActive(host)) return;
+        nudgePending_ = SetTimer(window_, NudgeTimer, NudgeDelayMs, nullptr) != 0;
+    }
+    void NudgeTick() {
+        if (!window_) return;
+        if (!nudgeWindow_) {
+            nudgePending_ = false;
+            const HWND host = Host();
+            if (!host || !NeedsDesktopRepair(host)) {
+                nudgeAttempts_ = 0; nudgeNotBefore_ = 0; nudgeReturnPending_ = false;
+                KillTimer(window_, NudgeTimer);
+                return;
+            }
+            if (nudgeAttempts_ >= MaxNudgeAttempts || GetTickCount64() < nudgeNotBefore_ ||
+                !DesktopShown(host) || !DesktopActive(host)) {
+                KillTimer(window_, NudgeTimer);
+                return;
+            }
+            const HWND nudge = CreateTransparentWindow();
+            if (!nudge) { KillTimer(window_, NudgeTimer); return; }
+            nudgeReturnPending_ = false;
+            nudgeWindow_ = nudge;
+            ++nudgeAttempts_;
+            ActivateTransparentWindow(nudge);
+            if (GetForegroundWindow() != nudge) {
+                nudgeWindow_ = nullptr;
+                DestroyWindow(nudge);
+                nudgeNotBefore_ = GetTickCount64() + NudgeCooldownMs;
+                KillTimer(window_, NudgeTimer);
+                return;
+            }
+            SetTimer(window_, NudgeTimer, NudgeHoldMs, nullptr);
+            return;
+        }
+        const HWND nudge = nudgeWindow_;
+        KillTimer(window_, NudgeTimer);
+        // Keep the handle marked until destruction finishes so foreground events
+        // raised by the helper itself never look like another application.
+        nudgeReturnPending_ = true;
+        if (IsWindow(nudge)) DestroyWindow(nudge);
+        nudgeWindow_ = nullptr;
+        // If Windows did not hand the foreground back to the desktop on its
+        // own, nudge it there while this process still has activation rights.
+        // Never take the foreground from an unrelated application or the taskbar.
+        const HWND host = Host();
+        const HWND after = GetForegroundWindow();
+        if (host && DesktopShown(host) && !IsDesktopInteractionForeground(after, host) &&
+            SafeForDesktopForeground(after, nudge)) {
+            SetForegroundWindow(host);
+        }
+        nudgeNotBefore_ = GetTickCount64() + NudgeCooldownMs;
+    }
     static void CALLBACK Location(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG, DWORD, DWORD) {
         if (current_ && !current_->policyPending_ && object == OBJID_WINDOW && window == GetForegroundWindow())
             current_->policyPending_=PostMessageW(current_->window_, PolicyMessage, 0, 0)!=FALSE;
@@ -577,37 +730,73 @@ private:
             RequestAll(true);
         }
         SetTimer(current_->window_, SettleTimer, SettleMs, nullptr);
+        current_->QueueNudge();
     }
     static void CALLBACK Foreground(HWINEVENTHOOK, DWORD, HWND window, LONG, LONG, DWORD, DWORD) {
-        if (current_) ForegroundChanged(window);
+        if (!current_) return;
+        // A foreground event can outlive the window it names (notably the
+        // short-lived transparent helper). Resolve it against the real
+        // foreground and ignore the helper instead of clearing desktop state.
+        if (!window || !IsWindow(window)) {
+            const HWND actual = GetForegroundWindow();
+            if (actual && IsWindow(actual)) window = actual;
+        }
+        if (window && window == current_->nudgeWindow_) return;
+        ForegroundChanged(window);
     }
 public:
     // Called for every foreground change; public for tests.
     static void ForegroundChanged(HWND window) {
+        if (current_ && window && window == current_->nudgeWindow_) return;
+        // Shell surfaces of the desktop interaction keep desktop semantics;
+        // QueueNudge still checks the actual foreground so no repair runs while
+        // the taskbar, tray overflow or Alt+Tab switcher is active.
+        if (ShellSurface(window)) window = Host();
         window_layer::Refresh();
         const bool wasDesktop = foregroundDesktop != nullptr;
+        const bool nudging = current_ && (current_->nudgeWindow_ || current_->nudgeReturnPending_);
         const HWND host = Host();
         foregroundDesktop = IsDesktopInteractionForeground(window, host) ? host : nullptr;
         if (foregroundDesktop) {
             if(IsDesktopForegroundWindow(window,host))selectedWidget = nullptr;
             RequestAll(true);
             if (current_) {
+                // A nudge returns the foreground to the desktop itself. That
+                // is not a fresh desktop arrival: keep the attempt budget so
+                // a failed repair cannot loop forever.
+                if (!wasDesktop && !nudging && IsDesktopForegroundWindow(window, host)) current_->nudgeAttempts_ = 0;
+                current_->nudgeReturnPending_ = false;
                 SetTimer(current_->window_, SettleTimer, SettleMs, nullptr);
                 SetTimer(current_->window_, DesktopTimer, DesktopMs, nullptr);
+                if (!nudging) current_->QueueNudge();
             }
             return;
         }
-        if (current_) KillTimer(current_->window_, DesktopTimer);
+        if (current_) {
+            KillTimer(current_->window_, DesktopTimer);
+            current_->nudgeReturnPending_ = false;
+            if (!wasDesktop && !nudging) current_->nudgeAttempts_ = 0;
+        }
         if (wasDesktop) RequestAll();
-        if (!selectedWidget || !window) return;
+        if (!selectedWidget || !window) {
+            if (current_) current_->QueueNudge();
+            return;
+        }
         // The selected widget itself, its glass and its popups (menus, editors) keep it selected.
         for (HWND w = window; w; w = GetWindow(w, GW_OWNER)) {
-            if (w == selectedWidget || InDesktopLayer(w)) return;
+            if (w == selectedWidget || InDesktopLayer(w)) {
+                if (current_) current_->QueueNudge();
+                return;
+            }
             const HWND owner = SurfaceOwner(w);
-            if (owner && (owner == selectedWidget || IsDesktopWidget(owner))) return;
+            if (owner && (owner == selectedWidget || IsDesktopWidget(owner))) {
+                if (current_) current_->QueueNudge();
+                return;
+            }
         }
         selectedWidget = nullptr;
         RequestAll();
+        if (current_) current_->QueueNudge();
     }
 private:
     static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
@@ -624,6 +813,11 @@ private:
                 self->slowPolicy_=window_layer::balancedPolicyIdle;
                 SetTimer(window,PolicyTimer,self->slowPolicy_ ? 1500 : 250,nullptr);
             }
+            self->QueueNudge();
+            return 0;
+        }
+        if (message == WM_TIMER && w == NudgeTimer) {
+            self->NudgeTick();
             return 0;
         }
         if (message == self->taskbarCreated_ && self->taskbarCreated_) {
@@ -631,12 +825,13 @@ private:
         }
         if (message == WM_TIMER && w == DesktopTimer) {
             // Stop if the foreground left the desktop without an event reaching us.
-            if (IsDesktopInteractionForeground(GetForegroundWindow(), Host())) RequestAll();
-            else { foregroundDesktop = nullptr; KillTimer(window, DesktopTimer); RequestAll(); }
+            const HWND foreground = GetForegroundWindow();
+            if (IsDesktopInteractionForeground(foreground, Host()) || ShellSurface(foreground)) { RequestAll(); self->QueueNudge(); }
+            else { foregroundDesktop = nullptr; self->nudgeReturnPending_ = false; KillTimer(window, DesktopTimer); RequestAll(); }
             return 0;
         }
         if (message == WM_TIMER && w == SettleTimer) {
-            KillTimer(window, SettleTimer); RequestAll(); return 0;
+            KillTimer(window, SettleTimer); RequestAll(); self->QueueNudge(); return 0;
         }
         if (message == WM_TIMER && w == SweepTimer) {
             if (!self->hookProcess_ && ShellProcess()) self->Hook();
@@ -649,9 +844,12 @@ private:
     static inline Watcher* current_ = nullptr;
     HWND window_ = nullptr;
     HWINEVENTHOOK hook_ = nullptr, foregroundHook_ = nullptr, locationHook_ = nullptr;
+    HWND nudgeWindow_ = nullptr;
     DWORD hookProcess_ = 0;
     UINT taskbarCreated_ = 0;
-    unsigned sweeps_ = 0;
+    ULONGLONG nudgeNotBefore_ = 0;
+    unsigned sweeps_ = 0, nudgeAttempts_ = 0;
     bool policyPending_ = false, slowPolicy_ = false;
+    bool nudgePending_ = false, nudgeReturnPending_ = false;
 };
 }  // namespace lume::platform::windows::desktop_level

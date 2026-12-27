@@ -563,6 +563,69 @@ void DesktopMenuScenario(){
     desktop_level::foregroundDesktop=nullptr;desktop_level::desktopPlacementAnchor.Reset();
     for(HWND window:{submenu,menu,widget,manager,view,host,app})DestroyWindow(window);
 }
+void DesktopNudgeScenario(){
+    using namespace window_layer;
+    constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+    desktop_level::desktopPlacementAnchor.Reset();
+    desktop_level::foregroundDesktop=nullptr;
+    window_layer::desktopForeground=[] { return true; };
+    HWND host=Make(L"LumeNudgePolicyDesktop",{0,0,800,600});
+    HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    HWND widget=Make(L"LumeNativeDesktopNudgeWidget",{30,30,230,200});
+    HWND app=Make(L"LumeNudgePolicyApp",{40,40,600,500});
+    Check(Register(widget,Kind::Desktop),"register desktop nudge fixture");
+    SetWindowPos(host,HWND_BOTTOM,0,0,0,0,flags);
+    SetWindowPos(widget,HWND_TOP,0,0,0,0,flags);
+    Check(desktop_level::Above(widget,host)&&!desktop_level::NeedsDesktopRepair(host),
+          "visible desktop component above host needs no transparent-window nudge");
+    ShowWindow(widget,SW_MINIMIZE);
+    Check(IsIconic(widget)&&desktop_level::NeedsDesktopRepair(host),
+          "minimized desktop component needs a transparent-window nudge");
+    ShowWindow(widget,SW_RESTORE);SetWindowPos(widget,HWND_TOP,0,0,0,0,flags);
+    Check(!desktop_level::NeedsDesktopRepair(host),"restored component clears the nudge request");
+    ShowWindow(widget,SW_HIDE);
+    Check(!IsWindowVisible(widget)&&desktop_level::NeedsDesktopRepair(host),
+          "hidden enabled desktop component needs a transparent-window nudge");
+    WantHidden(widget);
+    Check(!desktop_level::NeedsDesktopRepair(host),
+          "explicitly suspended hidden component never requests a nudge");
+    ShowWindow(widget,SW_SHOWNOACTIVATE);SetWindowPos(widget,HWND_TOP,0,0,0,0,flags);
+    SetWindowPos(host,HWND_TOP,0,0,0,0,flags);
+    Check(desktop_level::NeedsDesktopRepair(host),
+          "raised desktop host covering its component needs a transparent-window nudge");
+    SetWindowPos(app,HWND_TOP,0,0,0,0,flags);
+    Check(!desktop_level::DesktopShown(host),"visible application above host cancels the nudge");
+    ShowWindow(app,SW_MINIMIZE);
+    Check(desktop_level::DesktopShown(host)&&desktop_level::NeedsDesktopRepair(host),
+          "minimized application leaves desktop shown with missing components");
+    // Desktop-foreground semantics (including shell taskbar/overflow/Alt+Tab
+    // surfaces that keep the desktop state) must leave components above the
+    // raised host rather than reinserting them below applications it covers.
+    window_layer::desktopForeground=[] { return true; };
+    desktop_level::foregroundDesktop=host;
+    ShowWindow(app,SW_RESTORE);
+    SetWindowPos(host,HWND_TOP,0,0,0,0,flags);
+    SetWindowPos(app,host,0,0,0,0,flags);
+    SetWindowPos(widget,app,0,0,0,0,flags);
+    Check(desktop_level::Above(host,app)&&desktop_level::Above(app,widget),
+          "fixture places the desktop host above an application and its component");
+    desktop_level::Place(widget,false);
+    Check(desktop_level::Above(widget,host),
+          "desktop semantics keep components above a raised host and covered applications");
+    Check(!desktop_level::ShellSurface(app),"an ordinary application is not a shell desktop surface");
+    HWND nudge=desktop_level::CreateTransparentWindow();
+    Check(nudge&&IsWindow(nudge)&&
+          (GetWindowLongPtrW(nudge,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_TRANSPARENT))==
+              (WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_TRANSPARENT)&&
+          IsWindowVisible(nudge)==FALSE,
+          "transparent nudge window is layered, click-through and initially hidden");
+    if(nudge)DestroyWindow(nudge);
+    Check(!IsWindow(nudge),"transparent nudge window is deleted after the activation cycle");
+    DestroyWindow(app);DestroyWindow(widget);DestroyWindow(view);DestroyWindow(host);
+    desktop_level::foregroundDesktop=nullptr;
+    desktop_level::desktopPlacementAnchor.Reset();
+    window_layer::desktopForeground={};
+}
 struct ImmediateRestackFixture { unsigned messages=0; bool nested=false; };
 HWND immediateForeground=nullptr;
 HWND WINAPI ImmediateForeground(){return immediateForeground;}
@@ -615,7 +678,7 @@ int main(){
     wchar_t name[80]{};swprintf_s(name,L"LumeLayerPolicy-%lu",GetCurrentProcessId());
     HDESK desktop=CreateDesktopW(name,nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if(!desktop)return 2;
-    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
+    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();DesktopMenuScenario();ImmediateRestackScenario();DesktopNudgeScenario();});test.join();CloseDesktop(desktop);
     if(!failures)std::puts("PASS isolated display policy: fullscreen, multimonitor, families, late callbacks and application ceilings");
     return failures?1:0;
 }

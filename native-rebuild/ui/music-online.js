@@ -40,15 +40,20 @@ const normalizeTrack=(provider,value)=>{
 };
 const track=(value,provider)=>{
   const normalized=normalizeTrack(provider,value);
-  return exact(value,['id','title','artist','album','source','artwork','duration'],['vipRequired','membershipBadge']) &&
+  // ``liked`` is emitted by the host once the like state is warmed; rejecting
+  // it discarded every page that contained a song (issue #51).
+  return exact(value,['id','title','artist','album','source','artwork','duration'],['vipRequired','membershipBadge','liked']) &&
   !!normalized && ['title','artist','album'].every(key=>text(value[key])) &&
   text(value.artwork,2048) && (value.vipRequired===undefined||typeof value.vipRequired==='boolean') &&
+  (value.liked===undefined||typeof value.liked==='boolean') &&
   (value.membershipBadge===undefined||membershipBadges.includes(value.membershipBadge)) &&
   Number.isFinite(value.duration) && value.duration>=0 && value.duration<=86400;
 };
-const collection=value=>exact(value,['id','providerId','type','title','artwork','description','owned'],['isLiked']) &&
+// ``trackCount`` is emitted for user and recommended playlists (issue #51).
+const collection=value=>exact(value,['id','providerId','type','title','artwork','description','owned'],['isLiked','trackCount']) &&
   id(value.id) && MUSIC_PROVIDERS.includes(value.providerId) && ['playlist','album'].includes(value.type) &&
   text(value.title) && text(value.artwork,2048) && text(value.description,2048) && typeof value.owned==='boolean' &&
+  (value.trackCount===undefined||Number.isSafeInteger(value.trackCount)&&value.trackCount>=0) &&
   (value.isLiked===undefined||typeof value.isLiked==='boolean'&&value.providerId==='qq'&&value.owned);
 
 export function validMusicOnlineCommand(action,fields) {

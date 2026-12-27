@@ -65,7 +65,17 @@ std::vector<DesktopIconsTarget> FindDesktopIconsTargets() {
             DWORD process = 0;
             if (!GetWindowThreadProcessId(hwnd, &process) || process != output.process ||
                 (!IsClass(hwnd, L"Progman") && !IsClass(hwnd, L"WorkerW"))) return TRUE;
-            HWND shell = FindWindowExW(hwnd, nullptr, ShellViewClass, nullptr);
+            // Class-name lookup: on Windows 11 26H2 Explorer registers
+            // SHELLDLL_DefView in the local atom range, which a FindWindowExW
+            // class-name lookup cannot match (global atom table).
+            HWND shell = nullptr;
+            EnumChildWindows(hwnd, [](HWND child, LPARAM data) -> BOOL {
+                if (!*reinterpret_cast<HWND*>(data) && IsClass(child, ShellViewClass)) {
+                    *reinterpret_cast<HWND*>(data) = child;
+                    return FALSE;
+                }
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&shell));
             if (shell) {
                 const auto target = TargetForShell(shell);
                 if (target.process == output.process && ValidDesktopIconsTarget(target))

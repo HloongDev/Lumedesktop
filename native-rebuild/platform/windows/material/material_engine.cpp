@@ -38,6 +38,7 @@
 
 #include "material-shader-bytecode.h"
 #include "desktop-window.h"
+#include "../desktop_host.h"
 #include "glass-wake.h"
 #include "glass-interaction.h"
 #include "studio-shape.h"

@@ -20,6 +20,18 @@ template<class T> T Function(HMODULE module, const char* name) {
 struct Accent { DWORD state, flags, color, animation; };
 struct Attribute { int attribute; void* data; SIZE_T bytes; };
 using Composition = BOOL (WINAPI*)(HWND, Attribute*);
+// An x64 build running under Windows on ARM emulation still reports AMD64
+// from GetNativeSystemInfo, which picked the x64 taskbar payload and made the
+// XAML attach time out (0x80070102, issue #196). IsWow64Process2 reports the
+// real machine for the current process, emulation included.
+bool NativeArm64() {
+    USHORT process = 0, native = 0;
+    using Fn = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
+    if (const auto get = Function<Fn>(GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2"))
+        if (get(GetCurrentProcess(), &process, &native) && native == IMAGE_FILE_MACHINE_ARM64) return true;
+    SYSTEM_INFO info{}; GetNativeSystemInfo(&info);
+    return info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64;
+}
 std::uint64_t Created(HANDLE process) {
     FILETIME birth{}, exit{}, kernel{}, user{};
     if (!GetProcessTimes(process, &birth, &exit, &kernel, &user)) return 0;
@@ -107,7 +119,7 @@ struct WindowsTaskbarPort::Impl {
         const auto read = Function<Version>(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
         if (!read || read(&version) != 0 || version.dwMajorVersion < 10) return fail(Error::Unsupported);
         SYSTEM_INFO info{}; GetNativeSystemInfo(&info);
-        const bool arm64 = info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64;
+        const bool arm64 = NativeArm64();
         if (version.dwBuildNumber < 22000) mode = taskbar::Mode::Classic;
         else if (arm64) mode = taskbar::Mode::Windows11Arm64;
         else if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) mode = taskbar::Mode::Windows11X64;

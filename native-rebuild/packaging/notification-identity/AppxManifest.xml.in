@@ -26,6 +26,13 @@
     <rescap:Capability Name="unvirtualizedResources" />
     <uap3:Capability Name="userNotificationListener" />
     <uap11:Capability Name="graphicsCaptureWithoutBorder" />
+    <!-- The sparse identity also governs the packaged-only WinRT surface the
+         control center reads: Windows.Devices.Radios (Wi-Fi / Bluetooth state)
+         needs the radios capability and location services need location.
+         Without them the radios enumeration returned nothing and the Wi-Fi and
+         Bluetooth rows stayed on "reading" (issue #24). -->
+    <DeviceCapability Name="radios" />
+    <DeviceCapability Name="location" />
   </Capabilities>
   <Applications>
     <Application Id="@LUME_NOTIFICATION_IDENTITY_APP_ID@" Executable="LumeShell.exe"

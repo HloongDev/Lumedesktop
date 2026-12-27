@@ -100,6 +100,12 @@ Json PublicData(const Json& raw, Provider provider, std::vector<music::Track>& t
                 {"album", track.album}, {"artwork", track.artwork}, {"duration", track.duration},
                 {"source", track.source}, {"vipRequired", track.vipRequired}};
             if (!track.membershipBadge.empty()) publicTrack["membershipBadge"] = track.membershipBadge;
+            // The host may mark a song as liked once the account like state is
+            // warmed; pass it through (issue #51).
+            if (item.contains("liked")) {
+                if (!item["liked"].is_boolean()) throw std::runtime_error("invalid-response");
+                publicTrack["liked"] = item["liked"];
+            }
             output["tracks"].push_back(std::move(publicTrack));
             tracks.push_back(std::move(track));
         }
@@ -128,6 +134,13 @@ Json PublicData(const Json& raw, Provider provider, std::vector<music::Track>& t
                 if (!item["isLiked"].is_boolean() || provider != Provider::QQ ||
                     !item.value("owned", false)) throw std::runtime_error("invalid-response");
                 collection["isLiked"] = item["isLiked"];
+            }
+            // Pass through the item count the host reports for playlists and
+            // recommendations. The UI whitelist accepts it (issue #51).
+            if (item.contains("trackCount")) {
+                if (!item["trackCount"].is_number_integer() || item["trackCount"].get<long long>() < 0)
+                    throw std::runtime_error("invalid-response");
+                collection["trackCount"] = item["trackCount"];
             }
             output[key].push_back(std::move(collection));
         }

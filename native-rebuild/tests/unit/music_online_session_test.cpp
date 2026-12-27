@@ -440,8 +440,14 @@ void LargeHomeProjection() {
         result["data"]["playlists"].size() == 68, "large home results preserve their full list of playlists");
     Require(result["data"]["playlists"][0]["description"] == description.substr(0, 2047),
         "old-runtime descriptions are shortened only at a UTF-8 character boundary");
-    Require(!result["data"]["playlists"][0].contains("trackCount") && !result["data"]["tracks"][0].contains("liked"),
-        "legacy facade metadata stays outside the strict public schema");
+    // Issue #51: the facade emits these two fields and the UI whitelist accepts
+    // them; the public projection has to pass them through instead of dropping
+    // them, otherwise the like state and playlist sizes never reach the page.
+    Require(result["data"]["playlists"][0].contains("trackCount") &&
+        result["data"]["playlists"][0]["trackCount"] == 879 &&
+        result["data"]["tracks"][0].contains("liked") &&
+        result["data"]["tracks"][0]["liked"] == true,
+        "facade metadata liked and trackCount reach the strict public schema");
 }
 void QQLikedCollectionProjection() {
     Fixture fixture;

@@ -85,7 +85,10 @@ class GlassScene {
       // Add Explorer's desktop layers explicitly below. Their child view is
       // not part of the top-level Z-order walk, and treating the parent as a
       // normal opaque window can hide the icon layer from the lens.
-      if (isDesktopHost) continue;
+      // The desktop host paints an opaque wallpaper, so any window below it
+      // is fully occluded and must not contribute. Stop the walk at the host;
+      // it is still appended explicitly below via appendDesktopLayer().
+      if (isDesktopHost) break;
       if (hwnd == surface || !IsWindow(hwnd) || IsIconic(hwnd) ||
           (!IsWindowVisible(hwnd) && !isDesktopHost)) continue;
       const bool glassOwner = GetPropW(hwnd, lume::window_ids::GlassOwnerProp) != nullptr;
@@ -416,25 +419,15 @@ public:
     return true;
   }
 
+  // Compare class names instead of using FindWindowExW: Explorer can register
+  // SHELLDLL_DefView in the per-process local atom range, which FindWindowEx
+  // cannot match against the global atom table (Windows 11 26H2, build 26300).
   static bool HasDesktopView(HWND hwnd) {
-    return hwnd && FindWindowExW(hwnd, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
+    return lume::platform::windows::HasDesktopIconView(hwnd);
   }
 
   static HWND FindDesktopIconView(HWND host) {
-    if (!host) return nullptr;
-    HWND view = FindWindowExW(host, nullptr, L"SHELLDLL_DefView", nullptr);
-    if (view) return view;
-    HWND result = nullptr;
-    EnumChildWindows(host, [](HWND hwnd, LPARAM data) -> BOOL {
-      wchar_t name[64]{};
-      GetClassNameW(hwnd, name, ARRAYSIZE(name));
-      if (wcscmp(name, L"SHELLDLL_DefView") == 0) {
-        *reinterpret_cast<HWND*>(data) = hwnd;
-        return FALSE;
-      }
-      return TRUE;
-    }, reinterpret_cast<LPARAM>(&result));
-    return result;
+    return lume::platform::windows::FindDesktopIconViewWindow(host);
   }
 
   // Explorer can host the desktop icon list in Progman or in a WorkerW
@@ -444,12 +437,13 @@ public:
     // GetShellWindow is more reliable than FindWindowW while Explorer is
     // rebuilding the desktop (and also works with alternate shell layouts).
     const HWND shell = GetShellWindow();
-    const HWND progman = shell && lume::IsDesktopHost(shell) ? shell : FindWindowW(L"Progman", nullptr);
+    const HWND progman = shell && lume::IsDesktopHost(shell)
+        ? shell : lume::platform::windows::FindTopLevelByClass(L"Progman");
     if (progman && lume::IsDesktopHost(progman) && HasDesktopView(progman)) return progman;
     HWND result = nullptr;
     EnumWindows([](HWND hwnd, LPARAM data) -> BOOL {
       auto* found = reinterpret_cast<HWND*>(data);
-      if (lume::IsDesktopHost(hwnd) && HasDesktopView(hwnd)) {
+      if (lume::IsDesktopHost(hwnd) && lume::platform::windows::HasDesktopIconView(hwnd)) {
         *found = hwnd;
         return FALSE;
       }

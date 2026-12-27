@@ -199,7 +199,10 @@ std::vector<BYTE> FetchCover(const music::Track& track, const music::auth::Cance
         const auto response = exchange(request, cancelled);
         if (response.status != 200 || response.body.size() > request.maxResponse ||
             (response.contentType.compare(0, 9, "image/png") != 0 &&
-             response.contentType.compare(0, 10, "image/jpeg") != 0)) return {};
+             response.contentType.compare(0, 10, "image/jpeg") != 0 &&
+             // Some CDNs (Netease p1.music.126.net in particular) label JPEG as
+             // "image/jpg"; accept the alias instead of dropping the cover (#97).
+             response.contentType.compare(0, 9, "image/jpg") != 0)) return {};
         return {response.body.begin(), response.body.end()};
     } catch (...) { return {}; }
 }

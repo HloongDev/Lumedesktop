@@ -70,6 +70,11 @@ public:
     winrt::Windows::Graphics::SizeInt32 size{};
     std::atomic<ULONGLONG> lastUsed{0};
     std::atomic<ULONGLONG> retryAfter{0};
+    // Consecutive failures drive an exponential retry delay. A window that can
+    // never be captured (a Progman with WS_EX_NOREDIRECTIONBITMAP, say) used to
+    // be re-opened every second, and every attempt enters the DCOM capture
+    // service and stalls unrelated capture work (issue #149).
+    std::atomic<unsigned> failures{0};
     uint64_t revision = 0;
     std::atomic<bool> failed{false};
     // WGC is serialized per HWND. Other consumers keep its last published
@@ -90,6 +95,14 @@ public:
       try { if (session) session.Close(); } catch (...) {result=winrt::to_hresult();}
       try { if (pool) pool.Close(); } catch (...) {result=winrt::to_hresult();}
       return result;
+    }
+    // Record one failure and back off exponentially: 1s, 2s, 4s ... capped at
+    // 64s. A permanently uncapturable window must not hammer the capture
+    // service every second (issue #149).
+    void MarkFailed() noexcept {
+      const auto attempt = (std::min)(failures.fetch_add(1, std::memory_order_relaxed) + 1u, 7u);
+      retryAfter.store(GetTickCount64() + (1000ull << (attempt - 1u)), std::memory_order_relaxed);
+      failed.store(true, std::memory_order_relaxed);
     }
   };
 
@@ -159,6 +172,9 @@ private:
   unsigned users_ = 0;
   std::unordered_map<HWND, std::shared_ptr<Capture>> captures_;
   std::unordered_map<HWND, std::shared_ptr<SurfaceFeed>> surfaces_;
+  // Failure counts outlive a single Capture: a retry builds a new Capture, and
+  // the exponential backoff must keep growing instead of restarting at 1s.
+  std::unordered_map<HWND, unsigned> failureCounts_;
 
 public:
   static bool PinLifetime() noexcept {return PinModule();}
@@ -243,6 +259,9 @@ public:
     if (found != captures_.end()) {
       if (!found->second->failed || found->second->retryAfter > GetTickCount64()) return found->second;
       if (found->second.use_count() > 1) return found->second;
+      // Carry the backoff forward: the replacement Capture starts where this
+      // one left off instead of retrying every second forever (issue #149).
+      failureCounts_[hwnd] = found->second->failures.load(std::memory_order_relaxed);
       captures_.erase(found);
     }
     auto& retirement=Retirement();
@@ -261,6 +280,8 @@ public:
     std::unique_lock<std::mutex> operation(capture->operationMutex);
     capture->hwnd = hwnd;
     capture->graphics=graphics;
+    if (const auto previous = failureCounts_.find(hwnd); previous != failureCounts_.end())
+      capture->failures.store(previous->second, std::memory_order_relaxed);
     wchar_t targetClass[96]{};GetClassNameW(hwnd,targetClass,96);
     for(unsigned i=0;i<95&&targetClass[i];++i)capture->targetClass[i]=
         targetClass[i]>=32&&targetClass[i]<127?static_cast<char>(targetClass[i]):'?';
@@ -275,7 +296,7 @@ public:
       stage = "ItemSize";
       capture->size = capture->item.Size();
       if (capture->size.Width <= 0 || capture->size.Height <= 0) {
-        capture->retryAfter=GetTickCount64()+1000;capture->failed=true;return capture;
+        capture->MarkFailed();return capture;
       }
       stage = "FramePool";
       capture->pool = Pool::CreateFreeThreaded(graphics->winDevice,
@@ -292,14 +313,14 @@ public:
       lume_glass::StartMaterialCapture(capture->session,
           [] { return lume_glass::MaterialCaptureAccessStatus(true); },
           [] { return static_cast<HRESULT>(winrt::to_hresult()); });
+      capture->failures.store(0, std::memory_order_relaxed);
       return capture;
     } catch (const lume_glass::CaptureCompatibilityFailure& error) {
-      capture->retryAfter=GetTickCount64()+1000;capture->failed=true;
+      capture->MarkFailed();
       LogNative("CaptureBorderConfiguration", error.error);
       throw;
     } catch (const winrt::hresult_error& error) {
-      capture->retryAfter = GetTickCount64() + 1000;
-      capture->failed = true;
+      capture->MarkFailed();
       char detail[192]{};
       std::snprintf(detail, sizeof(detail), "stage=%s class=%s noRedirection=%u",
           stage, capture->targetClass,
@@ -308,7 +329,7 @@ public:
       lume_glass::StopOnPersistentCaptureFailure(error.code());
       return capture;
     } catch (...) {
-      capture->retryAfter=GetTickCount64()+1000;capture->failed=true;
+      capture->MarkFailed();
       return capture;
     }
   }
@@ -387,14 +408,12 @@ public:
       capture->notifications->Notify();  // As above: the revision is published now.
       return true;
     } catch (const winrt::hresult_error& error) {
-      capture->retryAfter=GetTickCount64()+1000;
-      capture->failed = true;
+      capture->MarkFailed();
       lume_glass::StopOnPersistentCaptureFailure(error.code());
       LogNative("WindowCaptureUpdate", error.code());
       return false;
     } catch (...) {
-      capture->retryAfter=GetTickCount64()+1000;
-      capture->failed = true;
+      capture->MarkFailed();
       return false;
     }
   }
@@ -422,6 +441,12 @@ public:
       const bool unused = capture.use_count() == 1 && now - capture->lastUsed > 500;
       if (capture.use_count() == 1 &&
           (!IsWindow(it->first) || (unused && (capture->failed || now - capture->lastUsed > kIdleKeepMs)))) {
+        // A failed stream keeps its backoff count for the next attempt; a dead
+        // window drops it so the map cannot grow without bound.
+        if (capture->failed && IsWindow(it->first))
+          failureCounts_[it->first] = capture->failures.load(std::memory_order_relaxed);
+        else
+          failureCounts_.erase(it->first);
         it = captures_.erase(it);
         closed = true;
         continue;
@@ -433,6 +458,12 @@ public:
       std::sort(idle.begin(), idle.end());
       for (size_t i = 0; i < idle.size() - kIdleKeepMax; ++i) captures_.erase(idle[i].second);
       closed = true;
+    }
+    // Drop counts for windows that no longer exist and have no live stream.
+    for (auto it = failureCounts_.begin(); it != failureCounts_.end();) {
+      if (!IsWindow(it->first) && captures_.find(it->first) == captures_.end())
+        it = failureCounts_.erase(it);
+      else ++it;
     }
     return closed;
   }
