@@ -60,6 +60,8 @@ struct WallpaperSessionOptions {
     // Optional per-display foreground policy for multi-monitor playback tests.
     // When absent, the legacy callback applies to every display.
     std::function<bool(std::uint64_t display)> verificationForegroundApplicationOnDisplay;
+    // Isolated conflict-policy tests only; ignored outside an owned verification parent.
+    std::function<bool()> verificationWallpaperEngineRunning;
     // Scales recovery intervals in isolated tests, never player IPC.
     unsigned verificationRecoveryMilliseconds=0;
     // Explicit isolated diagnostics fixture, ignored without an owned parent.

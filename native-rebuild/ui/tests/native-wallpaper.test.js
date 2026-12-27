@@ -1069,6 +1069,7 @@ test("native wallpaper failures present clear recovery actions in Simplified Chi
     WALLPAPER_MEDIA_IN_USE:"这张壁纸正在使用，请先停止壁纸和预览",
     WALLPAPER_DISPLAY_MISSING:"所选显示器已断开，请重新选择显示器",
     WALLPAPER_PLAYER_MISSING:"播放器不可用，请检查安装文件",
+    WALLPAPER_CONFLICT_WALLPAPER_ENGINE:"检测到 Wallpaper Engine 正在运行，已暂停 Lume 壁纸以避免桌面冲突；退出后会恢复",
     WALLPAPER_HTTP_503:"官方壁纸暂时无法访问，请稍后重试",
   };
   for (const [code,text] of Object.entries(messages)) assert.equal(model.wallpaperError(code),text);

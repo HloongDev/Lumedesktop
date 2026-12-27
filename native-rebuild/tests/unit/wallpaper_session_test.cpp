@@ -574,7 +574,7 @@ void BalancedShutdown(const fs::path& base) {
 struct PlaybackFixture {
     fs::path root,media;
     std::uint64_t display=0;
-    std::atomic<bool> foregroundApplication{false};
+    std::atomic<bool> foregroundApplication{false},wallpaperEngine{false};
     HWND parent=CreateWindowExW(0,L"STATIC",L"Balanced session verification",
         WS_POPUP,-30000,-30000,320,180,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     std::unique_ptr<Session> session;
@@ -605,6 +605,7 @@ struct PlaybackFixture {
         auto options=ImportOptions(root);options.executable=stub.wstring();
         options.verificationParent=parent;options.balancedMode=balanced;
         options.verificationForegroundApplication=[this]{return foregroundApplication.load();};
+        options.verificationWallpaperEngineRunning=[this]{return wallpaperEngine.load();};
         session=std::make_unique<Session>(GetModuleHandleW(nullptr),options,[](const auto&){});
     }
     ~PlaybackFixture() {
@@ -705,6 +706,31 @@ void ForegroundApplicationPolicyCanBeDisabled(const fs::path& base) {
     fixture.foregroundApplication=true;Pump(2500);
     Expect(fixture.PlayerRunning()&&!fixture.Player().value("pause",true),
         "disabling balanced mode keeps video playback running for foreground apps");
+}
+void WallpaperEngineConflictYieldsAndResumes(const fs::path& base) {
+    PlaybackFixture fixture(base,false,".mp4",false);
+    fixture.wallpaperEngine=true;
+    Expect(fixture.session->Restore(),"restore into a Wallpaper Engine conflict");
+    const auto conflict=[&] {
+        const auto screen=Screen(State(*fixture.session),fixture.display);
+        return screen.value("state","")=="failed"&&
+            screen.value("error","")==std::string("WALLPAPER_CONFLICT_WALLPAPER_ENGINE");
+    };
+    Expect(Wait([&]{return conflict()&&!fixture.PlayerRunning();},5000),
+        "startup yields the wallpaper to Wallpaper Engine without starting a player");
+    Expect(Json::parse(Read(fixture.root/"preferences.json"))["displays"].size()==1,
+        "conflict pause preserves the user's saved wallpaper preference");
+    fixture.wallpaperEngine=false;
+    fixture.Ready(false);
+    Expect(fixture.PlayerRunning(),"wallpaper starts after Wallpaper Engine exits");
+    const auto firstPid=fixture.PlayerPid();
+    fixture.wallpaperEngine=true;
+    Expect(Wait([&]{return conflict()&&!fixture.PlayerRunning();},5000),
+        "a running player stops and reports the conflict when Wallpaper Engine starts");
+    fixture.wallpaperEngine=false;
+    fixture.Ready(false);
+    Expect(fixture.PlayerRunning()&&fixture.PlayerPid()!=0&&fixture.PlayerPid()!=firstPid,
+        "wallpaper resumes with a fresh player after the conflict clears");
 }
 void EarlyResumePlayback(const fs::path& base) {
     PlaybackFixture fixture(base,false);
@@ -1278,6 +1304,7 @@ int main(int argc,char** argv) {
     run("balanced-playback",BalancedPlayback);
     run("foreground-app-pauses-video-in-place",ForegroundApplicationPausesVideoInPlace);
     run("foreground-app-balanced-mode-off",ForegroundApplicationPolicyCanBeDisabled);
+    run("wallpaper-engine-conflict",WallpaperEngineConflictYieldsAndResumes);
     run("early-resume-playback",EarlyResumePlayback);
     run("failed-static-switch",FailedStaticSwitchKeepsSessionPlaying);
     run("native-static-no-player",[](const auto& root){NativeStaticWithoutPlayer(root,false);});

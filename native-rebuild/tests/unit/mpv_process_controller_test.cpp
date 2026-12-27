@@ -1161,6 +1161,16 @@ void TestNativeStaticCallbackSource() {
     controller.Stop(display);
 }
 
+void TestWallpaperEngineProcessNames() {
+    using lume::platform::windows::IsWallpaperEngineProcessName;
+    Expect(IsWallpaperEngineProcessName(L"wallpaper64.exe"), "recognize 64-bit Wallpaper Engine process");
+    Expect(IsWallpaperEngineProcessName(L"wallpaper32.exe"), "recognize 32-bit Wallpaper Engine process");
+    Expect(IsWallpaperEngineProcessName(L"WALLPAPER64.EXE"), "match process names case-insensitively");
+    Expect(!IsWallpaperEngineProcessName(L"wallpaper64.exe.bak") &&
+           !IsWallpaperEngineProcessName(L"wallpaper64") &&
+           !IsWallpaperEngineProcessName(L"lively.exe") &&
+           !IsWallpaperEngineProcessName(L""), "reject unrelated or partial process names");
+}
 void TestNativeAndPlayerSwitches() {
     TemporaryMedia files;
     VerificationWindow window;
@@ -1225,6 +1235,7 @@ int main(int argc, char** argv) {
     TestCancellation();
     TestNativeStaticWithoutPlayer();
     TestNativeStaticCallbackSource();
+    TestWallpaperEngineProcessNames();
     TestNativeAndPlayerSwitches();
     TestUnbalancedStartup();
     TestUnbalancedRecoveryAndRestart();

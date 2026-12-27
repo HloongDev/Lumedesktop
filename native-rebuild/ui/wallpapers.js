@@ -307,6 +307,7 @@ export function wallpaperError(error) {
     "WALLPAPER_CANCELLED":t("操作已取消","Operation cancelled."),
     "WALLPAPER_MEDIA_SERVER":t("壁纸预览暂时不可用，请重试","Wallpaper preview is temporarily unavailable. Please try again."),
     "WALLPAPER_MEDIA_CAPABILITY":t("壁纸媒体暂时不可用，请重新应用","Wallpaper media is temporarily unavailable. Apply it again."),
+    "WALLPAPER_CONFLICT_WALLPAPER_ENGINE":t("检测到 Wallpaper Engine 正在运行，已暂停 Lume 壁纸以避免桌面冲突；退出后会恢复","Wallpaper Engine is running, so Lume wallpaper paused to avoid a desktop conflict. It will resume when Wallpaper Engine exits."),
     "WALLPAPER_SYSTEM_EFFECTS_DISABLED":t("此验证环境未启用桌面壁纸","Desktop wallpapers are disabled in this validation environment."),
     "player-unavailable":t("播放器不可用，请检查安装文件","Player unavailable. Check the installation files."),
     "missing-player":t("播放器不可用，请检查安装文件","Player unavailable. Check the installation files."),

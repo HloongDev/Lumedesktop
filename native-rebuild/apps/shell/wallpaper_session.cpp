@@ -109,6 +109,7 @@ struct ImportPathLess {
 constexpr auto SignInFrameGrace=std::chrono::minutes(2);
 constexpr DWORD SignInFrameGraceMs=static_cast<DWORD>(
     std::chrono::duration_cast<std::chrono::milliseconds>(SignInFrameGrace).count());
+constexpr char WallpaperEngineConflictError[]="WALLPAPER_CONFLICT_WALLPAPER_ENGINE";
 bool IsSignInFrameName(std::wstring_view name) {
     constexpr std::wstring_view prefix=L"display-",suffix=L".jpg";
     if(name.size()<=prefix.size()+suffix.size()||name.substr(0,prefix.size())!=prefix||
@@ -324,6 +325,7 @@ struct WallpaperSession::Impl {
     // attach to. Until this tick that case is retried every DesktopRetryMs and
     // does not count as one of the three retries for a failing player.
     ULONGLONG desktopWaitUntil=0;
+    bool wallpaperEngineConflict=false;
     static constexpr ULONGLONG DesktopRetryMs=500,DesktopWaitMs=60000;
     static constexpr ULONGLONG RecoveryRetryMs=5000,RecoveryCooldownMs=30000,RecoveryHealthyMs=60000,
         ResumeCoalesceMs=3000;
@@ -424,6 +426,31 @@ struct WallpaperSession::Impl {
         if(GetTickCount64()>=desktopWaitUntil)return false;
         for(const auto& [id,failure]:errors)if(failure=="MPV_DESKTOP_NOT_READY")return true;
         return false;
+    }
+    bool WallpaperEngineConflictActive()const{
+        if(options.verification)return options.verificationParent&&options.verificationWallpaperEngineRunning?
+            options.verificationWallpaperEngineRunning():false;
+        return WallpaperEngineRunning();
+    }
+    void EnterWallpaperEngineConflict(){
+        if(wallpaperEngineConflict)return;
+        wallpaperEngineConflict=true;
+        for(auto id:controller->ActiveDisplays())controller->Stop(id);
+        automaticPause.clear();lockSuppressed.clear();pendingGpuRefresh.clear();healthySince.clear();
+        retries.clear();retryAfter.clear();
+        for(const auto& pref:preferences.displays)errors[pref.display]=WallpaperEngineConflictError;
+        RestoreSystemWallpaper(std::nullopt,true);
+        diag::Log("wallpaper","Wallpaper Engine detected; yielding desktop wallpaper");
+    }
+    void LeaveWallpaperEngineConflict(ULONGLONG now){
+        if(!wallpaperEngineConflict)return;
+        wallpaperEngineConflict=false;
+        for(const auto& pref:preferences.displays){
+            if(errors[pref.display]==WallpaperEngineConflictError)errors[pref.display].clear();
+            ResetRecovery(pref.display,now);
+        }
+        desktopWaitUntil=now+DesktopWaitMs;
+        diag::Log("wallpaper","Wallpaper Engine exited; resuming desktop wallpaper");
     }
     std::set<std::uint64_t> automaticPause;
     std::map<std::string,std::string> mediaUrls;
@@ -819,6 +846,9 @@ struct WallpaperSession::Impl {
         return started;
     }
     bool StartPlaybackOnce(const lume::wallpaper::PlaybackPreference& pref) {
+        if(wallpaperEngineConflict||WallpaperEngineConflictActive()){
+            errors[pref.display]=WallpaperEngineConflictError;return false;
+        }
         const auto entry=library.Find(pref.wallpaperId);
         if(!entry){errors[pref.display]="WALLPAPER_LIBRARY_NOT_FOUND";return false;}
         if(!playerAvailable&&entry->item.kind==lume::wallpaper::MediaKind::Video) {
@@ -839,7 +869,12 @@ struct WallpaperSession::Impl {
         const auto refreshGeneration=gpuRefreshGeneration.load();
         if(!controller->Start(pref.display,resolved.path)) {
             // Start either restores the previous media or stops its owned player.
-            errors[pref.display]=controller->LastError();return false;
+            const auto failure=controller->LastError();
+            if(failure=="MPV_DESKTOP_CONFLICT"){
+                EnterWallpaperEngineConflict();
+                errors[pref.display]=WallpaperEngineConflictError;
+            }else errors[pref.display]=failure;
+            return false;
         }
         if(!controller->SetFit(pref.display,pref.cover)||
             !controller->SetVolume(pref.display,pref.volume)||
@@ -1266,6 +1301,18 @@ struct WallpaperSession::Impl {
         displays=std::move(current);
         if(changed)MigrateLegacyDisplayPreferences();
         if(changed)++gpuRefreshGeneration;
+        const bool conflict=WallpaperEngineConflictActive();
+        if(conflict!=wallpaperEngineConflict){
+            if(conflict)EnterWallpaperEngineConflict();
+            else LeaveWallpaperEngineConflict(now);
+            changed=true;
+        }
+        if(wallpaperEngineConflict){
+            for(auto id:controller->ActiveDisplays())controller->Stop(id);
+            UpdateResourceMonitor();Heartbeat();ReleaseMedia();
+            if(changed)Publish();
+            return;
+        }
         if(resumed||changed){
             desktopWaitUntil=now+DesktopWaitMs;
             for(const auto& pref:preferences.displays){
@@ -1287,6 +1334,7 @@ struct WallpaperSession::Impl {
             }
         }
         for(const auto& pref:preferences.displays) {
+            if(wallpaperEngineConflict)break;
             const auto display=std::find_if(displays.begin(),displays.end(),[&](const auto& d){return d.id==pref.display;});
             if(display==displays.end())continue;
             const auto entry=library.Find(pref.wallpaperId);
@@ -1331,7 +1379,11 @@ struct WallpaperSession::Impl {
                 continue;
             }
             if(!controller->EnsurePlayback(pref.display,pref.paused||shouldPause)) {
-                errors[pref.display]=controller->LastError();changed=true;
+                const auto failure=controller->LastError();
+                if(failure=="MPV_DESKTOP_CONFLICT"){
+                    EnterWallpaperEngineConflict();changed=true;continue;
+                }
+                errors[pref.display]=failure;changed=true;
                 healthySince.erase(pref.display);
                 if(GetTickCount64()>=retryAfter[pref.display]) {
                     RecoveryAttempt(pref.display,GetTickCount64());
@@ -1534,7 +1586,7 @@ struct WallpaperSession::Impl {
         diag::Log("wallpaper","display "+std::to_string(pref.display)+" sign-in still set to "+pref.wallpaperId);
     }
     // Puts the user's own Windows wallpaper back (one display, or all of them).
-    void RestoreSystemWallpaper(std::optional<std::uint64_t> only={}){
+    void RestoreSystemWallpaper(std::optional<std::uint64_t> only={},bool restoreActive=false){
         if(options.verification)return;
         LoadFrames();
         if(!framesLoaded||frames.empty())return;
@@ -1546,8 +1598,8 @@ struct WallpaperSession::Impl {
             const auto end=displayId.data()+displayId.size();
             const auto parsed=std::from_chars(displayId.data(),end,id);
             if(parsed.ec!=std::errc{}||parsed.ptr!=end||(only&&*only!=id)||
-                std::any_of(preferences.displays.begin(),preferences.displays.end(),
-                    [id](const auto& pref){return pref.display==id;})) {++item;continue;}
+                (!restoreActive&&std::any_of(preferences.displays.begin(),preferences.displays.end(),
+                    [id](const auto& pref){return pref.display==id;}))) {++item;continue;}
             const auto display=std::find_if(displays.begin(),displays.end(),[&](const auto& d){return d.id==id;});
             if(display==displays.end()){++item;continue;}
             const auto system=net::SystemWallpaper(display->bounds);
@@ -1638,8 +1690,9 @@ struct WallpaperSession::Impl {
         // online catalog cache (megabytes of JSON) is for the manager page.
         displays=EnumerateMpvDisplays();desktopWaitUntil=GetTickCount64()+DesktopWaitMs;
         MigrateLegacyDisplayPreferences();
+        if(!preferences.displays.empty()&&WallpaperEngineConflictActive())EnterWallpaperEngineConflict();
         for(const auto& pref:preferences.displays) {
-            if(stopping)break;
+            if(stopping||wallpaperEngineConflict)break;
             if(std::any_of(displays.begin(),displays.end(),[&](const auto& d){return d.id==pref.display;})) {
                 StartPlayback(pref);
                 retryAfter[pref.display]=GetTickCount64()+(errors[pref.display]=="MPV_DESKTOP_NOT_READY"?DesktopRetryMs:5000);

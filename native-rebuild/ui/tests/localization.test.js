@@ -447,6 +447,7 @@ test("wallpaper error mappings preserve every Chinese message and resolve Englis
     [["WALLPAPER_CANCELLED"], "操作已取消", "Operation cancelled."],
     [["WALLPAPER_MEDIA_SERVER"], "壁纸预览暂时不可用，请重试", "Wallpaper preview is temporarily unavailable. Please try again."],
     [["WALLPAPER_MEDIA_CAPABILITY"], "壁纸媒体暂时不可用，请重新应用", "Wallpaper media is temporarily unavailable. Apply it again."],
+    [["WALLPAPER_CONFLICT_WALLPAPER_ENGINE"], "检测到 Wallpaper Engine 正在运行，已暂停 Lume 壁纸以避免桌面冲突；退出后会恢复", "Wallpaper Engine is running, so Lume wallpaper paused to avoid a desktop conflict. It will resume when Wallpaper Engine exits."],
     [["WALLPAPER_SYSTEM_EFFECTS_DISABLED"], "此验证环境未启用桌面壁纸", "Desktop wallpapers are disabled in this validation environment."],
     [["player-start"], "壁纸启动失败，请重试", "Could not start the wallpaper. Please try again."],
     [["missing", "missing-file"], "文件已丢失，请重新导入", "File missing. Please import it again."],

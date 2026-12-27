@@ -7,6 +7,7 @@
 #include "platform/windows/wallpaper/wallpaper_pipe.h"
 #include "vendor/nlohmann/json.hpp"
 #include <psapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <array>
@@ -25,6 +26,31 @@
 #include <utility>
 
 namespace lume::platform::windows {
+bool IsWallpaperEngineProcessName(const std::wstring& name) {
+    return CompareStringOrdinal(name.c_str(), -1, L"wallpaper32.exe", -1, TRUE) == CSTR_EQUAL ||
+        CompareStringOrdinal(name.c_str(), -1, L"wallpaper64.exe", -1, TRUE) == CSTR_EQUAL;
+}
+
+bool WallpaperEngineRunning() {
+    DWORD currentSession = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &currentSession)) return false;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    bool running = false;
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+        if (!IsWallpaperEngineProcessName(entry.szExeFile)) continue;
+        DWORD session = 0;
+        if (ProcessIdToSessionId(entry.th32ProcessID, &session) && session == currentSession) {
+            running = true;
+            break;
+        }
+    }
+    CloseHandle(snapshot);
+    return running;
+}
+
 namespace {
 using Json = nlohmann::json;
 constexpr wchar_t kHostClass[] = L"Lume.Native.WallpaperHost";
@@ -229,7 +255,12 @@ DesktopParent FindDesktopParent(bool refresh = false) {
         result.parent = result.worker;
     };
     discover();
-    if (!result.parent && !refresh) {
+    if (!result.parent) {
+        // At sign-in Progman can exist before Explorer has created the desktop
+        // icon view. Sending 0x052C in that window races Explorer's own startup
+        // (and Wallpaper Engine's) and can leave a black desktop with only the
+        // cursor visible. Wait for SHELLDLL_DefView and let the session retry.
+        if (!result.shellView) return result;
         spawn();
         discover();
     }
@@ -520,6 +551,7 @@ struct MpvProcessController::Impl {
 
     bool Attach(Player& player, const MpvDisplay& display, bool show = true) {
         if (!OwnedWindow(player.host)) return Fail("MPV_HOST_WINDOW_LOST");
+        if (!verificationParent && WallpaperEngineRunning()) return Fail("MPV_DESKTOP_CONFLICT");
         DesktopParent desktop;
         RECT target = display.bounds;
         if (verificationParent) {

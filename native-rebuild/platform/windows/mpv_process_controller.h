@@ -33,6 +33,12 @@ struct MpvPlayerIdentity {
 
 std::vector<MpvDisplay> EnumerateMpvDisplays();
 
+// Wallpaper Engine also parents its render window into Explorer's wallpaper
+// layer. Match its executable names and current-session presence so Lume can
+// yield instead of competing for the same WorkerW/Progman hierarchy.
+bool IsWallpaperEngineProcessName(const std::wstring& name);
+bool WallpaperEngineRunning();
+
 // Lifecycle and playback methods belong to one actor thread. Its message loop
 // owns the native containers; destruction must also happen on that thread.
 class MpvProcessController final : public lume::wallpaper::IMpvController {
