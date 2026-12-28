@@ -28,6 +28,7 @@ struct DockSessionOptions {
     platform::windows::MinimizeAnimationScope animationScope;
     std::function<bool(HWND, POINT, const std::wstring&, platform::windows::DockShellMenuOptions, HWND, UINT_PTR)> shellContextMenu;
     std::function<UINT(UINT, INPUT*, int)> sendStartInput;
+    std::function<bool()> startMenuVisible;
     std::function<void(POINT)> openNotificationAreaForTest;
 };
 // The Dock bar and its launchpad: pinned and running programs, the Lume

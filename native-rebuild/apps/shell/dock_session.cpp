@@ -52,7 +52,27 @@ constexpr UINT_PTR SettleTimer = 0x7b2, PollTimer = 0x7b3, PrepareTimer = 0x7b4;
 constexpr UINT_PTR EdgeSummonTimer = 0x7b8;
 constexpr UINT_PTR MotionTimer = 0x7b9;
 constexpr UINT EdgeSummonDwellMs = 150;
+constexpr ULONGLONG StartMenuProbeMs = 150;
 constexpr int SummonHotkeyId = 0x7b6;
+bool StartMenuForeground(HWND window) {
+    if (!window) return false;
+    wchar_t cls[64]{};
+    if (!GetClassNameW(window, cls, ARRAYSIZE(cls)) || _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") != 0) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (!pid) return false;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+    wchar_t path[MAX_PATH]{};
+    DWORD length = ARRAYSIZE(path);
+    const bool ok = QueryFullProcessImageNameW(process, 0, path, &length) != FALSE;
+    CloseHandle(process);
+    if (!ok) return false;
+    const wchar_t* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    return _wcsicmp(name, L"StartMenuExperienceHost.exe") == 0 || _wcsicmp(name, L"SearchApp.exe") == 0 ||
+           _wcsicmp(name, L"SearchHost.exe") == 0;
+}
 // LumeWidgetMenu command codes for the Dock menus.
 enum Command : UINT {
     Close = 1, CloseWindow = 24, NoMaterial = 7, Liquid = 8, Frosted = 9, Settings = 11,
@@ -1211,6 +1231,10 @@ struct DockSession::Impl {
         if (GetAsyncKeyState(VK_LWIN) < 0 || GetAsyncKeyState(VK_RWIN) < 0 ||
             GetAsyncKeyState(VK_CONTROL) < 0 || GetAsyncKeyState(VK_MENU) < 0 ||
             GetAsyncKeyState(VK_SHIFT) < 0 || (quickLinks && GetAsyncKeyState('X') < 0)) return;
+        const auto send = [&](UINT n, INPUT* keys) {
+            return options.sendStartInput ? options.sendStartInput(n, keys, sizeof(INPUT)) : SendInput(n, keys, sizeof(INPUT));
+        };
+        const HWND beforeForeground = GetForegroundWindow();
         // Explorer owns both Start (Win) and the Start button context menu (Win+X).
         INPUT input[4]{};
         const UINT count = quickLinks ? 4u : 2u;
@@ -1220,14 +1244,35 @@ struct DockSession::Impl {
             input[i].ki.wVk = win ? VK_LWIN : 'X';
             input[i].ki.dwFlags = (win ? KEYEVENTF_EXTENDEDKEY : 0) | (i >= count / 2 ? KEYEVENTF_KEYUP : 0);
         }
-        const auto send = [&](UINT n, INPUT* keys) {
-            return options.sendStartInput ? options.sendStartInput(n, keys, sizeof(INPUT)) : SendInput(n, keys, sizeof(INPUT));
-        };
         const UINT sent = send(count, input);
         if (sent && sent < count) {
             // A short write must only release keys that this request pressed.
             const UINT releases = quickLinks && sent == 2 ? 2u : 1u;
             send(releases, input + count - releases);
+        }
+        if (quickLinks || sent != count || StartMenuForeground(beforeForeground)) return;
+        if (options.sendStartInput && !options.startMenuVisible) return;
+        const auto opened = [&] {
+            if (options.startMenuVisible) return options.startMenuVisible();
+            return GetForegroundWindow() != beforeForeground;
+        };
+        const ULONGLONG started = GetTickCount64();
+        while (!opened() && GetTickCount64() - started < StartMenuProbeMs) Sleep(15);
+        if (opened()) return;
+        if (GetAsyncKeyState(VK_CONTROL) < 0 || GetAsyncKeyState(VK_ESCAPE) < 0) return;
+        // Win 键被键盘锁或系统拦截时会静默失败；Ctrl+Esc 是 Windows 官方备用快捷键，只在这里兜底。
+        const WORD keys[4] = {VK_CONTROL, VK_ESCAPE, VK_ESCAPE, VK_CONTROL};
+        INPUT fallback[4]{};
+        for (UINT i = 0; i < 4; ++i) {
+            fallback[i].type = INPUT_KEYBOARD;
+            fallback[i].ki.wVk = keys[i];
+            fallback[i].ki.dwFlags = i >= 2 ? KEYEVENTF_KEYUP : 0;
+        }
+        const UINT fallbackSent = send(4u, fallback);
+        if (fallbackSent && fallbackSent < 4u) {
+            // A short write must only release keys that this request pressed.
+            const UINT releases = fallbackSent == 2 ? 2u : 1u;
+            send(releases, fallback + 4u - releases);
         }
     }
     void OpenNotificationArea(std::size_t index) {

@@ -678,11 +678,16 @@ void Scenario() {
         unsigned settings = 0;
         lume::shell::DockSessionOptions options{"dock.json", true};
         std::vector<int> startEvents;
+        bool startVisible = false;
+        bool simulateWinOpensStart = true;
+        options.startMenuVisible = [&] { return startVisible; };
         options.sendStartInput = [&](UINT count, INPUT* input, int) {
             for (UINT i = 0; i < count; ++i) {
                 const int key = input[i].ki.wVk;
                 startEvents.push_back(input[i].ki.dwFlags & KEYEVENTF_KEYUP ? -key : key);
             }
+            if (count == 2 && input[1].ki.wVk == VK_LWIN && (input[1].ki.dwFlags & KEYEVENTF_KEYUP) &&
+                simulateWinOpensStart) startVisible = true;
             return count;
         };
         DockSession session(GetModuleHandleW(nullptr), std::move(options), {}, {}, [&] { ++settings; }, [] { return false; }, &files);
@@ -783,7 +788,15 @@ void Scenario() {
         startEvents.clear();
         SendMessageW(session.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, startPoint);
         SendMessageW(session.Handle(), WM_LBUTTONUP, 0, startPoint);
-        Check(startEvents == std::vector<int>{VK_LWIN, -VK_LWIN}, "Start left-click still opens Windows Start");
+        Check(startEvents == std::vector<int>{VK_LWIN, -VK_LWIN},
+              "Start left-click still opens Windows Start with the Win key by default");
+        startEvents.clear();
+        startVisible = false;
+        simulateWinOpensStart = false;
+        SendMessageW(session.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, startPoint);
+        SendMessageW(session.Handle(), WM_LBUTTONUP, 0, startPoint);
+        Check(startEvents == std::vector<int>{VK_LWIN, -VK_LWIN, VK_CONTROL, VK_ESCAPE, -VK_ESCAPE, -VK_CONTROL},
+              "Start left-click falls back to Ctrl+Esc only when the Win key did not open Start");
         Drag(session.Handle(), startPoint,
              MAKELPARAM(GET_X_LPARAM(startPoint), GET_Y_LPARAM(startPoint) - 155));
         Check(!session.Snapshot().showStartMenu, "dragging Start out of Dock unpins it");
