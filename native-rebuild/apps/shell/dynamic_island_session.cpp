@@ -31,11 +31,20 @@ using namespace platform::windows;
 namespace {
 constexpr std::size_t MaxHistoryEntries = 20;
 constexpr std::size_t MaxHistoryBytes = 2 * 1024 * 1024;
+constexpr std::size_t MaxUnreadEntries = 50;
+constexpr std::size_t MaxUnreadBytes = 1024 * 1024;
 struct SavedReminder {
     std::string kind;
     std::wstring title, body;
     std::int64_t displayedAt = 0;
     std::string taskId;
+    std::uint64_t id = 0;
+};
+struct SavedUnread {
+    std::string source;
+    std::wstring title, body;
+    std::int64_t receivedAt = 0;
+    std::string messageId;
     std::uint64_t id = 0;
 };
 struct HistorySourceName {
@@ -63,6 +72,20 @@ const HistorySourceName* FindHistorySource(std::string_view kind) {
     const auto found = std::find_if(std::begin(HistorySources), std::end(HistorySources),
         [kind](const auto& source) { return source.kind == kind; });
     return found == std::end(HistorySources) ? nullptr : found;
+}
+struct UnreadSourceName {
+    std::string_view kind;
+    const wchar_t* chinese;
+    const wchar_t* english;
+};
+constexpr UnreadSourceName UnreadSources[] = {
+    {"qq", L"QQ", L"QQ"},
+    {"wechat", L"微信", L"WeChat"},
+};
+const UnreadSourceName* FindUnreadSource(std::string_view kind) {
+    const auto found = std::find_if(std::begin(UnreadSources), std::end(UnreadSources),
+        [kind](const auto& source) { return source.kind == kind; });
+    return found == std::end(UnreadSources) ? nullptr : found;
 }
 std::wstring HistoryTime(std::int64_t timestamp) {
     if (timestamp <= 0 || timestamp > 32535215999LL) return {};
@@ -127,6 +150,9 @@ struct DynamicIslandSession::Impl {
     std::deque<SavedReminder> reminderHistory;
     std::uint64_t nextReminderId = 0;
     std::shared_ptr<const std::vector<IslandHistoryEntry>> reminderHistoryView;
+    std::deque<SavedUnread> unreadMessages;
+    std::uint64_t nextUnreadId = 0;
+    std::shared_ptr<const std::vector<IslandHistoryEntry>> unreadMessagesView;
     IslandToolsPreferences toolsPreferences;
     IslandReminderScheduler reminderScheduler;
     IslandNotificationReceiver notificationReceiver;
@@ -202,8 +228,10 @@ struct DynamicIslandSession::Impl {
         toolsError=toolsPreferences.Error();
         tools->onChanged=[this]{ToolsChanged();};
         LoadHistory();
+        LoadUnread();
         LoadRemoteMessageState();
         SyncHistory();
+        SyncUnread();
         window.SetToolsData(tools);
         window.SetTodoSource(options.todos);
         const auto loaded=store.Load(options.preferencesPath);prefs=loaded.value;load=loaded.state;
@@ -375,6 +403,158 @@ struct DynamicIslandSession::Impl {
         reminderHistoryView = std::move(rows);
         EachWindow([&](auto& target) { AttachHistory(target); });
     }
+    std::string UnreadPath() const {
+        const auto& path = options.preferencesPath;
+        if (path.empty()) return {};
+        const auto suffix = path.rfind(".json");
+        return suffix != std::string::npos && suffix + 5 == path.size()
+            ? path.substr(0, suffix) + "-unread-messages.json" : path + ".unread-messages.json";
+    }
+    static std::string BoundedMessageId(std::string_view id) {
+        return id.size() <= 128 && id.find('\0') == std::string_view::npos ? std::string(id) : std::string{};
+    }
+    void LoadUnread() {
+        const auto path = UnreadPath();
+        std::string bytes;
+        if (path.empty() || !files.ReadBounded(path, MaxUnreadBytes, bytes)) return;
+        const auto document = nlohmann::json::parse(bytes, nullptr, false);
+        if (!document.is_object() || document.value("version", nlohmann::json{}) != 1) return;
+        const auto entries = document.find("entries");
+        if (entries == document.end() || !entries->is_array()) return;
+        const bool preview = notificationPreferences.Snapshot().messagePreview;
+        bool rewrite = false;
+        for (const auto& row : *entries) {
+            if (!row.is_object() || !row.contains("source") || !row["source"].is_string() ||
+                !row.contains("receivedAt") || !row["receivedAt"].is_number_integer()) continue;
+            const auto source = row["source"].get<std::string>();
+            if (!FindUnreadSource(source)) continue;
+            const auto timestamp = row["receivedAt"].get<std::int64_t>();
+            if (HistoryTime(timestamp).empty()) continue;
+            std::wstring title, body;
+            if (const auto value = row.find("title"); value != row.end() && value->is_string())
+                title = lume::text::Wide(value->get_ref<const std::string&>());
+            if (const auto value = row.find("body"); value != row.end() && value->is_string())
+                body = lume::text::Wide(value->get_ref<const std::string&>());
+            if (title.size() > 128 || body.size() > 512) continue;
+            if (!preview && (!title.empty() || !body.empty())) {
+                title.clear();
+                body.clear();
+                rewrite = true;
+            }
+            if (unreadMessages.size() == MaxUnreadEntries) {
+                rewrite = true;
+                break;
+            }
+            std::string messageId;
+            if (const auto value = row.find("id"); value != row.end() && value->is_string())
+                messageId = BoundedMessageId(value->get_ref<const std::string&>());
+            unreadMessages.push_back({source, std::move(title), std::move(body), timestamp,
+                                      std::move(messageId), ++nextUnreadId});
+        }
+        if (rewrite) SaveUnread();
+    }
+    bool SaveUnread() {
+        const auto path = UnreadPath();
+        if (path.empty()) return false;
+        auto entries = nlohmann::json::array();
+        for (const auto& row : unreadMessages) {
+            nlohmann::json value{{"source", row.source}, {"receivedAt", row.receivedAt}};
+            if (!row.title.empty()) value["title"] = lume::text::Utf8(row.title);
+            if (!row.body.empty()) value["body"] = lume::text::Utf8(row.body);
+            if (!row.messageId.empty()) value["id"] = row.messageId;
+            entries.push_back(std::move(value));
+        }
+        const auto bytes = nlohmann::json{{"version", 1}, {"entries", std::move(entries)}}.dump();
+        const auto temporary = path + ".tmp";
+        if (bytes.size() <= MaxUnreadBytes && files.Write(temporary, bytes) && files.Rename(temporary, path)) return true;
+        files.Remove(temporary);
+        diag::Log("island-notifications", "unread messages save failed");
+        return false;
+    }
+    auto FindUnreadEntry(std::uint64_t id) {
+        return std::find_if(unreadMessages.begin(), unreadMessages.end(),
+            [id](const auto& item) { return item.id == id; });
+    }
+    void AttachUnread(IslandWindow& target) {
+        target.SetUnreadSource(unreadMessagesView,
+            [this](std::uint64_t id) { return OpenUnreadMessage(id); },
+            [this] { ClearUnreadMessages(); });
+    }
+    void SyncUnread() {
+        auto rows = std::make_shared<std::vector<IslandHistoryEntry>>();
+        rows->reserve(unreadMessages.size());
+        for (const auto& row : unreadMessages) {
+            const auto* source = FindUnreadSource(row.source);
+            if (source) rows->push_back({english ? source->english : source->chinese,
+                row.title, row.body, HistoryTime(row.receivedAt), false, row.id, row.source});
+        }
+        unreadMessagesView = std::move(rows);
+        EachWindow([&](auto& target) { AttachUnread(target); });
+    }
+    std::uint64_t RecordUnreadMessage(const ReceivedIslandNotification& message, bool preview) {
+        if (stopped || !FindUnreadSource(message.source)) return 0;
+        const auto savedTitle = preview ? HistoryText(message.title, 128) : std::wstring{};
+        const auto savedBody = preview ? HistoryText(message.body, 512) : std::wstring{};
+        const auto messageId = BoundedMessageId(message.id);
+        if (!messageId.empty()) {
+            unreadMessages.erase(std::remove_if(unreadMessages.begin(), unreadMessages.end(),
+                [&](const auto& row) { return row.source == message.source && row.messageId == messageId; }),
+                unreadMessages.end());
+        }
+        const auto receivedAt = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        unreadMessages.push_front({message.source, savedTitle, savedBody, receivedAt, messageId, ++nextUnreadId});
+        if (unreadMessages.size() > MaxUnreadEntries) unreadMessages.resize(MaxUnreadEntries);
+        SaveUnread();
+        SyncUnread();
+        return unreadMessages.front().id;
+    }
+    void MarkUnreadRead(std::uint64_t id) {
+        if (stopped || !id) return;
+        const auto found = FindUnreadEntry(id);
+        if (found == unreadMessages.end()) return;
+        const auto index = found - unreadMessages.begin();
+        auto row = std::move(*found);
+        unreadMessages.erase(found);
+        if (!SaveUnread()) {
+            unreadMessages.insert(unreadMessages.begin() + index, std::move(row));
+            SyncUnread();
+            return;
+        }
+        SyncUnread();
+    }
+    bool OpenUnreadMessage(std::uint64_t id) {
+        if (stopped) return false;
+        const auto found = FindUnreadEntry(id);
+        if (found == unreadMessages.end()) return false;
+        const auto source = found->source;
+        if (!notificationReceiver.OpenApp(source, NotificationOpenOrigin::History)) return false;
+        MarkUnreadRead(id);
+        return true;
+    }
+    void ClearUnreadMessages() {
+        if (stopped || unreadMessages.empty()) return;
+        auto previous = std::move(unreadMessages);
+        unreadMessages.clear();
+        if (!SaveUnread()) {
+            unreadMessages = std::move(previous);
+            SyncUnread();
+            return;
+        }
+        SyncUnread();
+    }
+    void ScrubUnreadPreviews() {
+        bool changed = false;
+        for (auto& row : unreadMessages) {
+            if (row.title.empty() && row.body.empty()) continue;
+            row.title.clear();
+            row.body.clear();
+            changed = true;
+        }
+        if (!changed) return;
+        SaveUnread();
+        SyncUnread();
+    }
     std::function<void()> RecordWhenShown(std::string kind, std::wstring_view title, std::wstring_view body,
                                          std::string_view taskId = {}) {
         const auto savedTitle = HistoryText(title, 128);
@@ -444,6 +624,7 @@ struct DynamicIslandSession::Impl {
             },options.notificationAllowed,options.editWidget,SeekHandler());
             mirror->SetToolsData(tools);
             AttachHistory(*mirror);
+            AttachUnread(*mirror);
             mirror->SetTodoSource(options.todos);mirrors.push_back(std::move(mirror));
         }
         const auto released=ReleasedDisplay(value);
@@ -934,6 +1115,7 @@ struct DynamicIslandSession::Impl {
     void SyncNotifications(bool enabled,bool clear=false){
         notificationsEnabled=enabled;
         const auto& p=notificationPreferences.Snapshot();
+        if(!p.messagePreview)ScrubUnreadPreviews();
         const bool remoteMessages=enabled&&options.remoteMessagesEnabled;
         remoteMessageReceiver.Configure(remoteMessages);
         SyncNotificationWake(enabled&&(p.messagesQQ||p.messagesWeChat||(p.offWorkEnabled&&p.offWorkStyle=="squidward")||remoteMessages));
@@ -956,6 +1138,19 @@ struct DynamicIslandSession::Impl {
         }
         if(notice.immediate)pendingNotifications.push_front({std::move(notice),Now()+1000});
         else pendingNotifications.push_back({std::move(notice),Now()+std::max<std::uint64_t>(1000,lifetimeMs)});
+    }
+    void HandleIncomingMessage(ReceivedIslandNotification message, const NotificationReceiverState& receiverState) {
+        if (stopped || !notificationsEnabled) return;
+        const auto& p = notificationPreferences.Snapshot();
+        const bool wanted = message.source == "qq" ? p.messagesQQ : message.source == "wechat" ? p.messagesWeChat : false;
+        if (!wanted || !FindUnreadSource(message.source)) return;
+        const auto source = message.source;
+        diag::Log("island-notifications", "received source=" + source);
+        const auto unreadId = RecordUnreadMessage(message, p.messagePreview);
+        if(message.title.empty())message.title=source=="qq"?(english?L"QQ notification":L"QQ 通知"):(english?L"WeChat alert":L"微信提醒");
+        if(message.body.empty())message.body=source=="qq"?(receiverState.qq=="attention"?(english?L"QQ needs your attention. Click to open.":L"QQ 请求你的注意，轻点打开应用"):(english?L"New notification. Click to open QQ.":L"有新通知，轻点打开 QQ")):(english?L"WeChat needs your attention. Click to open.":L"微信请求你的注意，轻点打开应用");
+        QueueNotification({std::move(message.id),std::move(message.title),std::move(message.body),
+            [this,source,unreadId]{if(notificationReceiver.OpenApp(source))MarkUnreadRead(unreadId);},source,source});
     }
     void PollNotifications(){
         if(stopped)return;
@@ -1007,14 +1202,7 @@ struct DynamicIslandSession::Impl {
                 }
             }
         }
-        for(auto& message:notificationReceiver.Drain()){
-            if(message.source=="qq"?!p.messagesQQ:!p.messagesWeChat)continue;
-            const auto source=message.source;
-            diag::Log("island-notifications","received source="+source);
-            if(message.title.empty())message.title=source=="qq"?(english?L"QQ notification":L"QQ 通知"):(english?L"WeChat alert":L"微信提醒");
-            if(message.body.empty())message.body=source=="qq"?(receiverState.qq=="attention"?(english?L"QQ needs your attention. Click to open.":L"QQ 请求你的注意，轻点打开应用"):(english?L"New notification. Click to open QQ.":L"有新通知，轻点打开 QQ")):(english?L"WeChat needs your attention. Click to open.":L"微信请求你的注意，轻点打开应用");
-            QueueNotification({std::move(message.id),std::move(message.title),std::move(message.body),[this,source]{notificationReceiver.OpenApp(source);},source,source});
-        }
+        for(auto& message:notificationReceiver.Drain())HandleIncomingMessage(std::move(message),receiverState);
         const auto now=Now();
         while(!pendingNotifications.empty()&&pendingNotifications.front().expires<=now){
             diag::Log("island-notifications","expired type="+pendingNotifications.front().notice.icon);
@@ -1547,9 +1735,13 @@ void DynamicIslandSession::SetEnglish(bool english){
     const bool changed=impl_->english!=english;
     impl_->english=english;
     if(!impl_->stopped){
-        if(changed)impl_->SyncHistory();
+        if(changed){impl_->SyncHistory();impl_->SyncUnread();}
         impl_->Paint();
     }
+}
+void DynamicIslandSession::RecordMessageNotification(platform::windows::ReceivedIslandNotification message){
+    if(impl_->stopped||!impl_->notificationsEnabled)return;
+    impl_->HandleIncomingMessage(std::move(message),impl_->notificationReceiver.Snapshot());
 }
 void DynamicIslandSession::Shutdown(){impl_->Shutdown();}
 bool DynamicIslandSession::ShowNotice(const std::string& id,const std::wstring& title,const std::wstring& time){

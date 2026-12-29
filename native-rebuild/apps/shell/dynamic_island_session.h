@@ -9,6 +9,7 @@
 #include "apps/shell/island_reminder_scheduler.h"
 #include "apps/shell/island_tools_preferences.h"
 #include "platform/windows/dynamic_island/island_window.h"
+#include "platform/windows/dynamic_island/notification_receiver.h"
 #include <windows.h>
 #include <array>
 #include <functional>
@@ -152,6 +153,8 @@ public:
     bool ShowNotice(const std::string& taskId,const std::wstring& title,const std::wstring& time);
     void RecordTodoReminder(const std::wstring& title, const std::wstring& time, const std::string& taskId = {});
     void RecordPomodoroReminder(pomodoro::Phase phase);
+    // Ingests one verified app notification: records its unread entry and queues the transient capsule.
+    void RecordMessageNotification(platform::windows::ReceivedIslandNotification message);
     const widget::Preferences& Snapshot() const;
     void Shutdown();
     bool Running() const;
