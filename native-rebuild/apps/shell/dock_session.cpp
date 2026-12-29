@@ -156,6 +156,7 @@ bool SameItems(const std::vector<dock::Item>& a, const std::vector<dock::Item>& 
         return x.kind == y.kind && x.path == y.path && x.name == y.name && x.running == y.running &&
                x.target == y.target && x.runningProgram == y.runningProgram && x.appId == y.appId &&
                x.orderIndex == y.orderIndex && x.previewPaths == y.previewPaths && x.window == y.window &&
+               x.windowCount == y.windowCount &&
                x.animationWindows == y.animationWindows && x.collectionPrograms == y.collectionPrograms;
     });
 }

@@ -160,6 +160,10 @@ struct Item {
     // stands for it (a launcher whose UI runs as another executable).
     std::string runningProgram;
     std::vector<std::uint64_t> animationWindows;
+    // Number of live program windows represented by this icon (grouped by
+    // program, so File Explorer folders share one icon). Zero for items that
+    // do not stand for a running program.
+    std::size_t windowCount = 0;
     std::vector<std::string> collectionPrograms;  // resolved targets, including apps that have not started yet
     std::string appId;
 };
