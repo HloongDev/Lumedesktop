@@ -65,8 +65,12 @@ Identity ValidateIdToken(std::string_view token, const Json& jwks, const TokenCo
         const auto subject = claims.value("sub", "");
         if (subject.empty() || subject.size() > 512 || subject.find_first_of("\r\n\t") != subject.npos ||
             subject.find('\0') != subject.npos || (context.refresh && subject != context.subject)) throw Failure(Error::InvalidToken);
-        if (!context.refresh && (context.nonce.empty() || !claims.contains("nonce"))) throw Failure(Error::InvalidToken);
-        if (claims.contains("nonce") && (context.nonce.empty() || claims["nonce"] != context.nonce)) throw Failure(Error::InvalidToken);
+        const bool hasNonce = claims.contains("nonce");
+        if (hasNonce && !claims["nonce"].is_string()) throw Failure(Error::InvalidToken);
+        const auto tokenNonce = hasNonce ? claims["nonce"].get<std::string>() : std::string{};
+        if (!context.refresh && (context.nonce.empty() || !hasNonce || tokenNonce != context.nonce)) throw Failure(Error::InvalidToken);
+        // Some issuers keep the claim on refresh with an empty string; only a non-empty value must match.
+        if (context.refresh && !tokenNonce.empty() && (context.nonce.empty() || tokenNonce != context.nonce)) throw Failure(Error::InvalidToken);
         HashClaim(claims, "at_hash", context.accessToken, alg == "RS512");
         if (!context.refresh) HashClaim(claims, "c_hash", context.code, alg == "RS512");
         return {subject, expires};

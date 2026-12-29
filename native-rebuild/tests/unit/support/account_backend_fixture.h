@@ -74,7 +74,11 @@ public:
             auto claims = SignedFixture::Claims(now);
             claims["sub"] = subject;
             if (refresh && invalidRefreshIssuer) claims["iss"] = "https://other.example";
-            if (refresh) claims.erase("nonce"); else claims["nonce"] = nonce;
+            if (refresh) {
+                if (wrongRefreshNonce) claims["nonce"] = "wrong-nonce";
+                else if (emptyRefreshNonce) claims["nonce"] = "";
+                else claims.erase("nonce");
+            } else claims["nonce"] = nonce;
             Json tokens{{"access_token", "fixture-access"}, {"refresh_token", refreshToken},
                 {"expires_in", 3600}, {"token_type", "Bearer"}};
             if (!refresh || !omitRefreshId) tokens["id_token"] = signing.Sign(claims);
@@ -192,6 +196,7 @@ public:
     std::atomic<bool> hold{false}, ignoreCancellation{false}, invalidGrant{false}, wrongSubject{false},
         wrongAccount{false}, deviceInactive{false}, deviceUnavailable{false}, unsafeUpload{false}, omitRefreshId{false},
         rotateRefreshTokens{false}, userinfoUnavailable{false}, profileUnavailable{false},
+        emptyRefreshNonce{false}, wrongRefreshNonce{false},
         holdDevice{false}, holdProfileRead{false}, jwksUnavailableAfterRefresh{false},
         invalidRefreshIssuer{false};
     std::int64_t now = 1000;
