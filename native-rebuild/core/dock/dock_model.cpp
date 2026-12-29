@@ -102,6 +102,9 @@ bool EndsWith(std::string_view text, std::string_view suffix) {
     }
     return true;
 }
+std::size_t RunningWindowCount(const RunningApp& app) {
+    return std::max<std::size_t>(1, app.windows.size());
+}
 std::vector<std::string> Terms(const std::string& query) {
     std::vector<std::string> terms;
     std::size_t start = 0;
@@ -515,6 +518,7 @@ std::vector<Item> DockItems(const std::vector<std::string>& pinned, const std::v
             path != paths.end() ? path->second : nullptr;
         if (app) {
             item.running = true;
+            item.windowCount = RunningWindowCount(*app);
             claimed.insert(pathKey(app->executable));
             if (!item.appId.empty()) item.runningProgram = app->executable;
         }
@@ -530,6 +534,7 @@ std::vector<Item> DockItems(const std::vector<std::string>& pinned, const std::v
             claimed.insert(key);
             item.running = true;
             item.runningProgram = app.executable;
+            item.windowCount = RunningWindowCount(app);
             break;
         }
     }
@@ -543,6 +548,7 @@ std::vector<Item> DockItems(const std::vector<std::string>& pinned, const std::v
             if (app.asWindows) continue;  // its window thumbnails stand for it
             extra.push_back({Kind::Running, app.executable, app.name.empty() ? EntryName(app.executable) : app.name, true});
             extra.back().appId = app.appId;
+            extra.back().windowCount = RunningWindowCount(app);
             if (runningPreview) extra.back().window = app.frontWindow;
         }
         if (!extra.empty()) {

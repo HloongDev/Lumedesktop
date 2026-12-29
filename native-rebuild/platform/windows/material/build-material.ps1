@@ -5,7 +5,9 @@ $installation=& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.
 if(!$installation){throw 'MSVC x64 Build Tools are required for the C++/WinRT material module.'}
 $version=(Get-Content (Join-Path $installation 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt')).Trim()
 $msvc=Join-Path $installation "VC/Tools/MSVC/$version"
-$sdk=Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10'
+$sdk=$env:WindowsSdkDir
+if(!$sdk -or !(Test-Path (Join-Path $sdk 'Include'))){ $sdk=Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10' }
+if(!(Test-Path (Join-Path $sdk 'Include'))){ throw 'Windows SDK with C++/WinRT capture headers is required.' }
 $sdkVersion=(Get-ChildItem (Join-Path $sdk Include) -Directory | Where-Object {Test-Path (Join-Path $_.FullName 'cppwinrt/winrt/Windows.Graphics.Capture.h')} | Sort-Object {[version]$_.Name} -Descending | Select-Object -First 1).Name
 if(!$sdkVersion){throw 'Windows SDK with C++/WinRT capture headers is required.'}
 $output=[IO.Path]::GetFullPath($OutputDirectory)

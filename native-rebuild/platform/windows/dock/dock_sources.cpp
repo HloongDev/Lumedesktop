@@ -147,6 +147,7 @@ using Microsoft::WRL::ComPtr;
 struct Window {
     HWND handle;
     std::string key, target, name;
+    std::string program, programKey;  // image path; Explorer folders keep the folder as key/target
     bool explorer;
     std::string appId;
 };
@@ -169,16 +170,27 @@ struct WindowMatch {
     std::string key;
     const std::string& id;
     MatchScope scope;
-    bool pathFallback;
+    bool pathFallback, explorerPin;
     WindowMatch(const std::vector<Window>& windows, const std::string& path, const std::string& requested, MatchScope from)
-        : key(PathKey(path)), id(requested), scope(from), pathFallback(false) {
+        : key(PathKey(path)), id(requested), scope(from), pathFallback(false), explorerPin(false) {
+        const auto target = OrganizerWide(path);
+        const auto file = std::filesystem::path(target);
+        const auto extension = file.extension().wstring();
+        if (extension.size() == 4 && _wcsicmp(extension.c_str(), L".exe") == 0 &&
+            _wcsicmp(file.filename().c_str(), L"explorer.exe") == 0) {
+            // Folder windows report explorer.exe as their image even though
+            // their key is the open folder. Any File Explorer pin or group
+            // (including the shell AppUserModelID pin) owns all of them.
+            explorerPin = true;
+            return;
+        }
         if (scope == MatchScope::Running || id.empty() || std::any_of(windows.begin(), windows.end(),
                 [&](const auto& w) { return w.appId == id; })) return;
-        const auto target = OrganizerWide(path);
-        pathFallback = !_wcsicmp(std::filesystem::path(target).extension().c_str(), L".exe") &&
+        pathFallback = !_wcsicmp(extension.c_str(), L".exe") &&
                        !dock_identity::SharedHost(target);
     }
     bool operator()(const Window& w) const {
+        if (explorerPin && w.explorer && w.programKey == key) return true;
         if (id.empty()) return w.key == key && (scope == MatchScope::Pin || w.appId.empty());
         return w.appId == id || (pathFallback && w.appId.empty() && w.key == key);
     }
@@ -272,7 +284,9 @@ std::vector<Window> Windows(bool resolveExplorerLocations = true) {
         const bool explorer = _wcsicmp(std::filesystem::path(image).filename().c_str(), L"explorer.exe") == 0;
         wchar_t name[64]{};
         if (explorer) GetClassNameW(window, name, ARRAYSIZE(name));
-        state.rows.push_back({window, PathKey(*normalized), *normalized, {},
+        const auto key = PathKey(*normalized);
+        state.rows.push_back({window, key, *normalized, {},
+                              *normalized, key,
                               explorer && (wcscmp(name, L"CabinetWClass") == 0 || wcscmp(name, L"ExploreWClass") == 0),
                               explorer ? std::string{} : std::move(id)});
         return TRUE;
@@ -348,7 +362,11 @@ std::vector<dock::RunningApp> RunningApps() {
     std::map<std::string, std::size_t> seen;
     const auto windows = Windows();
     for (const auto& window : windows) {
-        const auto group = window.appId.empty() ? window.key : "id:" + window.appId;
+        // Every File Explorer folder window is the same program: one Dock
+        // icon stands for all of them, while each window stays individually
+        // addressable as a preview tile.
+        const auto group = window.explorer ? "exe:" + window.programKey :
+            window.appId.empty() ? window.key : "id:" + window.appId;
         const auto [entry, first] = seen.emplace(group, ordered.size());
         if (!first) {
             ordered[entry->second].second.windows.push_back(reinterpret_cast<std::uint64_t>(window.handle));
@@ -363,21 +381,22 @@ std::vector<dock::RunningApp> RunningApps() {
             sequence = firstSeen.emplace(group, nextSequence++).first;
         }
         const auto frontWindow = reinterpret_cast<std::uint64_t>(window.handle);
-        if (!window.name.empty()) {
-            ordered.push_back({sequence->second, {window.target, window.name, false, frontWindow, {frontWindow}}});
+        const auto& executable = window.explorer ? window.program : window.target;
+        if (!window.explorer && !window.name.empty()) {
+            ordered.push_back({sequence->second, {executable, window.name, false, frontWindow, {frontWindow}}});
             continue;
         }
         // Version resources are file reads; the Dock refreshes every few seconds.
         static std::map<std::string, std::wstring> descriptions;
-        auto cached = descriptions.find(window.target);
+        auto cached = descriptions.find(executable);
         if (cached == descriptions.end()) {
             if (descriptions.size() > 512) descriptions.clear();
-            cached = descriptions.emplace(window.target, Description(OrganizerWide(window.target))).first;
+            cached = descriptions.emplace(executable, Description(OrganizerWide(executable))).first;
         }
         const auto& name = cached->second;
-        dock::RunningApp app{window.target, name.empty() ? dock::EntryName(window.target) : OrganizerUtf8(name), false, frontWindow, {frontWindow}};
-        app.appId = window.appId;
-        app.sharedHost = dock_identity::SharedHost(OrganizerWide(window.target));
+        dock::RunningApp app{executable, name.empty() ? dock::EntryName(executable) : OrganizerUtf8(name), false, frontWindow, {frontWindow}};
+        app.appId = window.explorer ? std::string{} : window.appId;
+        app.sharedHost = dock_identity::SharedHost(OrganizerWide(executable));
         ordered.push_back({sequence->second, std::move(app)});
     }
     std::stable_sort(ordered.begin(), ordered.end(),
@@ -404,7 +423,7 @@ std::vector<dock::ProgramWindow> ProgramWindowsFor(const std::string& executable
         if ((!executable.empty() && !matches(window)) || ordered.size() >= 48) continue;
         wchar_t title[256]{};
         GetWindowTextW(window.handle, title, 256);
-        ordered.push_back({sequence, {window.target, OrganizerUtf8(title), reinterpret_cast<std::uint64_t>(window.handle),
+        ordered.push_back({sequence, {window.program, OrganizerUtf8(title), reinterpret_cast<std::uint64_t>(window.handle),
                                       IsIconic(window.handle) != FALSE}});
     }
     since = std::move(still);

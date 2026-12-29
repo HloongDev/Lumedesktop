@@ -980,6 +980,21 @@ struct DockWindow::Impl {
                                  0x296582, opacity * .8f, size * .055f);
         }
     }
+    // A grouped running program (several File Explorer folders, for example)
+    // carries the number of its open windows on the icon's lower-right corner.
+    void DrawWindowCountBadge(WidgetRect icon, std::size_t count) {
+        if (!iconCanvas || count < 2) return;
+        const std::wstring text = count > 99 ? L"99+" : std::to_wstring(count);
+        const float height = std::clamp(icon.height * .28f, 14.f, 20.f);
+        const float font = height * .68f;
+        const float textWidth = iconCanvas->MeasureText(text, font, WidgetTextWeight::Semibold);
+        const float width = std::max(height, textWidth + height * .46f);
+        const float overhang = height * .10f;
+        const WidgetRect badge{icon.x + icon.width - width + overhang,
+                               icon.y + icon.height - height + overhang, width, height};
+        iconCanvas->Rounded(badge, height / 2, 0xe5484d, 1.f);
+        iconCanvas->Text(text, badge, font, 0xffffff, 1.f, WidgetTextWeight::Semibold, WidgetTextAlign::Center);
+    }
     void DrawItem(std::size_t i) {
         const auto& item = items[i];
         auto& m = motion[Key(item)];
@@ -1051,6 +1066,8 @@ struct DockWindow::Impl {
             DrawReflection(bitmap, left, bottom, size, i);
         }
         else iconCanvas->Rounded(r, size * .22f, 0xffffff, .14f);
+        if (item.windowCount > 1 && i != dragged)
+            DrawWindowCountBadge(r, item.windowCount);
         if (item.running && i != dragged)
             iconCanvas->Rounded(Physical({left + size / 2 - 2, bottom + 6, 4, 4}), 2, 0xffffff, .85f);
     }
@@ -1179,7 +1196,9 @@ struct DockWindow::Impl {
         if (item.kind == dock::Kind::Window)
             return {{item.path, item.name, item.window, true}};
         if (ports.windowsFor) return ports.windowsFor(item);
-        return dock_sources::ProgramWindowsFor(item.path, item.appId, item.kind == dock::Kind::Running ?
+        const auto& executable = !item.runningProgram.empty() ? item.runningProgram :
+            !item.target.empty() ? item.target : item.path;
+        return dock_sources::ProgramWindowsFor(executable, item.appId, item.kind == dock::Kind::Running ?
             dock_sources::MatchScope::Running : dock_sources::MatchScope::Pin);
     }
     void ReadPreviewWindows(std::size_t index) {
@@ -1244,6 +1263,10 @@ struct DockWindow::Impl {
                 PreviewClass, dock_ui::Text(L"Lume Dock 窗口预览", L"Lume Dock 視窗預覽", L"Lume Dock window preview"), WS_POPUP, 0, 0, 1, 1, icons, nullptr, instance, this);
             if (!preview) return;
             window_layer::Register(preview,window_layer::Kind::Popup,icons);
+            // The hover preview must be able to sit above a foreground or
+            // always-on-top application; ordinary popups are kept below the
+            // application ceiling by the shared window-layer policy.
+            window_layer::ConfigurePopupOverlay(preview, true);
         }
         previewCanvas = std::make_unique<WidgetCanvas>();
         previewIndex = index;
@@ -1349,8 +1372,15 @@ struct DockWindow::Impl {
         DrawPreview();
         if (previewIndex == None) return;
         if (opening) {
-            const bool summoned = desktopLayer.Summoned();
-            SetWindowPos(preview, summoned ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+            // A hover preview is transient and follows the pointer: keep it
+            // above normal application windows so it is visible even when
+            // the resident Dock itself sits behind the foreground window.
+            // A window that is already topmost is not reordered by a plain
+            // HWND_TOPMOST call, so leave the topmost band first; otherwise a
+            // topmost app opened after the preview was created stays above it.
+            SetWindowPos(preview, HWND_NOTOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            SetWindowPos(preview, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
         }
         if (previewSlideStart) Animate();
