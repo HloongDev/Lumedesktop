@@ -263,6 +263,11 @@ void CheckNotificationText() {
     Check(!SetNotificationPreview(notice, {L"\n\u3000\u00a0\t"}));
     Check(!SetNotificationPreview(notice, {}));
     Check(notice.title.empty() && notice.body.empty() && notice.id == "qq:1");
+    notice.source = "mail";
+    Check(!SetNotificationPreview(notice, {L"网易邮箱大师"}));
+    Check(!SetNotificationPreview(notice, {L"MailMaster"}));
+    Check(SetNotificationPreview(notice, {L"发件人", L"一封新邮件"}));
+    Check(notice.title == L"发件人" && notice.body == L"一封新邮件");
     notice.source = "wechat";
     Check(!SetNotificationPreview(notice, {L"WeChat"}));
     Check(!SetNotificationPreview(notice, {L"微信"}));
@@ -392,20 +397,37 @@ int main(int argc, char** argv) {
     Check(!IsWeChatNotificationSource(L"C:\\Tencent\\Weixin\\WeChat.exe --body"));
     for (const auto* path : {L"", L"C:\\WeChat.exe\\Other.exe", L"C:\\NotWeChat.exe", L"C:\\WeChat.exe.bak"})
         Check(!IsWeChatExecutablePath(path));
+    Check(IsMailMasterExecutablePath(L"C:\\Program Files (x86)\\Netease\\MailMaster\\Application\\5.2\\mailmaster.exe"));
+    Check(IsMailMasterExecutablePath(L"D:\\Apps\\MailMaster\\mailmaster.exe"));
+    Check(IsMailMasterExecutablePath(L"mailmaster.exe"));
+    for (const auto* path : {L"", L"C:\\MailMaster.exe\\Other.exe", L"C:\\NotMailMaster.exe", L"C:\\mailmaster.exe.bak"})
+        Check(!IsMailMasterExecutablePath(path));
+    Check(IsMailMasterNotificationSource(L"C:\\Program Files (x86)\\Netease\\MailMaster\\Application\\5.2\\mailmaster.exe"));
+    Check(IsMailMasterNotificationSource(L"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\\Netease\\MailMaster\\Application\\5.2\\mailmaster.exe"));
+    Check(IsMailMasterNotificationSource(L"NetEase.MailMaster"));
+    Check(IsMailMasterNotificationSource(L"NetEase.MailMaster.Desktop"));
+    Check(!IsMailMasterNotificationSource(L"C:\\Other\\mailmaster.exe"));
+    Check(!IsMailMasterNotificationSource(L"Other.MailMaster"));
+    Check(!IsMailMasterNotificationSource(L"网易邮箱大师"));
+    Check(MatchesInstalledNotificationApp("mail", L"NetEase.MailMaster", L"C:\\Program Files (x86)\\Netease\\MailMaster\\Application\\5.2\\mailmaster.exe"));
+    Check(!MatchesInstalledNotificationApp("mail", L"NetEase.MailMaster", L"C:\\Other\\mailmaster.exe"));
+    Check(!MatchesInstalledNotificationApp("mail", L"NetEase.MailMaster", L"C:\\Program Files\\Netease\\MailMaster\\Other.exe"));
     const auto start = std::chrono::steady_clock::now();
     IslandNotificationReceiver receiver;
     const auto state = receiver.Snapshot();
-    Check(state.qq == "disabled" && state.wechat == "disabled");
+    Check(state.qq == "disabled" && state.wechat == "disabled" && state.mail == "disabled");
     Check(!state.qqRealtime);
     Check(!receiver.RequestAccess());
     Check(receiver.Drain().empty());
     receiver.Configure({false, true, true, true});
     Check(receiver.Snapshot().qq == "disabled");
     Check(receiver.Snapshot().wechat == "disabled");
+    Check(receiver.Snapshot().mail == "disabled");
     Check(!receiver.Snapshot().qqRealtime);
     Check(!receiver.RequestAccess());
     Check(!receiver.OpenApp("wechat"));
     Check(!receiver.OpenApp("qq"));
+    Check(!receiver.OpenApp("mail"));
     UINT32 packageLength = 0;
     if (GetCurrentPackageFullName(&packageLength, nullptr) == APPMODEL_ERROR_NO_PACKAGE) {
         AttentionFixture fixture; fixture.Start();
@@ -432,6 +454,7 @@ int main(int argc, char** argv) {
             return status == "connected" || status == "listening";
         }, __LINE__);
         Check(receiver.Snapshot().qq == "disabled");
+        Check(receiver.Snapshot().mail == "disabled");
         Check(!receiver.Snapshot().qqRealtime);
         const auto hook = FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver");
         Check(hook != nullptr);
@@ -439,7 +462,16 @@ int main(int argc, char** argv) {
         Check(receiver.Drain().empty());
         receiver.Configure({});
         Eventually([&] { return FindWindowForProcess(GetCurrentProcessId(), L"LumeIslandNotificationReceiver") == nullptr; });
-        Check(receiver.Snapshot().qq == "disabled" && receiver.Snapshot().wechat == "disabled");
+        Check(receiver.Snapshot().qq == "disabled" && receiver.Snapshot().wechat == "disabled" &&
+              receiver.Snapshot().mail == "disabled");
+        receiver.Configure({true, false, false, false, true});
+        EventuallyAt([&] {
+            const auto status = receiver.Snapshot().mail;
+            return status == "connected" || status == "error";
+        }, __LINE__, 12000);
+        if (receiver.Snapshot().mail == "connected")
+            Check(receiver.Snapshot().wechat == "disabled" && receiver.Snapshot().qq == "disabled");
+        receiver.Configure({});
     }
     {
         // The application source is an isolated, hidden test child. No real

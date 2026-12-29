@@ -119,6 +119,7 @@ bool IslandController::Start() {
         options.toolsDefaults.clipboardLimit = 100;
         options.notificationDefaults.messagesQQ = true;
         options.notificationDefaults.messagesWeChat = true;
+        options.notificationDefaults.messagesMail = true;
         options.notificationDefaults.messagePreview = true;
         options.availableWidgets = AvailableWidgets();
         options.compactWidgetsEnabled = true;

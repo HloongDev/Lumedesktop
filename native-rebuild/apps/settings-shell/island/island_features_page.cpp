@@ -97,6 +97,7 @@ void IslandFeaturesPage::Build() {
     flag({L"更新通知",L"更新通知",L"Update notifications"},&Notices::updateEnabled);
     flag({L"QQ 通知",L"QQ 通知",L"QQ notifications"},&Notices::messagesQQ,n.messagesQQ ? Connection(state.qq) : labels::Empty);
     flag({L"微信提醒",L"微信提醒",L"WeChat alerts"},&Notices::messagesWeChat,n.messagesWeChat ? Connection(state.wechat) : labels::Empty);
+    flag({L"邮箱大师通知",L"郵箱大師通知",L"MailMaster notifications"},&Notices::messagesMail,n.messagesMail ? Connection(state.mail) : labels::Empty);
     flag({L"显示消息摘要",L"顯示訊息摘要",L"Show message previews"},&Notices::messagePreview,
          {L"仅显示 Windows 通知中由应用提供的正文。",L"僅顯示 Windows 通知中由應用程式提供的內容。",L"Shows only content supplied by apps in Windows notifications."});
     BuildTools(state);

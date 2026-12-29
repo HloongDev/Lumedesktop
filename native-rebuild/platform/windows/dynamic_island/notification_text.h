@@ -15,7 +15,9 @@ inline bool IsAppName(std::string_view source, std::wstring_view text) {
                                  name.data(), static_cast<int>(name.size()), TRUE) == CSTR_EQUAL;
     };
     return source == "qq" ? matches(L"QQ") || matches(L"腾讯QQ") || matches(L"腾讯 QQ") :
-        source == "wechat" && (matches(L"微信") || matches(L"WeChat") || matches(L"Weixin"));
+        source == "wechat" ? matches(L"微信") || matches(L"WeChat") || matches(L"Weixin") :
+        source == "mail" && (matches(L"网易邮箱大师") || matches(L"邮箱大师") ||
+            matches(L"MailMaster") || matches(L"NetEase MailMaster"));
 }
 
 // Limit UTF-16 code units without splitting a surrogate pair, including when

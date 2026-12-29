@@ -514,8 +514,9 @@ void Scenario(const fs::path& root) {
           "fresh remake keeps history and file drops off until explicitly enabled");
     const auto& initialNotices = initial.notices;
     Check(initialNotices.updateEnabled && initialNotices.messagesQQ && initialNotices.messagesWeChat &&
-          initialNotices.messagePreview && !initialNotices.waterEnabled && !initialNotices.weatherRain,
-          "fresh remake enables the four message options independently of scheduled reminders");
+          initialNotices.messagesMail && initialNotices.messagePreview && !initialNotices.waterEnabled &&
+          !initialNotices.weatherRain,
+          "fresh remake enables the message options independently of scheduled reminders");
     auto display = island.Display();
     using Expanded = lume::dynamic_island::ExpandedWidget;
     using Compact = lume::dynamic_island::CompactWidget;
@@ -714,10 +715,12 @@ void Scenario(const fs::path& root) {
     }
     Check(island.SetUpdateNoticesEnabled(false) && !island.UpdateNoticesEnabled(), "turn off update notices");
     auto features=island.Features();
-    Check(features.notices.messagesQQ && features.notices.messagesWeChat && features.notices.messagePreview,
+    Check(features.notices.messagesQQ && features.notices.messagesWeChat &&
+          features.notices.messagesMail && features.notices.messagePreview,
           "changing update notifications preserves message settings");
     features.notices.messagesQQ=false;
     features.notices.messagesWeChat=false;
+    features.notices.messagesMail=false;
     features.notices.messagePreview=false;
     features.notices.sleepTime="25:01";
     Check(!island.SaveNotifications(features.notices), "invalid bedtime rejected");
@@ -733,7 +736,8 @@ void Scenario(const fs::path& root) {
           "restart restores compact order, expanded order, styles, appearance and notification choices");
     const auto restoredFeatures=island.Features();
     Check(!restoredFeatures.notices.messagesQQ && !restoredFeatures.notices.messagesWeChat &&
-          !restoredFeatures.notices.messagePreview, "saved notification opt-outs override first-run defaults");
+          !restoredFeatures.notices.messagesMail && !restoredFeatures.notices.messagePreview,
+          "saved notification opt-outs override first-run defaults");
     Check(restoredFeatures.notices.waterEnabled && restoredFeatures.notices.sleepTime=="22:25" &&
           !restoredFeatures.tools.history.images && restoredFeatures.tools.history.days==30 && !island.Display().compactPlayback,
           "feature preferences survive a restart");
