@@ -80,10 +80,24 @@ void Placement() {
     const auto large = TrayOrigin(anchor, Side::Above, work, 2200, 1300);
     Check(large.x == work.left && large.y == work.top);
 }
+
+void TooltipAvoidance() {
+    const LONG_PTR xamlTip = WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST;
+    Check(IsTrayOverflowTooltipStyle(xamlTip, L"Xaml_WindowedPopupClass"));
+    Check(!IsTrayOverflowTooltipStyle(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
+        L"Xaml_WindowedPopupClass"));
+    Check(IsTrayOverflowTooltipStyle(WS_EX_TOPMOST, L"tooltips_class32"));
+    Check(!IsTrayOverflowTooltipStyle(WS_EX_NOACTIVATE | WS_EX_TOPMOST, L"#32768"));
+    const LONG_PTR clickThrough = ClickThroughTooltipExStyle(xamlTip);
+    Check((clickThrough & WS_EX_LAYERED) != 0 && (clickThrough & WS_EX_TRANSPARENT) != 0 &&
+          (clickThrough & WS_EX_NOREDIRECTIONBITMAP) != 0 && (clickThrough & WS_EX_NOACTIVATE) != 0);
+    Check(ClickThroughTooltipExStyle(clickThrough) == clickThrough);
+}
 }
 int main() {
     ClassicToolbar();
     Selection();
     Placement();
-    std::cout << "PASS: tray button ambiguity, RTL, localization and multi-monitor placement\n";
+    TooltipAvoidance();
+    std::cout << "PASS: tray button ambiguity, RTL, localization, placement and tooltip avoidance\n";
 }

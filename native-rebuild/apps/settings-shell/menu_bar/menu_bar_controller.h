@@ -53,6 +53,7 @@ public:
     bool SetApplicationMenus(bool);
     bool SetReserveWorkArea(bool);
     bool SetHideFullscreen(bool);
+    bool SetAutoHide(bool);
     bool SetMaterial(menu_bar::Material);
     bool Reset();
     bool Retry();

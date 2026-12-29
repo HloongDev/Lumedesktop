@@ -37,6 +37,8 @@ struct LaunchpadPorts {
     std::function<void(POINT screen)> backgroundContext;
     // The maximize button toggled the full-screen launchpad (persist it).
     std::function<void(bool maximized)> maximized;
+    // The user dragged, resized, or reset the classic floating launchpad (persist it).
+    std::function<void(const dock::LaunchpadCustomBounds& bounds, bool resetScale)> boundsChanged;
     // An explicit shell image-list update invalidates existing file icons too.
     std::function<void()> refreshIcons;
     std::function<void()> pageChanged;
@@ -53,6 +55,14 @@ struct LaunchpadPorts {
 class LaunchpadWindow final {
 public:
     static constexpr float CornerRadius = 32, PreferredWidth = 900, PreferredHeight = 540;
+    enum ResizeEdge : unsigned {
+        ResizeNone = 0,
+        ResizeLeft = 1,
+        ResizeRight = 2,
+        ResizeTop = 4,
+        ResizeBottom = 8
+    };
+    static constexpr float ResizeRimBand = 9.f, ResizeCornerBand = 22.f;
     struct Layout {
         float width = 0, height = 0;
         int columns = 7, rows = 3;
@@ -80,6 +90,8 @@ public:
     void SetFrosted(bool);
     void SetMaterial(bool frosted, bool transparent, bool acrylic = false);
     bool SetAppearance(int panelScale,int iconScale);
+    bool SetCustomBounds(const dock::LaunchpadCustomBounds&);
+    dock::LaunchpadCustomBounds CustomBounds() const;
     // Maximized, the launchpad uses the entire monitor, including the Dock area.
     bool SetMaximized(bool);
     bool Maximized() const;
@@ -92,6 +104,7 @@ public:
     void Stop();
     HWND Handle() const;
     HWND SearchHandle() const;
+    HWND ResetHandle() const;
     WidgetMaterialState MaterialState() const;
     // Empty id returns to the flat grid. An expanded launchpad collection has
     // its own search query at the top and its title at the bottom.
@@ -117,10 +130,10 @@ public:
     // Testing: skip to the end of running animations.
     void Settle();
     static constexpr int MaximizedRows = 5;
-    // The launchpad fills its monitor. Collection popups stay compact.
-    static constexpr bool FullScreenOnly = true;
-    // Fullscreen has no restore-to-panel control.
-    static constexpr bool MaximizeAvailable = false;
+    // Support both the classic floating panel and fullscreen launchpad.
+    static constexpr bool FullScreenOnly = false;
+    // Expose the top-right maximize / restore control in the launchpad header.
+    static constexpr bool MaximizeAvailable = true;
     static Layout LayoutFor(float width, float height, bool collection = false,int iconScale = 100, bool maximized = false);
     static Layout PopupLayoutFor(float width, float height);
     static Layout MaximizedLayoutFor(RECT screen, unsigned dpi,
@@ -129,6 +142,10 @@ public:
     static WidgetRect PagerDot(const Layout&, int page, int pages, int targetPage);
     static HitResult Hit(const Layout&, std::size_t itemsOnPage, int page, int pages, float x, float y,
                          bool collection = false);
+    static unsigned ResizeEdgesAt(float width, float height, float x, float y, bool resizable = true);
+    static RECT ResizePanelRect(const RECT& start, unsigned edges, LONG dx, LONG dy,
+                                const RECT& work, unsigned dpi);
+    static RECT MovePanelRect(const RECT& start, LONG dx, LONG dy, const RECT& work, unsigned dpi);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

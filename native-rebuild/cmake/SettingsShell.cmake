@@ -492,6 +492,13 @@ if(BUILD_TESTING)
     add_test(NAME lume-remake-${suite} COMMAND lume-remake-${suite}-test)
     set_tests_properties(lume-remake-${suite} PROPERTIES TIMEOUT 30 LABELS "isolated;${suite}")
   endforeach()
+  add_executable(lume-dock-page-test tests/unit/dock_page_test.cpp
+    apps/settings-shell/dock/dock_page.cpp apps/settings-shell/ui/settings_rows.cpp
+    apps/settings-shell/ui/settings_canvas.cpp apps/settings-shell/ui/choice_menu.cpp)
+  target_link_libraries(lume-dock-page-test PRIVATE lume-settings-dock lume-settings-materials d2d1 dwrite comdlg32 comctl32 ole32)
+  lume_enable_native_warnings(lume-dock-page-test)
+  add_test(NAME lume-dock-page COMMAND lume-dock-page-test)
+  set_tests_properties(lume-dock-page PROPERTIES TIMEOUT 30 LABELS "isolated;dock;settings" RUN_SERIAL TRUE)
   add_executable(lume-island-anchor-test tests/unit/island_anchor_test.cpp)
   add_executable(lume-domestic-player-test tests/unit/domestic_player_test.cpp)
   add_executable(lume-player-probe EXCLUDE_FROM_ALL tests/tools/system_media_probe.cpp)

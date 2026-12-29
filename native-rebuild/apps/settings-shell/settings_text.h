@@ -29,14 +29,14 @@ inline constexpr Text TaskbarTerms{
     L"taskbar appearance transparency auto hide fully hidden restore"};
 inline constexpr Text MenuBar{L"顶部菜单栏", L"頂部選單列", L"Menu Bar"};
 inline constexpr Text MenuBarTerms{
-    L"顶部菜单栏 顶栏 状态栏 快捷入口 壁纸快捷入口 组件快捷入口 应用菜单 文件 编辑 窗口 帮助 显示器 全屏 时间 输入法 控制中心",
-    L"頂部選單列 頂欄 狀態列 快速入口 桌布快速入口 元件快速入口 應用程式選單 檔案 編輯 視窗 說明 螢幕 全螢幕 時間 輸入法 控制中心",
-    L"top menu bar status bar quick access wallpapers wallpaper shortcut widgets widget shortcut application menus file edit window help displays fullscreen clock input control center"};
+    L"顶部菜单栏 顶栏 状态栏 快捷入口 壁纸快捷入口 组件快捷入口 应用菜单 文件 编辑 窗口 帮助 显示器 全屏 自动隐藏 隐藏菜单栏 时间 输入法 控制中心",
+    L"頂部選單列 頂欄 狀態列 快速入口 桌布快速入口 元件快速入口 應用程式選單 檔案 編輯 視窗 說明 螢幕 全螢幕 自動隱藏 隱藏選單列 時間 輸入法 控制中心",
+    L"top menu bar status bar quick access wallpapers wallpaper shortcut widgets widget shortcut application menus file edit window help displays fullscreen auto hide auto-hide automatically hide clock input control center"};
 inline constexpr Text Dock{L"Dock 栏美化", L"Dock 列美化", L"Dock"};
 inline constexpr Text DockTerms{
-    L"Dock 栏美化 启动台 图标 圆角 运行窗口 显示器 反射 动画 材质 快捷键 屏幕边缘 系统托盘 控制中心 桌面右上角状态图标 顶栏",
-    L"Dock 列美化 啟動台 圖示 圓角 執行視窗 顯示器 反射 動畫 材質 快捷鍵 螢幕邊緣 系統匣 控制中心 桌面右上角狀態圖示 頂欄",
-    L"dock appearance launchpad icons corner radius running windows display reflection animation material shortcut edge notification area control center status icons top right"};
+    L"Dock 栏美化 启动台 旧版启动台 悬浮面板 启动台样式 启动台大小 全屏 图标 圆角 运行窗口 显示器 反射 动画 材质 快捷键 屏幕边缘 系统托盘 控制中心 桌面右上角状态图标 顶栏",
+    L"Dock 列美化 啟動台 舊版啟動台 懸浮面板 啟動台樣式 啟動台大小 全螢幕 圖示 圓角 執行視窗 顯示器 反射 動畫 材質 快捷鍵 螢幕邊緣 系統匣 控制中心 桌面右上角狀態圖示 頂欄",
+    L"dock appearance launchpad classic launchpad floating panel launchpad style launchpad size fullscreen icons corner radius running windows display reflection animation material shortcut edge notification area control center status icons top right"};
 inline constexpr Text IconHiding{L"图标隐藏", L"圖示隱藏", L"Icon hiding"};
 inline constexpr Text DesktopIcons{L"图标美化", L"圖示美化", L"Icon appearance"};
 inline constexpr Text DesktopIconsTerms{

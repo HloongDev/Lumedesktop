@@ -86,22 +86,22 @@ void NewAndRestart() {
         controller.Preferences().wallpaperShortcut&&state->preferences.wallpaperShortcut,
         "fresh initialization shows the wallpaper shortcut on the frosted bar without creating a profile");
     Check(controller.SetEnabled(false)&&controller.SetAllDisplays(false)&&controller.SetApplicationMenus(false)&&controller.SetReserveWorkArea(false)&&
-        controller.SetHideFullscreen(false)&&controller.SetWallpaperShortcut(false)&&!controller.Enabled(),
-        "inactive display and shortcut choices can be saved independently");
+        controller.SetHideFullscreen(false)&&controller.SetAutoHide(true)&&controller.SetWallpaperShortcut(false)&&!controller.Enabled(),
+        "inactive display, auto-hide and shortcut choices can be saved independently");
     Check(controller.SetMaterial(Material::Transparent)&&state->preferences.material==Material::Transparent&&
         !controller.Enabled(),"an inactive bar retains its selected material");
     Check(controller.SetEnabled(true)&&controller.Running()&&!state->preferences.allDisplays&&
         !state->preferences.applicationMenus&&!state->preferences.reserveWorkArea&&!state->preferences.hideFullscreen&&
-        state->preferences.material==Material::Transparent&&!state->preferences.wallpaperShortcut,
-        "the enabled runtime receives every saved display option");
-    Check(controller.SetEnabled(false)&&!controller.Running()&&!controller.Preferences().allDisplays,
+        state->preferences.autoHide&&state->preferences.material==Material::Transparent&&!state->preferences.wallpaperShortcut,
+        "the enabled runtime receives every saved display option including auto-hide");
+    Check(controller.SetEnabled(false)&&!controller.Running()&&!controller.Preferences().allDisplays&&controller.Preferences().autoHide,
         "turning the bar off retains the other choices");
     controller.Shutdown();
     MenuBarController restarted(&files,Port(state));
     Check(restarted.Initialize(nullptr,nullptr,Path,{},false)&&!restarted.Enabled()&&
-        !restarted.Preferences().allDisplays&&!restarted.Preferences().applicationMenus&&
+        !restarted.Preferences().allDisplays&&!restarted.Preferences().applicationMenus&&restarted.Preferences().autoHide&&
         restarted.Preferences().material==Material::Transparent&&!restarted.Preferences().wallpaperShortcut,
-        "restart preserves a disabled shortcut, disabled bar and custom material");
+        "restart preserves auto-hide, a disabled shortcut, disabled bar and custom material");
     Check(restarted.Reset()&&restarted.Preferences()==Preferences{}&&restarted.Running(),
         "reset restores enabled frosted defaults");
 }
@@ -228,11 +228,36 @@ void WallpaperShortcutGroup() {
             "reset restores only the wallpaper shortcut and clears the previous error");
     }
     remake::Navigation navigation;
-    for(const auto* term:{L"快捷入口",L"壁纸快捷入口",L"快速入口",L"桌布快速入口",L"Quick access",L"Wallpaper shortcut"}) {
+    for(const auto* term:{L"快捷入口",L"壁纸快捷入口",L"快速入口",L"桌布快速入口",L"Quick access",L"Wallpaper shortcut",
+                          L"自动隐藏",L"自動隱藏",L"auto hide"}) {
         navigation.Filter(term);
         Check(std::any_of(navigation.Visible().begin(),navigation.Visible().end(),[](const auto* item) {
             return item->page==remake::Page::MenuBar;
-        }),"localized shortcut searches find the menu bar page");
+        }),"localized shortcut and auto-hide searches find the menu bar page");
+    }
+    // Verify auto-hide switch & display behavior group reset in MenuBarPage.
+    {
+        auto behavior = original;
+        behavior.enabled = true;
+        behavior.autoHide = false;
+        behavior.hideFullscreen = false;
+        behavior.reserveWorkArea = false;
+        Check(controller.Apply(behavior), "setup display behavior fixture");
+        page.Refresh("zh-CN");
+        const auto autoHideRow = page.GuideTarget(bounds, {5, 0, 1});
+        const auto reserveRowBefore = page.GuideTarget(bounds, {5, 2, 1});
+        Check(autoHideRow.bottom > autoHideRow.top && reserveRowBefore.bottom > reserveRowBefore.top,
+            "auto-hide and reserve-space switches are both visible when auto-hide is off");
+        Check(page.Click(nullptr, bounds, bounds.right - 24, (autoHideRow.top + autoHideRow.bottom) / 2) &&
+            controller.Preferences().autoHide && state->preferences.autoHide,
+            "clicking the auto-hide switch enables auto-hide");
+        const auto reserveRowHidden = page.GuideTarget(bounds, {5, 2, 1});
+        Check(reserveRowHidden.bottom <= reserveRowHidden.top,
+            "reserve-space switch hides while auto-hide owns top edge space");
+        Check(page.Click(nullptr, bounds, bounds.right - 18, autoHideRow.top - 16) &&
+            !controller.Preferences().autoHide && controller.Preferences().hideFullscreen &&
+            controller.Preferences().reserveWorkArea,
+            "display behavior group reset restores auto-hide, hideFullscreen and reserveWorkArea defaults");
     }
 }
 void RealPersistenceAndMigration() {
@@ -250,6 +275,7 @@ void RealPersistenceAndMigration() {
     Preferences saved{false,false,true,false,true,Material::Automatic};
     auto legacy=nlohmann::json::parse(menu_bar::Encode(saved));legacy["version"]=1;legacy["preferences"].erase("material");
     legacy["preferences"].erase("wallpaperShortcut"); legacy["preferences"].erase("widgetShortcut");
+    legacy["preferences"].erase("autoHide");
     const auto original=legacy.dump();
     Check(files.Write(path,original),"write a real valid version-1 profile in the isolated directory");
     auto state=std::make_shared<State>();
@@ -265,8 +291,8 @@ void RealPersistenceAndMigration() {
         for(const auto material:{Material::Transparent,Material::Frosted,Material::Liquid,Material::Automatic}) {
             Check(controller.SetMaterial(material),"each material saves to the actual local file adapter");
             saved.material=material;
-            Check(state->preferences==saved&&files.Read(path,bytes)&&nlohmann::json::parse(bytes)["version"]==4,
-                "runtime and real version-4 file confirm the same complete profile");
+            Check(state->preferences==saved&&files.Read(path,bytes)&&nlohmann::json::parse(bytes)["version"]==5,
+                "runtime and real version-5 file confirm the same complete profile");
             MenuBarController reopened(&files,Port(std::make_shared<State>()));
             Check(reopened.Initialize(nullptr,nullptr,path,{},false)&&reopened.Preferences()==saved&&!reopened.Running(),
                 "a fresh controller reloads each real material selection and preserves saved-off");

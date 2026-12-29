@@ -86,16 +86,21 @@ void MenuBarPage::Build() {
         });
     rows_.Group({L"显示行为", L"顯示行為", L"Display behavior"}, [this] {
         auto next = controller_.Preferences();
+        next.autoHide = menu_bar::Preferences{}.autoHide;
         next.reserveWorkArea = menu_bar::Preferences{}.reserveWorkArea;
         next.hideFullscreen = menu_bar::Preferences{}.hideFullscreen;
         const bool ok = controller_.Apply(next);
         RebuildAfterCommit();
         return ok;
     });
+    rows_.Switch({L"自动隐藏顶部菜单栏", L"自動隱藏頂部選單列", L"Automatically hide menu bar"}, p.autoHide,
+        [commit](int value) { return commit(&MenuBarController::SetAutoHide, value); });
     rows_.Switch({L"全屏时自动隐藏", L"全螢幕時自動隱藏", L"Hide during fullscreen"}, p.hideFullscreen,
         [commit](int value) { return commit(&MenuBarController::SetHideFullscreen, value); });
-    rows_.Switch({L"为菜单栏保留顶部空间", L"為選單列保留頂部空間", L"Reserve space at the top"}, p.reserveWorkArea,
-        [commit](int value) { return commit(&MenuBarController::SetReserveWorkArea, value); });
+    if (!p.autoHide) {
+        rows_.Switch({L"为菜单栏保留顶部空间", L"為選單列保留頂部空間", L"Reserve space at the top"}, p.reserveWorkArea,
+            [commit](int value) { return commit(&MenuBarController::SetReserveWorkArea, value); });
+    }
     if (!controller_.Error().empty()) {
         rows_.Group({L"恢复", L"恢復", L"Recovery"});
         rows_.Action({L"重新载入并重试", L"重新載入並重試", L"Reload and retry"}, [this](int) {

@@ -235,8 +235,8 @@ void Empty(const MenuBarRuntime& runtime) {
     const auto state = runtime.Inspect();
     Require(!runtime.Running() && runtime.Handles().empty(), "disabled windows");
     Require(state.bars == 0 && state.registeredAppBars == 0 && state.foregroundHooks == 0 &&
-        state.objectHooks == 0 && state.statusTimer == 0 && state.eventTimer == 0 && state.wallpaperSampler == 0 &&
-        state.wallpaperSamples == 0, "disabled resources and sampler");
+        state.objectHooks == 0 && state.statusTimer == 0 && state.eventTimer == 0 && state.autoHideTimer == 0 &&
+        state.wallpaperSampler == 0 && state.wallpaperSamples == 0, "disabled resources and sampler");
 }
 void Verify() {
     PrivateDesktop desktop;
@@ -270,6 +270,8 @@ void Verify() {
     options.foregroundWindow = [&fixture] { return fixture.window; };
     std::vector<std::uint32_t> wallpaperColors;
     options.wallpaperColors = [&wallpaperColors](RECT) { return wallpaperColors; };
+    POINT injectedCursor{primary->rcMonitor.left + 200, primary->rcMonitor.top + 400};
+    options.cursorPosition = [&injectedCursor](POINT& out) { out = injectedCursor; return true; };
     lume::menu_bar::Preferences preferences;
     preferences.enabled = false;
     Require(runtime.Initialize(options, preferences), "initialize disabled");
@@ -537,6 +539,74 @@ void Verify() {
     for (int cycle = 0; cycle < 3; ++cycle) {
         preferences.enabled = false; Require(Apply(runtime, preferences), "disable lifecycle"); Empty(runtime);
         preferences.enabled = true; Require(Apply(runtime, preferences), "enable lifecycle");
+    }
+    // Auto-hide top menu bar: hidden by default, reveals on top-edge hover, stays open for owned popups,
+    // retracts after leaving, and respects fullscreen suppression.
+    {
+        preferences.allDisplays = true;
+        preferences.hideFullscreen = true;
+        preferences.reserveWorkArea = true;
+        preferences.autoHide = true;
+        SetWindowLongPtrW(fixture.window, GWL_STYLE, WS_OVERLAPPEDWINDOW);
+        SetWindowPos(fixture.window, nullptr, screen.left + 80, screen.top + 100, 440, 280,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
+        injectedCursor = {screen.left + 200, screen.top + 400};
+        Require(Apply(runtime, preferences), "enable auto-hide menu bar");
+        const auto autoHandles = runtime.Handles();
+        Require(autoHandles.size() == displays.size(), "auto-hide creates bar windows for active monitors");
+        Require(runtime.Inspect().autoHideTimer == 1 && runtime.Inspect().registeredAppBars == 0 &&
+            runtime.Inspect().statusTimer == 0, "auto-hide starts timer, drops AppBar reservation and suspends status timer");
+        for (const auto handle : autoHandles)
+            Require(!IsWindowVisible(handle), "auto-hide starts all bars hidden when cursor is away from top edge");
+        HWND primaryBar = nullptr;
+        for (const auto handle : autoHandles) {
+            if (MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST) ==
+                MonitorFromRect(&screen, MONITOR_DEFAULTTONEAREST)) { primaryBar = handle; break; }
+        }
+        Require(primaryBar != nullptr, "locate primary monitor bar for auto-hide");
+        // Move cursor to primary monitor top edge -> reveals primary bar only.
+        injectedCursor = {screen.left + 200, screen.top};
+        Pump(360);
+        Require(IsWindowVisible(primaryBar) != FALSE && runtime.Inspect().statusTimer == 1,
+            "moving cursor to top edge reveals that monitor's menu bar");
+        for (const auto handle : autoHandles) {
+            if (handle != primaryBar)
+                Require(!IsWindowVisible(handle), "other monitor bars stay hidden when cursor is on primary top edge");
+        }
+        // Keep cursor inside bar hover strip -> bar stays visible.
+        injectedCursor = {screen.left + 200, screen.top + 20};
+        Pump(380);
+        Require(IsWindowVisible(primaryBar) != FALSE, "hovering over the revealed menu bar keeps it open");
+        // An owned popup keeps the revealed bar open even when the cursor moves away.
+        HWND ownedPopup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP,
+            screen.left + 120, screen.top + 60, 120, 120, primaryBar, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Require(ownedPopup != nullptr, "create owned popup fixture");
+        ShowWindow(ownedPopup, SW_SHOWNOACTIVATE);
+        injectedCursor = {screen.left + 200, screen.top + 400};
+        Pump(420);
+        Require(IsWindowVisible(primaryBar) != FALSE, "visible owned popup keeps auto-hide menu bar open");
+        DestroyWindow(ownedPopup);
+        // After popup closes and cursor stays away, bar retracts after leave delay + animation.
+        Pump(650);
+        Require(!IsWindowVisible(primaryBar) && runtime.Inspect().statusTimer == 0,
+            "menu bar retracts after popup closes and cursor leaves");
+        // Fullscreen window suppresses auto-hide reveal even when cursor moves to top edge.
+        SetWindowLongPtrW(fixture.window, GWL_STYLE, WS_POPUP);
+        SetWindowPos(fixture.window, nullptr, screen.left, screen.top, screen.right - screen.left, screen.bottom - screen.top,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
+        runtime.Refresh();
+        injectedCursor = {screen.left + 200, screen.top};
+        Pump(300);
+        Require(!IsWindowVisible(primaryBar), "fullscreen window suppresses auto-hide top-edge reveal");
+        SetWindowLongPtrW(fixture.window, GWL_STYLE, WS_OVERLAPPEDWINDOW);
+        SetWindowPos(fixture.window, nullptr, screen.left + 80, screen.top + 100, 440, 280,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
+        // Disabling auto-hide restores always-visible bars and stops auto-hide timer.
+        preferences.autoHide = false;
+        preferences.allDisplays = false;
+        Require(Apply(runtime, preferences) && runtime.Inspect().autoHideTimer == 0 &&
+            IsWindowVisible(runtime.Handles().front()) != FALSE,
+            "disabling auto-hide restores always-visible menu bar");
     }
     clickWallpaper(runtime.Handles().front());
     runtime.Shutdown();

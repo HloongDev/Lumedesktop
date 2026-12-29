@@ -149,6 +149,16 @@ bool ValidPositionMode(int value) { return value >= PositionCenter && value <= P
 bool ValidPositionOffset(int value) { return value >= MinPositionOffset && value <= MaxPositionOffset; }
 bool ValidBottomOffset(int value) { return value >= MinBottomOffset && value <= MaxBottomOffset; }
 bool ValidIconSpacing(int value) { return value >= MinIconSpacing && value <= MaxIconSpacing; }
+bool ValidLaunchpadBounds(const LaunchpadCustomBounds& bounds) {
+    const bool sizeValid = (bounds.width == 0 && bounds.height == 0) ||
+        (bounds.width >= MinLaunchpadWidth && bounds.width <= MaxLaunchpadWidth &&
+         bounds.height >= MinLaunchpadHeight && bounds.height <= MaxLaunchpadHeight);
+    const bool posValid = bounds.customPosition
+        ? (bounds.x >= 0 && bounds.x <= MaxLaunchpadPosition &&
+           bounds.y >= 0 && bounds.y <= MaxLaunchpadPosition)
+        : (bounds.x == 0 && bounds.y == 0);
+    return sizeValid && posValid;
+}
 bool ValidSummonShortcut(unsigned code) noexcept {
     if (code == 0) return true;
     if (code > 4095) return false;
@@ -182,6 +192,8 @@ bool Valid(const Preferences& value, const TextKey& pathKey) {
            value.animationDuration>=50 && value.animationDuration<=2000 &&
            value.launchpadScale>=MinLaunchpadScale&&value.launchpadScale<=MaxLaunchpadScale&&
            value.launchpadIconScale>=MinLaunchpadIconScale&&value.launchpadIconScale<=MaxLaunchpadIconScale&&
+           ValidLaunchpadBounds({value.launchpadWidth, value.launchpadHeight,
+               value.launchpadCustomPosition, value.launchpadX, value.launchpadY}) &&
            (value.summonMode == SummonMode::Shortcut || value.summonMode == SummonMode::Edge) &&
            ValidSummonShortcut(value.summonShortcutCode)&&
            ValidEdge(value.edge) && ValidPosition(value.position) && ValidPositionMode(value.positionMode) && ValidPositionOffset(value.positionOffset) &&
@@ -223,6 +235,15 @@ bool Encode(const Preferences& value, std::string& output) {
         if (!value.screenIdentity.empty()) text["screenIdentity"] = value.screenIdentity;
         if (!value.showNotificationArea) text["showNotificationArea"] = false;
         if (value.statusIcons) text["statusIcons"] = true;
+        if (value.launchpadWidth > 0 || value.launchpadHeight > 0) {
+            text["launchpadWidth"] = value.launchpadWidth;
+            text["launchpadHeight"] = value.launchpadHeight;
+        }
+        if (value.launchpadCustomPosition) {
+            text["launchpadCustomPosition"] = true;
+            text["launchpadX"] = value.launchpadX;
+            text["launchpadY"] = value.launchpadY;
+        }
         auto encoded = text.dump();
         if (encoded.size() > MaxPreferencesBytes) return false;
         output = std::move(encoded);
@@ -251,6 +272,11 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
         optional += json.contains("showNotificationArea") ? 1 : 0;
         optional += json.contains("customTray") ? 1 : 0;
         optional += json.contains("statusIcons") ? 1 : 0;
+        optional += json.contains("launchpadWidth") ? 1 : 0;
+        optional += json.contains("launchpadHeight") ? 1 : 0;
+        optional += json.contains("launchpadCustomPosition") ? 1 : 0;
+        optional += json.contains("launchpadX") ? 1 : 0;
+        optional += json.contains("launchpadY") ? 1 : 0;
         for (const auto* key : {"transparent", "acrylic", "reflection", "systemTray", "controlCenter", "showRunning", "runningPreview", "animation", "animateRestore", "animateLaunch", "animateClose", "launchpadEnabled", "summonEnabled", "summonShortcutCode", "iconScale", "position", "positionMode", "positionOffset", "bottomOffset", "iconSpacing","launchpadScale","launchpadIconScale",
                                 "screen", "screenIdentity", "lumeVisible", "lumePosition", "reflectionRatio", "reflectionTransparency"})
             optional += json.contains(key) ? 1 : 0;
@@ -342,6 +368,20 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
         if (json.contains("launchpadMaximized")) {
             if (!json.at("launchpadMaximized").is_boolean()) return false;
             value.launchpadMaximized = json.at("launchpadMaximized").get<bool>();
+        }
+        if (json.contains("launchpadCustomPosition")) {
+            if (!json.at("launchpadCustomPosition").is_boolean()) return false;
+            value.launchpadCustomPosition = json.at("launchpadCustomPosition").get<bool>();
+        }
+        for (const auto& field : {std::pair{"launchpadWidth", &value.launchpadWidth},
+                                  std::pair{"launchpadHeight", &value.launchpadHeight},
+                                  std::pair{"launchpadX", &value.launchpadX},
+                                  std::pair{"launchpadY", &value.launchpadY}}) {
+            if (!json.contains(field.first)) continue;
+            if (!json.at(field.first).is_number_integer()) return false;
+            const int v = json.at(field.first).get<int>();
+            if (v < 0 || v > MaxLaunchpadPosition) return false;
+            *field.second = v;
         }
         if (json.contains("removed") && !ReadPaths(json.at("removed"), value.removed)) return false;
         if (json.contains("lumeVisible")) {

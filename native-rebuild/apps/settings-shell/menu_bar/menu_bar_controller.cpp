@@ -186,6 +186,7 @@ bool MenuBarController::SetWidgetShortcut(bool value) { auto p = Preferences(); 
 bool MenuBarController::SetApplicationMenus(bool value) { auto p = Preferences(); p.applicationMenus = value; return Apply(p); }
 bool MenuBarController::SetReserveWorkArea(bool value) { auto p = Preferences(); p.reserveWorkArea = value; return Apply(p); }
 bool MenuBarController::SetHideFullscreen(bool value) { auto p = Preferences(); p.hideFullscreen = value; return Apply(p); }
+bool MenuBarController::SetAutoHide(bool value) { auto p = Preferences(); p.autoHide = value; return Apply(p); }
 bool MenuBarController::SetMaterial(menu_bar::Material value) { auto p = Preferences(); p.material = value; return Apply(p); }
 bool MenuBarController::Reset() { return Apply({}); }
 bool MenuBarController::Retry() {
