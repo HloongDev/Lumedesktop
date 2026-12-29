@@ -26,6 +26,22 @@ inline constexpr int MinBottomOffset = 0, MaxBottomOffset = 160, DefaultBottomOf
 inline constexpr int MinIconSpacing = 4, MaxIconSpacing = 24, DefaultIconSpacing = 10;
 inline constexpr int MinLaunchpadScale=60,MaxLaunchpadScale=140,DefaultLaunchpadScale=100;
 inline constexpr int MinLaunchpadIconScale=50,MaxLaunchpadIconScale=120,DefaultLaunchpadIconScale=100;
+inline constexpr int MinLaunchpadWidth = 480, MaxLaunchpadWidth = 2400;
+inline constexpr int MinLaunchpadHeight = 320, MaxLaunchpadHeight = 1600;
+inline constexpr int MaxLaunchpadPosition = 16000;
+struct LaunchpadCustomBounds {
+    int width = 0, height = 0;   // 0 = default size derived from launchpadScale (DIPs)
+    bool customPosition = false;
+    int x = 0, y = 0;            // DIPs offset from monitor rcWork.left / rcWork.top
+    bool operator==(const LaunchpadCustomBounds& other) const {
+        return width == other.width && height == other.height &&
+               customPosition == other.customPosition && x == other.x && y == other.y;
+    }
+    bool operator!=(const LaunchpadCustomBounds& other) const { return !(*this == other); }
+    bool HasCustomSize() const { return width > 0 && height > 0; }
+    bool IsCustom() const { return HasCustomSize() || customPosition; }
+};
+bool ValidLaunchpadBounds(const LaunchpadCustomBounds&);
 inline constexpr unsigned DefaultSummonShortcutCode=2093; // Win+Insert
 inline constexpr int PositionCenter=0,PositionLeft=1,PositionRight=2;
 enum class Edge { Bottom, Top, Left, Right };
@@ -87,6 +103,11 @@ struct Preferences {
     int iconSpacing = DefaultIconSpacing;  // DIPs before iconScale is applied
     int launchpadScale=DefaultLaunchpadScale;
     int launchpadIconScale=DefaultLaunchpadIconScale;
+    int launchpadWidth = 0;
+    int launchpadHeight = 0;
+    bool launchpadCustomPosition = false;
+    int launchpadX = 0;
+    int launchpadY = 0;
     bool launchpadMaximized = false;      // full-screen launchpad, with the Dock kept in front
     bool lumeVisible = true;              // whether the Lume manager icon is shown
     int lumePosition = 0;                 // insertion slot among pinned items (0 = first)

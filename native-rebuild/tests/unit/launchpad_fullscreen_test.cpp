@@ -1,5 +1,6 @@
 #include "platform/windows/dock/launchpad_window.h"
 #include "platform/windows/dock/launchpad_reveal.h"
+#include "platform/windows/dock/dock_sources.h"
 #include "platform/windows/fullscreen_overlay.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/menu_bar/menu_bar_runtime.h"
@@ -74,8 +75,86 @@ void CheckReveal() {
     raster.Draw(src, frame.data(), win::LaunchpadReveal::At(1, float(w), float(h)), 0);
     Check(frame == src.pixels, "resting raster is pixel-exact with no trails");
 }
+void CheckCustomBoundsAndResize() {
+    // 1. Persistence validation & JSON round-trip.
+    const auto pathKey = win::dock_sources::PathKey;
+    dock::Preferences defaults;
+    std::string encoded;
+    Check(dock::Valid(defaults, pathKey) && dock::Encode(defaults, encoded), "encode default dock preferences");
+    Check(encoded.find("launchpadWidth") == std::string::npos &&
+          encoded.find("launchpadCustomPosition") == std::string::npos,
+          "default preferences omit optional launchpad bounds keys");
+    dock::Preferences decoded;
+    Check(dock::Decode(encoded, decoded, pathKey) &&
+          decoded.launchpadWidth == 0 && decoded.launchpadHeight == 0 &&
+          !decoded.launchpadCustomPosition && decoded.launchpadX == 0 && decoded.launchpadY == 0,
+          "decode default preferences cleanly");
+
+    dock::Preferences custom;
+    custom.launchpadWidth = 1120;
+    custom.launchpadHeight = 680;
+    custom.launchpadCustomPosition = true;
+    custom.launchpadX = 180;
+    custom.launchpadY = 92;
+    Check(dock::Valid(custom, pathKey) && dock::Encode(custom, encoded), "encode custom launchpad bounds");
+    dock::Preferences customDecoded;
+    Check(dock::Decode(encoded, customDecoded, pathKey) &&
+          customDecoded.launchpadWidth == 1120 && customDecoded.launchpadHeight == 680 &&
+          customDecoded.launchpadCustomPosition && customDecoded.launchpadX == 180 && customDecoded.launchpadY == 92,
+          "custom launchpad size and position round-trip across restarts");
+
+    // Reject out-of-range and inconsistent custom bounds.
+    Check(!dock::ValidLaunchpadBounds({dock::MinLaunchpadWidth - 1, 500, false, 0, 0}), "reject below min width");
+    Check(!dock::ValidLaunchpadBounds({dock::MaxLaunchpadWidth + 1, 500, false, 0, 0}), "reject above max width");
+    Check(!dock::ValidLaunchpadBounds({900, dock::MinLaunchpadHeight - 1, false, 0, 0}), "reject below min height");
+    Check(!dock::ValidLaunchpadBounds({900, dock::MaxLaunchpadHeight + 1, false, 0, 0}), "reject above max height");
+    Check(!dock::ValidLaunchpadBounds({900, 0, false, 0, 0}), "reject half-specified size");
+    Check(!dock::ValidLaunchpadBounds({0, 0, false, 100, 0}), "reject coordinates when customPosition is false");
+    Check(!dock::ValidLaunchpadBounds({0, 0, true, -1, 0}), "reject negative position");
+
+    // 2. Outer rim & corner resize hit-testing.
+    using Pad = win::LaunchpadWindow;
+    Check(Pad::ResizeEdgesAt(900, 540, 2, 270) == Pad::ResizeLeft, "left rim detects ResizeLeft");
+    Check(Pad::ResizeEdgesAt(900, 540, 896, 270) == Pad::ResizeRight, "right rim detects ResizeRight");
+    Check(Pad::ResizeEdgesAt(900, 540, 450, 3) == Pad::ResizeTop, "top rim detects ResizeTop");
+    Check(Pad::ResizeEdgesAt(900, 540, 450, 536) == Pad::ResizeBottom, "bottom rim detects ResizeBottom");
+    Check(Pad::ResizeEdgesAt(900, 540, 14, 14) == (Pad::ResizeTop | Pad::ResizeLeft), "top-left corner");
+    Check(Pad::ResizeEdgesAt(900, 540, 886, 14) == (Pad::ResizeTop | Pad::ResizeRight), "top-right corner");
+    Check(Pad::ResizeEdgesAt(900, 540, 14, 526) == (Pad::ResizeBottom | Pad::ResizeLeft), "bottom-left corner");
+    Check(Pad::ResizeEdgesAt(900, 540, 886, 526) == (Pad::ResizeBottom | Pad::ResizeRight), "bottom-right corner");
+    Check(Pad::ResizeEdgesAt(900, 540, 861, 42) == Pad::ResizeNone, "maximize button stays clear of resize rim");
+    Check(Pad::ResizeEdgesAt(900, 540, 20, 270) == Pad::ResizeNone, "inner frame border is move zone, not resize rim");
+    Check(Pad::ResizeEdgesAt(900, 540, 2, 270, false) == Pad::ResizeNone, "non-resizable mode disables rim hit");
+
+    // 3. Resize and move clamping limits.
+    const RECT work{0, 0, 1920, 1040};
+    const RECT start{510, 250, 1410, 790};
+    const RECT shrunkLeft = Pad::ResizePanelRect(start, Pad::ResizeLeft, 900, 0, work, 96);
+    Check(shrunkLeft.right == start.right && shrunkLeft.right - shrunkLeft.left == dock::MinLaunchpadWidth,
+          "shrinking left edge stops at MinLaunchpadWidth without moving right edge");
+    const RECT shrunkTop = Pad::ResizePanelRect(start, Pad::ResizeTop, 0, 900, work, 96);
+    Check(shrunkTop.bottom == start.bottom && shrunkTop.bottom - shrunkTop.top == dock::MinLaunchpadHeight,
+          "shrinking top edge stops at MinLaunchpadHeight without moving bottom edge");
+    const RECT stretched = Pad::ResizePanelRect(start, Pad::ResizeRight | Pad::ResizeBottom, 2000, 2000, work, 96);
+    Check(stretched.left == start.left && stretched.top == start.top &&
+          stretched.right <= work.right - 8 && stretched.bottom <= work.bottom - 8,
+          "stretching clamps cleanly inside monitor work area");
+    const RECT movedOff = Pad::MovePanelRect(start, -5000, -5000, work, 96);
+    Check(movedOff.left == work.left + 8 && movedOff.top == work.top + 8 &&
+          movedOff.right - movedOff.left == 900 && movedOff.bottom - movedOff.top == 540,
+          "moving preserves size and clamps cleanly to monitor work area");
+
+    // 4. Stretched classic panel scales columns & rows while default 900x540 stays 7x3.
+    const auto baseLayout = Pad::LayoutFor(900, 540, false, 100, false);
+    const auto bigLayout = Pad::LayoutFor(1360, 780, false, 100, false);
+    Check(baseLayout.columns == dock::Columns && baseLayout.rows == dock::Rows,
+          "default 900x540 keeps classic 7x3 grid");
+    Check(bigLayout.columns > dock::Columns && bigLayout.rows > dock::Rows,
+          "stretching classic launchpad adapts grid to show more columns and rows");
+}
 void Run() {
     CheckReveal();
+    CheckCustomBoundsAndResize();
     for (unsigned dpi : {96u, 120u, 192u}) {
         const auto layout = win::LaunchpadWindow::MaximizedLayoutFor({-2560, -1440, 0, 0}, dpi);
         Check(std::abs(layout.search.x + layout.search.width / 2 - layout.width / 2) < .1,
@@ -164,6 +243,14 @@ void Run() {
     bool lastMaximizedEvent = false;
     unsigned maximizedEvents = 0;
     ports.maximized = [&](bool value) { lastMaximizedEvent = value; ++maximizedEvents; };
+    dock::LaunchpadCustomBounds lastBoundsEvent{};
+    bool lastResetScale = false;
+    unsigned boundsEvents = 0;
+    ports.boundsChanged = [&](const dock::LaunchpadCustomBounds& b, bool resetScale) {
+        lastBoundsEvent = b;
+        lastResetScale = resetScale;
+        ++boundsEvents;
+    };
     win::LaunchpadWindow pad(GetModuleHandleW(nullptr), ports);
     observed = &pad;
     // Default (classic floating panel) opens compact and leaves the top menu bar visible.
@@ -178,6 +265,94 @@ void Run() {
         bounds.bottom - bounds.top < monitor.rcMonitor.bottom - monitor.rcMonitor.top,
         "classic floating panel stays compact and does not cover the screen");
     checkBar(false);
+    // Interactive outer-edge resize, Escape cancel, inner-border move, reopen persistence, and screen-center reset pill.
+    {
+        const RECT defaultBounds = bounds;
+        const auto padDpi = static_cast<int>(GetDpiForWindow(padHandle));
+        const auto px = [padDpi](float dip) { return MulDiv(static_cast<int>(dip), padDpi, 96); };
+        const int startW = defaultBounds.right - defaultBounds.left;
+        const int startH = defaultBounds.bottom - defaultBounds.top;
+        // Dragging top-right outer corner stretches panel wider and taller and shows screen-center reset pill.
+        const LPARAM trDown = MAKELPARAM(startW - px(3), px(3));
+        const LPARAM trDrag = MAKELPARAM(startW + px(120), -px(70));
+        SendMessageW(padHandle, WM_LBUTTONDOWN, MK_LBUTTON, trDown);
+        Check(pad.ResetHandle() && IsWindowVisible(pad.ResetHandle()),
+            "screen-center reset pill appears while resizing");
+        SendMessageW(padHandle, WM_MOUSEMOVE, MK_LBUTTON, trDrag);
+        SendMessageW(padHandle, WM_LBUTTONUP, 0, trDrag);
+        Pump(40);
+        RECT resizedBounds{};
+        GetWindowRect(padHandle, &resizedBounds);
+        Check(resizedBounds.right - resizedBounds.left > startW + px(50) &&
+              resizedBounds.bottom - resizedBounds.top > startH + px(30) &&
+              boundsEvents == 1 && !lastResetScale && lastBoundsEvent.HasCustomSize() &&
+              pad.CustomBounds() == lastBoundsEvent,
+              "outer rim resize updates size and persists custom bounds");
+        Check(pad.ResetHandle() && IsWindowVisible(pad.ResetHandle()),
+            "reset pill stays visible and clickable after resize completes");
+        RECT pillRect{};
+        GetWindowRect(pad.ResetHandle(), &pillRect);
+        const auto& work = IsRectEmpty(&monitor.rcWork) ? monitor.rcMonitor : monitor.rcWork;
+        const int workCx = (work.left + work.right) / 2, workCy = (work.top + work.bottom) / 2;
+        const int pillCx = (pillRect.left + pillRect.right) / 2, pillCy = (pillRect.top + pillRect.bottom) / 2;
+        Check(std::abs(pillCx - workCx) <= 2 && std::abs(pillCy - workCy) <= 2,
+            "reset pill is centered on the monitor work area");
+
+        // Pressing Escape mid-resize cancels and reverts cleanly.
+        const unsigned eventsBeforeCancel = boundsEvents;
+        const int wBeforeCancel = resizedBounds.right - resizedBounds.left;
+        SendMessageW(padHandle, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(wBeforeCancel - px(3), px(120)));
+        SendMessageW(padHandle, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(wBeforeCancel - px(160), px(120)));
+        SendMessageW(padHandle, WM_KEYDOWN, VK_ESCAPE, 0);
+        Pump(30);
+        RECT afterCancel{};
+        GetWindowRect(padHandle, &afterCancel);
+        Check(EqualRect(&afterCancel, &resizedBounds) && boundsEvents == eventsBeforeCancel,
+            "Escape cancels in-progress resize without persisting");
+
+        // Dragging top border strip moves the panel and persists position across close/reopen.
+        const LPARAM moveDown = MAKELPARAM(px(28), px(30));
+        SendMessageW(padHandle, WM_LBUTTONDOWN, MK_LBUTTON, moveDown);
+        SendMessageW(padHandle, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(px(28) - px(90), px(30) - px(50)));
+        SendMessageW(padHandle, WM_LBUTTONUP, 0, MAKELPARAM(px(28) - px(90), px(30) - px(50)));
+        Pump(40);
+        RECT movedBounds{};
+        GetWindowRect(padHandle, &movedBounds);
+        Check(movedBounds.left != resizedBounds.left && movedBounds.top != resizedBounds.top &&
+              boundsEvents == eventsBeforeCancel + 1 && lastBoundsEvent.customPosition,
+              "dragging panel border moves launchpad and persists custom position");
+        const auto savedBounds = lastBoundsEvent;
+        pad.Hide(); pad.Settle(); Pump();
+        Check(!IsWindowVisible(pad.ResetHandle()), "closing launchpad hides reset pill");
+        Check(pad.SetCustomBounds(savedBounds) && pad.Show({}, true), "reopen with persisted custom bounds");
+        pad.Settle(); Pump();
+        RECT reopenedBounds{};
+        GetWindowRect(padHandle, &reopenedBounds);
+        Check(std::abs(reopenedBounds.left - movedBounds.left) <= 2 &&
+              std::abs(reopenedBounds.top - movedBounds.top) <= 2 &&
+              std::abs((reopenedBounds.right - reopenedBounds.left) - (movedBounds.right - movedBounds.left)) <= 2 &&
+              std::abs((reopenedBounds.bottom - reopenedBounds.top) - (movedBounds.bottom - movedBounds.top)) <= 2,
+              "reopened launchpad restores saved size and position");
+
+        // Trigger adjustment slightly to show reset pill, then click the screen-center reset pill.
+        SendMessageW(padHandle, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(px(28), px(30)));
+        SendMessageW(padHandle, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(px(28) + px(18), px(30)));
+        SendMessageW(padHandle, WM_LBUTTONUP, 0, MAKELPARAM(px(28) + px(18), px(30)));
+        Pump(30);
+        Check(pad.ResetHandle() && IsWindowVisible(pad.ResetHandle()), "reset pill appears on adjustment");
+        RECT pillClient{};
+        GetClientRect(pad.ResetHandle(), &pillClient);
+        const LPARAM pillCenter = MAKELPARAM(pillClient.right / 2, pillClient.bottom / 2);
+        SendMessageW(pad.ResetHandle(), WM_LBUTTONDOWN, MK_LBUTTON, pillCenter);
+        SendMessageW(pad.ResetHandle(), WM_LBUTTONUP, 0, pillCenter);
+        Pump(40);
+        RECT resetBounds{};
+        GetWindowRect(padHandle, &resetBounds);
+        Check(pad.Visible() && !IsWindowVisible(pad.ResetHandle()) &&
+              lastResetScale && !lastBoundsEvent.IsCustom() && !pad.CustomBounds().IsCustom() &&
+              EqualRect(&resetBounds, &defaultBounds),
+              "clicking screen-center reset pill restores default size and position and hides pill");
+    }
     // Opening classic panel with full monitor rect (e.g. from menu bar on a display without Dock) also succeeds.
     pad.Hide(); pad.Settle(); Pump();
     Check(pad.Show(monitor.rcMonitor, true), "classic floating panel opens with full-monitor anchor");

@@ -88,6 +88,11 @@ void Run() {
     fullscreen.launchpadMaximized = true;
     fullscreen.launchpadScale = 125;
     fullscreen.launchpadIconScale = 85;
+    fullscreen.launchpadWidth = 1080;
+    fullscreen.launchpadHeight = 640;
+    fullscreen.launchpadCustomPosition = true;
+    fullscreen.launchpadX = 120;
+    fullscreen.launchpadY = 75;
     Check(dock.Apply(fullscreen), "apply fullscreen launchpad preferences");
     page.Refresh("zh-CN");
     const auto fullRow3 = page.GuideTarget(bounds, {4, 3, 1});
@@ -95,7 +100,7 @@ void Run() {
     Check(fullRow3.bottom > fullRow3.top && fullRow4.bottom <= fullRow4.top,
         "fullscreen style hides the floating panel size slider");
 
-    // Clicking the Launchpad group reset restores classic floating panel, default scales, and 5 rows.
+    // Clicking the Launchpad group reset restores classic floating panel, default scales, custom bounds, and 5 rows.
     for (const char* language : {"zh-CN", "zh-TW", "en"}) {
         Check(dock.Apply(fullscreen), "restore custom fullscreen launchpad before reset");
         page.Refresh(language);
@@ -105,8 +110,11 @@ void Run() {
             "launchpad group reset heading is clickable");
         Check(!dock.Snapshot().launchpadMaximized &&
             dock.Snapshot().launchpadScale == dock::DefaultLaunchpadScale &&
-            dock.Snapshot().launchpadIconScale == dock::DefaultLaunchpadIconScale,
-            "launchpad group reset restores classic floating panel and default scales");
+            dock.Snapshot().launchpadIconScale == dock::DefaultLaunchpadIconScale &&
+            dock.Snapshot().launchpadWidth == 0 && dock.Snapshot().launchpadHeight == 0 &&
+            !dock.Snapshot().launchpadCustomPosition &&
+            dock.Snapshot().launchpadX == 0 && dock.Snapshot().launchpadY == 0,
+            "launchpad group reset restores classic floating panel, default scales and custom bounds");
         const auto restoredRow4 = page.GuideTarget(bounds, {4, 4, 1});
         Check(restoredRow4.bottom > restoredRow4.top,
             "restored classic launchpad shows panel size slider again");

@@ -457,6 +457,30 @@ struct DockSession::Impl {
                   }
                   Changed(saved);
               },
+              [this](const dock::LaunchpadCustomBounds& bounds, bool resetScale) {
+                  if (stopped || applying || !ready) {
+                      launchpad.SetCustomBounds(CurrentLaunchpadBounds());
+                      return;
+                  }
+                  auto next = prefs;
+                  next.launchpadWidth = bounds.width;
+                  next.launchpadHeight = bounds.height;
+                  next.launchpadCustomPosition = bounds.customPosition;
+                  next.launchpadX = bounds.x;
+                  next.launchpadY = bounds.y;
+                  if (resetScale) next.launchpadScale = dock::DefaultLaunchpadScale;
+                  const bool saved = dock::Valid(next, pathKey) && Save(next);
+                  if (saved) {
+                      prefs = std::move(next);
+                      load = "loaded";
+                      error.clear();
+                  } else {
+                      const bool rolled = launchpad.SetAppearance(prefs.launchpadScale, prefs.launchpadIconScale) &&
+                                          launchpad.SetCustomBounds(CurrentLaunchpadBounds());
+                      error = rolled ? "save" : "rollback";
+                  }
+                  Changed(saved);
+              },
               [this] {
                   // An explicit Shell image-cache change can affect targets
                   // whose shortcut file itself was not rewritten.
@@ -643,6 +667,10 @@ struct DockSession::Impl {
         look.iconSpacing = value.iconSpacing;
         return look;
     }
+    dock::LaunchpadCustomBounds CurrentLaunchpadBounds() const {
+        return {prefs.launchpadWidth, prefs.launchpadHeight,
+                prefs.launchpadCustomPosition, prefs.launchpadX, prefs.launchpadY};
+    }
     void ResetLook(dock::Preferences& value) const {
         value.frosted = value.transparent = value.acrylic = value.reflection = false;
         value.reflectionRatio = dock::DefaultReflectionRatio;
@@ -664,6 +692,11 @@ struct DockSession::Impl {
         value.iconSpacing = dock::DefaultIconSpacing;
         value.launchpadScale=dock::DefaultLaunchpadScale;
         value.launchpadIconScale=dock::DefaultLaunchpadIconScale;
+        value.launchpadWidth = 0;
+        value.launchpadHeight = 0;
+        value.launchpadCustomPosition = false;
+        value.launchpadX = 0;
+        value.launchpadY = 0;
         value.launchpadMaximized = false;
         value.lumeVisible = true;
         value.lumePosition = 0;
@@ -696,6 +729,9 @@ struct DockSession::Impl {
             {"summonMode",dock::SummonModeName(prefs.summonMode)},
             {"summonHotkeyRegistered",summonHotkeyRegistered},
             {"launchpadScale",prefs.launchpadScale},{"launchpadIconScale",prefs.launchpadIconScale},
+            {"launchpadWidth",prefs.launchpadWidth},{"launchpadHeight",prefs.launchpadHeight},
+            {"launchpadCustomPosition",prefs.launchpadCustomPosition},
+            {"launchpadX",prefs.launchpadX},{"launchpadY",prefs.launchpadY},
             {"launchpadMaximized",prefs.launchpadMaximized},{"launchpadRemoved",prefs.removed.size()},
             {"position", prefs.position},
             {"positionMode",prefs.positionMode==dock::PositionLeft?"left":prefs.positionMode==dock::PositionRight?"right":"center"},
@@ -1028,6 +1064,7 @@ struct DockSession::Impl {
         const HWND hit = GetAncestor(WindowFromPoint(point), GA_ROOT);
         return hit && (docks[summonedSlot]->OwnsInputWindow(hit) ||
                        hit == launchpad.Handle() || hit == launchpad.SearchHandle() ||
+                       hit == launchpad.ResetHandle() ||
                        hit == collectionPopup.Handle() || hit == controlCenter.Handle());
     }
     static LRESULT CALLBACK SummonMouse(int code, WPARAM message, LPARAM data) {
@@ -1190,7 +1227,9 @@ struct DockSession::Impl {
         if (value.launchpadEnabled) {
             launchpad.SetMaterial(value.frosted, value.transparent, value.acrylic);
             collectionPopup.SetMaterial(value.frosted, value.transparent, value.acrylic);
-            if (!launchpad.SetAppearance(value.launchpadScale, value.launchpadIconScale)) {
+            if (!launchpad.SetAppearance(value.launchpadScale, value.launchpadIconScale) ||
+                !launchpad.SetCustomBounds({value.launchpadWidth, value.launchpadHeight,
+                    value.launchpadCustomPosition, value.launchpadX, value.launchpadY})) {
                 diag::Log("dock", "launchpad appearance failed");
                 return false;
             }
@@ -2294,6 +2333,8 @@ struct DockSession::Impl {
         }
         if(command>=PageCommand::DockLaunchpadScaleFirst&&command<=PageCommand::DockLaunchpadScaleLast){
             next.launchpadScale=60+numeric-static_cast<int>(PageCommand::DockLaunchpadScaleFirst);
+            next.launchpadWidth = 0;
+            next.launchpadHeight = 0;
             const bool saved=Apply(next);return State(saved,saved);
         }
         if(command>=PageCommand::DockLaunchpadIconScaleFirst&&command<=PageCommand::DockLaunchpadIconScaleLast){

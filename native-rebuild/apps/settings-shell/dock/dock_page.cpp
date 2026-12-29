@@ -327,15 +327,22 @@ void DockPage::Build() {
 
     animation();
     rows_.Group(Launchpad, reset(&Preferences::launchpadEnabled, &Preferences::launchpadMaximized,
-        &Preferences::launchpadScale, &Preferences::launchpadIconScale));
+        &Preferences::launchpadScale, &Preferences::launchpadIconScale,
+        &Preferences::launchpadWidth, &Preferences::launchpadHeight,
+        &Preferences::launchpadCustomPosition, &Preferences::launchpadX, &Preferences::launchpadY));
     flag(LaunchpadEnabled, &Preferences::launchpadEnabled);
     if (p.launchpadEnabled) {
         rows_.Choice(LaunchpadStyle, {tr(LaunchpadClassic), tr(LaunchpadFullscreen)},
             p.launchpadMaximized ? 1 : 0,
             edit([](Preferences& next, int choice) { next.launchpadMaximized = choice == 1; }));
         if (!p.launchpadMaximized)
-            slider(LaunchpadSize, &Preferences::launchpadScale,
-                dock::MinLaunchpadScale, dock::MaxLaunchpadScale, Percent);
+            rows_.Slider(LaunchpadSize, labels::Empty, labels::Empty,
+                dock::MinLaunchpadScale, dock::MaxLaunchpadScale, 1, p.launchpadScale,
+                edit([](Preferences& next, int value) {
+                    next.launchpadScale = value;
+                    next.launchpadWidth = 0;
+                    next.launchpadHeight = 0;
+                }), Percent);
         slider(LaunchpadIcons, &Preferences::launchpadIconScale,
             dock::MinLaunchpadIconScale, dock::MaxLaunchpadIconScale, Percent);
         rows_.Action(OpenLaunchpad, [this](int) { return dock_.ToggleLaunchpad(); });

@@ -35,9 +35,11 @@ namespace {
 constexpr const wchar_t* ClassName = lume::window_ids::LaunchpadClass;
 // The dragged item's own layered window, as the Dock's icon reorder uses.
 constexpr const wchar_t* DragGhostClass = L"LumeLaunchpadDragIcon";
+constexpr const wchar_t* ResetPillClass = L"LumeLaunchpadResetPill";
 constexpr UINT DesktopChanged = WM_APP + 0x7a1, PresentSearchMessage = WM_APP + 0x7a2, FrameMessage = WM_APP + 0x7a5;
-constexpr UINT_PTR CaretTimer = 0x7a3, RefreshTimer = 0x7a4, SearchTimer = 0x7a7, IdleReleaseTimer = 0x7a8;
-constexpr UINT IdleReleaseDelayMs = 1000;
+constexpr UINT_PTR CaretTimer = 0x7a3, RefreshTimer = 0x7a4, SearchTimer = 0x7a7, IdleReleaseTimer = 0x7a8,
+                   ResetPillTimer = 0x7a9;
+constexpr UINT IdleReleaseDelayMs = 1000, ResetPillHideMs = 3500, ResetPillLeaveMs = 1800;
 // The live search field, whose first paint costs about a frame, takes over
 // only once the opened panel has been still for a moment.
 constexpr double SearchSettleSeconds = .12;
@@ -187,6 +189,33 @@ void ClipRoundCorners(WidgetBitmap& frame, float radius) {
                 }
         }
 }
+struct LaunchpadWorkLimits {
+    RECT bounds{};
+    LONG minW = 1, maxW = 1, minH = 1, maxH = 1;
+};
+LaunchpadWorkLimits ComputeWorkLimits(const RECT& work, unsigned dpi) {
+    const int d = static_cast<int>(std::max(1u, dpi));
+    const LONG workW = std::max<LONG>(1, work.right - work.left);
+    const LONG workH = std::max<LONG>(1, work.bottom - work.top);
+    const LONG margin = std::min<LONG>(MulDiv(8, d, 96), std::max<LONG>(0, std::min(workW, workH) / 10));
+    LaunchpadWorkLimits out;
+    out.bounds = {work.left + margin, work.top + margin, work.right - margin, work.bottom - margin};
+    const LONG availW = std::max<LONG>(1, out.bounds.right - out.bounds.left);
+    const LONG availH = std::max<LONG>(1, out.bounds.bottom - out.bounds.top);
+    out.maxW = std::min<LONG>(MulDiv(dock::MaxLaunchpadWidth, d, 96), availW);
+    out.maxH = std::min<LONG>(MulDiv(dock::MaxLaunchpadHeight, d, 96), availH);
+    out.minW = std::min<LONG>(MulDiv(dock::MinLaunchpadWidth, d, 96), out.maxW);
+    out.minH = std::min<LONG>(MulDiv(dock::MinLaunchpadHeight, d, 96), out.maxH);
+    return out;
+}
+HCURSOR ResizeCursorFor(unsigned edges) {
+    using E = LaunchpadWindow::ResizeEdge;
+    if (edges == (E::ResizeTop | E::ResizeLeft) || edges == (E::ResizeBottom | E::ResizeRight))
+        return LoadCursorW(nullptr, IDC_SIZENWSE);
+    if (edges == (E::ResizeTop | E::ResizeRight) || edges == (E::ResizeBottom | E::ResizeLeft))
+        return LoadCursorW(nullptr, IDC_SIZENESW);
+    return LoadCursorW(nullptr, (edges & (E::ResizeTop | E::ResizeBottom)) ? IDC_SIZENS : IDC_SIZEWE);
+}
 }  // namespace
 
 LaunchpadWindow::Layout LaunchpadWindow::LayoutFor(float width, float height, bool collection,int iconScale, bool maximized) {
@@ -247,8 +276,14 @@ LaunchpadWindow::Layout LaunchpadWindow::LayoutFor(float width, float height, bo
     layout.previous = {width / 2 - 96, height - 46, 30, 30};
     layout.next = {width / 2 + 66, height - 46, 30, 30};
     const float icon=IconSize*static_cast<float>(std::clamp(iconScale,50,120))/100;
-    layout.columns=std::clamp(static_cast<int>(layout.grid.width/(icon+32)),1,dock::Columns);
-    layout.rows=std::clamp(static_cast<int>(layout.grid.height/(icon+38)),1,dock::Rows);
+    const int maxColumns = std::clamp(
+        std::max(dock::Columns, static_cast<int>(layout.grid.width / std::max(icon + 32.f, icon + 66.f))),
+        dock::Columns, 12);
+    const int maxRows = std::clamp(
+        std::max(dock::Rows, static_cast<int>(layout.grid.height / std::max(icon + 38.f, icon + 76.f))),
+        dock::Rows, 8);
+    layout.columns=std::clamp(static_cast<int>(layout.grid.width/(icon+32)),1,maxColumns);
+    layout.rows=std::clamp(static_cast<int>(layout.grid.height/(icon+38)),1,maxRows);
     return layout;
 }
 LaunchpadWindow::Layout LaunchpadWindow::MaximizedLayoutFor(RECT screen, unsigned dpi,
@@ -311,6 +346,53 @@ LaunchpadWindow::HitResult LaunchpadWindow::Hit(const Layout& layout, std::size_
     }
     return {};
 }
+unsigned LaunchpadWindow::ResizeEdgesAt(float width, float height, float x, float y, bool resizable) {
+    if (!resizable || width <= 0 || height <= 0 || x < 0 || y < 0 || x >= width || y >= height)
+        return ResizeNone;
+    const float corner = std::min(ResizeCornerBand, std::min(width, height) * .25f);
+    const float rim = std::min(ResizeRimBand, std::min(width, height) * .15f);
+    const unsigned horizontal = x < corner ? ResizeLeft : x >= width - corner ? ResizeRight : 0u;
+    const unsigned vertical = y < corner ? ResizeTop : y >= height - corner ? ResizeBottom : 0u;
+    if (horizontal && vertical) return horizontal | vertical;
+    unsigned edges = ResizeNone;
+    if (x < rim) edges |= ResizeLeft;
+    else if (x >= width - rim) edges |= ResizeRight;
+    if (y < rim) edges |= ResizeTop;
+    else if (y >= height - rim) edges |= ResizeBottom;
+    return edges;
+}
+RECT LaunchpadWindow::ResizePanelRect(const RECT& start, unsigned edges, LONG dx, LONG dy,
+                                      const RECT& work, unsigned dpi) {
+    const auto lim = ComputeWorkLimits(work, dpi);
+    RECT next = start;
+    if (edges & ResizeLeft) {
+        const LONG anchorRight = std::clamp(start.right, lim.bounds.left + lim.minW, lim.bounds.right);
+        next.right = anchorRight;
+        next.left = std::clamp(start.left + dx, std::max(lim.bounds.left, anchorRight - lim.maxW), anchorRight - lim.minW);
+    } else if (edges & ResizeRight) {
+        const LONG anchorLeft = std::clamp(start.left, lim.bounds.left, std::max(lim.bounds.left, lim.bounds.right - lim.minW));
+        next.left = anchorLeft;
+        next.right = std::clamp(start.right + dx, anchorLeft + lim.minW, std::min(lim.bounds.right, anchorLeft + lim.maxW));
+    }
+    if (edges & ResizeTop) {
+        const LONG anchorBottom = std::clamp(start.bottom, lim.bounds.top + lim.minH, lim.bounds.bottom);
+        next.bottom = anchorBottom;
+        next.top = std::clamp(start.top + dy, std::max(lim.bounds.top, anchorBottom - lim.maxH), anchorBottom - lim.minH);
+    } else if (edges & ResizeBottom) {
+        const LONG anchorTop = std::clamp(start.top, lim.bounds.top, std::max(lim.bounds.top, lim.bounds.bottom - lim.minH));
+        next.top = anchorTop;
+        next.bottom = std::clamp(start.bottom + dy, anchorTop + lim.minH, std::min(lim.bounds.bottom, anchorTop + lim.maxH));
+    }
+    return next;
+}
+RECT LaunchpadWindow::MovePanelRect(const RECT& start, LONG dx, LONG dy, const RECT& work, unsigned dpi) {
+    const auto lim = ComputeWorkLimits(work, dpi);
+    const LONG w = std::clamp(start.right - start.left, lim.minW, lim.maxW);
+    const LONG h = std::clamp(start.bottom - start.top, lim.minH, lim.maxH);
+    const LONG left = std::clamp(start.left + dx, lim.bounds.left, std::max(lim.bounds.left, lim.bounds.right - w));
+    const LONG top = std::clamp(start.top + dy, lim.bounds.top, std::max(lim.bounds.top, lim.bounds.bottom - h));
+    return {left, top, left + w, top + h};
+}
 
 struct LaunchpadWindow::Impl {
     const bool compact;
@@ -354,8 +436,21 @@ struct LaunchpadWindow::Impl {
     std::vector<dock::Entry> all, shown;
     // Final (fully open) window rectangle in screen pixels, and its size in DIPs.
     RECT final{};
+    RECT composedFinal{};
     float width = 0, height = 0;
     int panelScale=100,iconScale=100;RECT dockAnchor{};
+    dock::LaunchpadCustomBounds customBounds{};
+    enum class PanelAdjust { None, MovePending, Move, Resize };
+    PanelAdjust panelAdjust = PanelAdjust::None;
+    unsigned panelResizeEdges = ResizeNone;
+    RECT adjustStartBounds{};
+    RECT adjustWork{};
+    POINT adjustStartCursor{};
+    HWND resetPill = nullptr;
+    std::unique_ptr<WidgetCanvas> resetPillCanvas;
+    WidgetBitmap resetPillBitmap;
+    LayeredSurface resetPillSurface;
+    bool resetPillVisible = false, resetPillHover = false, resetPillPressed = false, resetPillDuringAdjust = false;
     bool maximized = false;
     bool Full() const { return !compact && (FullScreenOnly || (MaximizeAvailable && maximized)); }
     bool FullScreenPresentation() const { return Full() || zoom.active; }
@@ -962,6 +1057,7 @@ struct LaunchpadWindow::Impl {
         if (window) KillTimer(window, IdleReleaseTimer);
         DestroySearch();
         DestroyGhost();
+        DestroyResetPill();
         material.Detach();
         materialNeedsReattach = false;
         lastMaterial = {};
@@ -1015,6 +1111,8 @@ struct LaunchpadWindow::Impl {
         Filter();
     }
     void SetCollectionView(std::string id, std::string title) {
+        CancelPanelAdjust();
+        HideResetPill();
         EndZoom();
         EndPageSlide();
         if (compact) {
@@ -1147,6 +1245,8 @@ struct LaunchpadWindow::Impl {
         if (searchShown) RequestSearchPaint();
     }
     void BeginRename(std::string id, std::string title) {
+        CancelPanelAdjust();
+        HideResetPill();
         EndZoom();
         EndPageSlide();
         if (renaming) EndRename(false);
@@ -1255,6 +1355,46 @@ struct LaunchpadWindow::Impl {
             return true;
         }
         const bool hasDock = !IsRectEmpty(&dockBounds) && !EqualRect(&dockBounds, &info.rcMonitor);
+        const auto lim = ComputeWorkLimits(info.rcWork, dpi);
+        const auto defaultPanelRect = [&](int w, int h) -> RECT {
+            if (hasDock && dockEdge != dock::Edge::Bottom) {
+                const auto inside = SpaceInsideDock(info.rcWork, dockBounds, dockEdge, gap);
+                const POINT origin = DockPopupOrigin(inside, dockBounds, dockEdge, w, h);
+                const LONG x = std::clamp(origin.x, lim.bounds.left, std::max(lim.bounds.left, lim.bounds.right - w));
+                const LONG y = std::clamp(origin.y, lim.bounds.top, std::max(lim.bounds.top, lim.bounds.bottom - h));
+                return {x, y, x + w, y + h};
+            }
+            const int below = hasDock && dockBounds.bottom > dockBounds.top ? dockBounds.top - gap : info.rcWork.bottom - gap;
+            const LONG x = std::clamp(static_cast<LONG>(info.rcWork.left + (workWidth - w) / 2),
+                lim.bounds.left, std::max(lim.bounds.left, lim.bounds.right - w));
+            const LONG y = std::clamp(static_cast<LONG>(std::max(static_cast<int>(info.rcWork.top) + gap, below - h)),
+                lim.bounds.top, std::max(lim.bounds.top, lim.bounds.bottom - h));
+            return {x, y, x + w, y + h};
+        };
+        if (!compact && customBounds.IsCustom()) {
+            const int desiredW = customBounds.HasCustomSize()
+                ? px(static_cast<float>(customBounds.width))
+                : px(PreferredWidth * static_cast<float>(panelScale) / 100.f);
+            const int desiredH = customBounds.HasCustomSize()
+                ? px(static_cast<float>(customBounds.height))
+                : px(PreferredHeight * static_cast<float>(panelScale) / 100.f);
+            const int w = std::clamp(desiredW, static_cast<int>(lim.minW), static_cast<int>(lim.maxW));
+            const int h = std::clamp(desiredH, static_cast<int>(lim.minH), static_cast<int>(lim.maxH));
+            if (w < px(480.f) || h < px(320.f)) return false;
+            if (customBounds.customPosition) {
+                const LONG x = std::clamp(static_cast<LONG>(info.rcWork.left + px(static_cast<float>(customBounds.x))),
+                    lim.bounds.left, std::max(lim.bounds.left, lim.bounds.right - w));
+                const LONG y = std::clamp(static_cast<LONG>(info.rcWork.top + px(static_cast<float>(customBounds.y))),
+                    lim.bounds.top, std::max(lim.bounds.top, lim.bounds.bottom - h));
+                final = {x, y, x + w, y + h};
+            } else {
+                final = defaultPanelRect(w, h);
+            }
+            width = static_cast<float>(w) * 96 / dpi;
+            height = static_cast<float>(h) * 96 / dpi;
+            dockAnchor = dockBounds;
+            return true;
+        }
         if (hasDock && dockEdge != dock::Edge::Bottom) {
             const auto inside = SpaceInsideDock(info.rcWork, dockBounds, dockEdge, gap);
             const LONG maxWidth = inside.right - inside.left, maxHeight = inside.bottom - inside.top;
@@ -1280,6 +1420,34 @@ struct LaunchpadWindow::Impl {
         width = static_cast<float>(w) * 96 / dpi;
         height = static_cast<float>(h) * 96 / dpi;
         dockAnchor=dockBounds;return true;
+    }
+    bool SetCustomBounds(const dock::LaunchpadCustomBounds& next) {
+        if (compact) return true;
+        if (!dock::ValidLaunchpadBounds(next)) return false;
+        if (customBounds == next) return true;
+        CancelPanelAdjust();
+        EndPageSlide();
+        EndZoom();
+        const auto previous = customBounds;
+        customBounds = next;
+        if (!window) return true;
+        if (!Geometry(dockAnchor)) { customBounds = previous; return false; }
+        if (dragged >= 0) {
+            FinishDragDiagnostics("bounds-changed");
+            FlushDragDiagnostics();
+            dragged = drop = pressed = -1;
+            if (GetCapture() == window) ReleaseCapture();
+        }
+        collectionSharp.reset();
+        collectionBackground.reset();
+        motion.clear();
+        page = std::clamp(page, 0, Pages() - 1);
+        if (!customBounds.IsCustom() && panelScale == dock::DefaultLaunchpadScale) HideResetPill();
+        if (!visible) return true;
+        PositionSearch();
+        if (search && SearchInPanel()) PresentSearch();
+        if (ports.pageChanged) ports.pageChanged();
+        return Paint();
     }
     bool SetAppearance(int nextPanel,int nextIcon){
         if(nextPanel<dock::MinLaunchpadScale||nextPanel>dock::MaxLaunchpadScale||
@@ -1351,6 +1519,8 @@ struct LaunchpadWindow::Impl {
         if constexpr(FullScreenOnly) { maximized = !compact; return true; }
         if constexpr(!MaximizeAvailable)return true;
         if(compact||maximized==next)return true;
+        CancelPanelAdjust();
+        HideResetPill();
         const RECT oldBounds = final;
         const int previousPage = page;
         maximized=next;
@@ -1412,6 +1582,9 @@ struct LaunchpadWindow::Impl {
         if (!Create()) return false;
         if (prepareOnly && (visible || closing)) return true;
         if (!prepareOnly && window) KillTimer(window, IdleReleaseTimer);
+        CancelPanelAdjust();
+        HideResetPill();
+        composedFinal = {};
         FinishDragDiagnostics("reopened");
         FlushDragDiagnostics();
         frosted = nextFrosted;
@@ -1535,6 +1708,8 @@ struct LaunchpadWindow::Impl {
     }
     void Hide() {
         if (!visible) return;
+        CancelPanelAdjust();
+        HideResetPill();
         EndZoom();
         panelTint.Snap(tintAlpha = 0);
         const bool tracingDrag = dragDiagnostics.active;
@@ -1587,6 +1762,9 @@ struct LaunchpadWindow::Impl {
     }
     // Keep a short grace period for rapid reopening, then release panel resources.
     void Finish(bool scheduleIdleRelease = true) {
+        CancelPanelAdjust();
+        HideResetPill();
+        composedFinal = {};
         FinishDragDiagnostics("closed");
         FlushDragDiagnostics();
         stage = stageForeground = stageHandoff = false;
@@ -1641,6 +1819,7 @@ struct LaunchpadWindow::Impl {
         animationSource.reset(); searchFrame.reset();
         dropTarget.Detach();
         DestroyGhost();
+        DestroyResetPill();
         if (window) { auto old = window; window = nullptr; DestroyWindow(old); }
         canvas.reset();
         bitmap = {};
@@ -1813,6 +1992,10 @@ struct LaunchpadWindow::Impl {
             canvas->Rounded({0, 0, width, height}, Radius(), 0x000000, .34f * alpha);
         }
         if (!CoversScreen()) canvas->Rounded({0, 0, width * s, height * s}, Radius() * s, 0xffffff, 1.f / 255);
+        if (!CoversScreen() && (panelAdjust == PanelAdjust::Move || panelAdjust == PanelAdjust::Resize)) {
+            canvas->OutlineRounded({.75f, .75f, width - 1.5f, height - 1.5f},
+                std::max(0.f, Radius() - .75f), 0xffffff, 1.25f, .30f);
+        }
         const auto field = R(layout.search);
         if (collectionView) {
             const auto back = R(layout.back);
@@ -2133,11 +2316,12 @@ struct LaunchpadWindow::Impl {
         if (staging) {
             const POINT at{final.left, final.top};
             const SIZE finalSize{final.right - final.left, final.bottom - final.top};
-            // Recompose (still near-invisible) only when the pixels changed, so
-            // the pointer hit-tests the current content.
-            if (!stageForeground || (!Full() && composedGeneration != bitmapGeneration)) {
+            // Recompose (still near-invisible) only when the pixels or bounds changed, so
+            // the pointer hit-tests the current content and LumeGlass tracks live moves/resizes.
+            if (!stageForeground || !EqualRect(&composedFinal, &final) || (!Full() && composedGeneration != bitmapGeneration)) {
                 if (!ComposeHitSurface(at, finalSize)) return false;
                 composedGeneration = bitmapGeneration;
+                composedFinal = final;
             }
             stageForeground = true;
             if (!presenceMoving && !timeline.empty()) { timeline.clear(); timelineSprings.clear(); }
@@ -2813,6 +2997,7 @@ struct LaunchpadWindow::Impl {
             if (self->renaming) break;
             const auto next = OrganizerUtf8(self->SearchText());
             if (!self->preparingSearch && next != self->query) {
+                self->HideResetPill();
                 self->EndZoom();
                 self->query = next; self->page = 0; self->Filter(); self->Animate(); self->Paint();
             }
@@ -2864,6 +3049,302 @@ struct LaunchpadWindow::Impl {
         }
         return Hit(layout, CurrentPage().size(), page, Pages(), x, y, collectionView);
     }
+    bool CanAdjustPanel() const {
+        return !compact && !Full() && visible && !closing && !collectionView && !collectionClosing &&
+               !renaming && !zoom.active && !presenceMoving && !slidingPage && dragged < 0;
+    }
+    bool IsMoveBorderAt(float x, float y) const {
+        if (!CanAdjustPanel()) return false;
+        if (ResizeEdgesAt(width, height, x, y, true) != ResizeNone) return false;
+        const auto layout = CurrentLayout();
+        if (Inside(layout.search, x, y) || Inside(layout.grid, x, y)) return false;
+        const auto hit = Hit(layout, CurrentPage().size(), page, Pages(), x, y, false);
+        return hit.kind == HitKind::None;
+    }
+    const wchar_t* ResetPillLabel() const {
+        return dock_ui::Text(L"恢复默认", L"恢復預設", L"Reset to default");
+    }
+    bool EnsureResetPill() {
+        if (resetPill) return true;
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.hInstance = instance;
+        wc.lpfnWndProc = ResetPillProcedure;
+        wc.hCursor = LoadCursorW(nullptr, IDC_HAND);
+        wc.lpszClassName = ResetPillClass;
+        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+        resetPill = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            ResetPillClass, L"", WS_POPUP, 0, 0, 1, 1, window, nullptr, instance, this);
+        if (!resetPill) return false;
+        window_layer::Register(resetPill, window_layer::Kind::Popup, window);
+        resetPillCanvas = std::make_unique<WidgetCanvas>();
+        return true;
+    }
+    bool PaintResetPill() {
+        if (!resetPill || !resetPillCanvas || !window) return false;
+        MONITORINFO info{sizeof(info)};
+        if (!GetMonitorInfoW(MonitorFromRect(&final, MONITOR_DEFAULTTOPRIMARY), &info)) return false;
+        const auto& work = IsRectEmpty(&info.rcWork) ? info.rcMonitor : info.rcWork;
+        const std::wstring label = ResetPillLabel();
+        const float textW = std::max(44.f, resetPillCanvas->MeasureText(label, 13.f, WidgetTextWeight::Medium));
+        constexpr float pillH = 34.f, pad = 8.f;
+        const float pillW = std::clamp(textW + 46.f, 108.f, 210.f);
+        const float totalW = pillW + pad * 2, totalH = pillH + pad * 2;
+        if (!resetPillCanvas->Begin(totalW, totalH, dpi)) return false;
+        const float a = resetPillDuringAdjust ? .90f : 1.f;
+        const WidgetRect pill{pad, pad, pillW, pillH};
+        const float radius = pillH * .5f;
+        resetPillCanvas->Rounded({pad - 1.f, pad + 1.5f, pillW + 2.f, pillH + 2.f}, radius + 1.f, 0x000000, .16f * a);
+        resetPillCanvas->Rounded({pad, pad + 2.f, pillW, pillH}, radius, 0x000000, .28f * a);
+        const std::uint32_t fillRgb = resetPillPressed ? 0x2c3d55 : resetPillHover ? 0x223146 : 0x151e2c;
+        const float fillAlpha = (resetPillPressed ? .95f : resetPillHover ? .92f : .86f) * a;
+        resetPillCanvas->Rounded(pill, radius, fillRgb, fillAlpha);
+        resetPillCanvas->OutlineRounded(pill, radius, 0x070b12, 1.f, .48f * a);
+        resetPillCanvas->OutlineRounded({pad + .9f, pad + .9f, pillW - 1.8f, pillH - 1.8f},
+            radius - .9f, 0xffffff, .85f, (resetPillHover ? .38f : .22f) * a);
+        // Crisp counter-clockwise reset icon + label, centered inside the pill.
+        const float iconSpan = 13.f, gap = 6.5f;
+        const float startX = pad + (pillW - (iconSpan + gap + textW)) * .5f;
+        const float cx = startX + iconSpan * .5f, cy = pad + pillH * .5f;
+        resetPillCanvas->AnnularSector(cx, cy, 4.1f, 5.7f, 300.f, 295.f, 0xffffff, .94f * a);
+        const float tipX = cx - 4.3f, tipY = cy - 2.5f;
+        resetPillCanvas->Line(tipX, tipY, tipX + 3.9f, tipY - .6f, 0xffffff, .94f * a, 1.45f);
+        resetPillCanvas->Line(tipX, tipY, tipX + .4f, tipY + 3.7f, 0xffffff, .94f * a, 1.45f);
+        resetPillCanvas->Text(label, {startX + iconSpan + gap, pad, textW + 4.f, pillH},
+            13.f, 0xffffff, .96f * a, WidgetTextWeight::Medium, WidgetTextAlign::Left);
+        if (!resetPillCanvas->Finish(resetPillBitmap)) return false;
+        const int pxW = static_cast<int>(resetPillBitmap.width), pxH = static_cast<int>(resetPillBitmap.height);
+        POINT origin{work.left + (work.right - work.left - pxW) / 2,
+                     work.top + (work.bottom - work.top - pxH) / 2};
+        if (!resetPillSurface.Present(resetPill, resetPillBitmap, &origin)) return false;
+        SetWindowPos(resetPill, HWND_TOP, origin.x, origin.y, pxW, pxH,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        return true;
+    }
+    void ShowResetPill(bool duringAdjust) {
+        if (compact || Full() || !visible || closing || !EnsureResetPill()) return;
+        resetPillDuringAdjust = duringAdjust;
+        const LONG_PTR ex = GetWindowLongPtrW(resetPill, GWL_EXSTYLE);
+        const LONG_PTR desired = duringAdjust ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+        if (ex != desired) {
+            SetWindowLongPtrW(resetPill, GWL_EXSTYLE, desired);
+            SetWindowPos(resetPill, nullptr, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        if (duringAdjust) {
+            resetPillHover = resetPillPressed = false;
+            if (window) KillTimer(window, ResetPillTimer);
+        } else if (window && !resetPillHover) {
+            SetTimer(window, ResetPillTimer, ResetPillHideMs, nullptr);
+        }
+        if (PaintResetPill()) resetPillVisible = true;
+    }
+    void HideResetPill() {
+        if (window) KillTimer(window, ResetPillTimer);
+        resetPillVisible = resetPillHover = resetPillPressed = resetPillDuringAdjust = false;
+        if (resetPill) {
+            if (GetCapture() == resetPill) ReleaseCapture();
+            ShowWindow(resetPill, SW_HIDE);
+        }
+    }
+    void DestroyResetPill() {
+        HideResetPill();
+        if (resetPill) {
+            const auto old = resetPill;
+            resetPill = nullptr;
+            DestroyWindow(old);
+        }
+        resetPillCanvas.reset();
+        resetPillSurface.Release();
+        resetPillBitmap = {};
+    }
+    void ResetPanelBounds() {
+        HideResetPill();
+        if (!visible || closing || compact || Full()) return;
+        if (!customBounds.IsCustom() && panelScale == dock::DefaultLaunchpadScale) return;
+        customBounds = {};
+        panelScale = dock::DefaultLaunchpadScale;
+        if (!Geometry(dockAnchor)) return;
+        collectionSharp.reset();
+        collectionBackground.reset();
+        motion.clear();
+        page = std::clamp(page, 0, Pages() - 1);
+        PositionSearch();
+        if (search && SearchInPanel()) PresentSearch();
+        if (ports.pageChanged) ports.pageChanged();
+        Paint();
+        if (ports.boundsChanged) ports.boundsChanged(customBounds, true);
+    }
+    void CancelPanelAdjust() {
+        if (panelAdjust == PanelAdjust::None) return;
+        const bool hadMotion = panelAdjust == PanelAdjust::Move || panelAdjust == PanelAdjust::Resize;
+        panelAdjust = PanelAdjust::None;
+        panelResizeEdges = ResizeNone;
+        if (window && GetCapture() == window) ReleaseCapture();
+        if (!hadMotion) return;
+        final = adjustStartBounds;
+        width = static_cast<float>(final.right - final.left) * 96.f / dpi;
+        height = static_cast<float>(final.bottom - final.top) * 96.f / dpi;
+        motion.clear();
+        page = std::clamp(page, 0, Pages() - 1);
+        if (visible && !closing) {
+            PositionSearch();
+            if (search && SearchInPanel()) PresentSearch();
+            Paint();
+        }
+        HideResetPill();
+    }
+    void BeginPanelAdjustWorkArea() {
+        MONITORINFO info{sizeof(info)};
+        if (GetMonitorInfoW(MonitorFromRect(&final, MONITOR_DEFAULTTOPRIMARY), &info))
+            adjustWork = IsRectEmpty(&info.rcWork) ? info.rcMonitor : info.rcWork;
+        else
+            adjustWork = final;
+    }
+    void UpdatePanelAdjust(POINT screenPoint) {
+        const LONG dx = screenPoint.x - adjustStartCursor.x;
+        const LONG dy = screenPoint.y - adjustStartCursor.y;
+        if (panelAdjust == PanelAdjust::Move) {
+            const RECT next = MovePanelRect(adjustStartBounds, dx, dy, adjustWork, dpi);
+            if (!EqualRect(&next, &final)) {
+                final = next;
+                PositionSearch();
+                if (acrylic) Paint();
+                else Compose();
+            }
+            return;
+        }
+        if (panelAdjust == PanelAdjust::Resize) {
+            const RECT next = ResizePanelRect(adjustStartBounds, panelResizeEdges, dx, dy, adjustWork, dpi);
+            if (!EqualRect(&next, &final)) {
+                final = next;
+                width = static_cast<float>(final.right - final.left) * 96.f / dpi;
+                height = static_cast<float>(final.bottom - final.top) * 96.f / dpi;
+                motion.clear();
+                page = std::clamp(page, 0, Pages() - 1);
+                PositionSearch();
+                if (search && SearchInPanel()) PresentSearch();
+                if (ports.pageChanged) ports.pageChanged();
+                Paint();
+            }
+        }
+    }
+    void EndPanelAdjust(bool commit) {
+        if (panelAdjust == PanelAdjust::None) return;
+        const auto mode = panelAdjust;
+        const bool wasResize = mode == PanelAdjust::Resize;
+        panelAdjust = PanelAdjust::None;
+        panelResizeEdges = ResizeNone;
+        if (window && GetCapture() == window) ReleaseCapture();
+        if (mode == PanelAdjust::MovePending) return;
+        if (!commit) {
+            final = adjustStartBounds;
+            width = static_cast<float>(final.right - final.left) * 96.f / dpi;
+            height = static_cast<float>(final.bottom - final.top) * 96.f / dpi;
+            motion.clear();
+            page = std::clamp(page, 0, Pages() - 1);
+            PositionSearch();
+            if (search && SearchInPanel()) PresentSearch();
+            Paint();
+            HideResetPill();
+            return;
+        }
+        auto next = customBounds;
+        const bool movedOrResized = !EqualRect(&final, &adjustStartBounds);
+        if (movedOrResized) {
+            next.customPosition = true;
+            next.x = std::clamp(static_cast<int>(std::lround((final.left - adjustWork.left) * 96.f / dpi)),
+                0, dock::MaxLaunchpadPosition);
+            next.y = std::clamp(static_cast<int>(std::lround((final.top - adjustWork.top) * 96.f / dpi)),
+                0, dock::MaxLaunchpadPosition);
+            if (wasResize) {
+                next.width = std::clamp(static_cast<int>(std::lround((final.right - final.left) * 96.f / dpi)),
+                    dock::MinLaunchpadWidth, dock::MaxLaunchpadWidth);
+                next.height = std::clamp(static_cast<int>(std::lround((final.bottom - final.top) * 96.f / dpi)),
+                    dock::MinLaunchpadHeight, dock::MaxLaunchpadHeight);
+            }
+        }
+        const bool changed = !(next == customBounds);
+        customBounds = next;
+        collectionSharp.reset();
+        collectionBackground.reset();
+        PositionSearch();
+        if (search && SearchInPanel()) PresentSearch();
+        Paint();
+        if (changed && ports.boundsChanged) ports.boundsChanged(customBounds, false);
+        if (customBounds.IsCustom() || panelScale != dock::DefaultLaunchpadScale) ShowResetPill(false);
+        else HideResetPill();
+    }
+    static LRESULT CALLBACK ResetPillProcedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
+        auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (message == WM_NCCREATE) {
+            self = static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        }
+        if (!self) return DefWindowProcW(hwnd, message, w, l);
+        switch (message) {
+        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: { PAINTSTRUCT paint{}; BeginPaint(hwnd, &paint); EndPaint(hwnd, &paint); return 0; }
+        case WM_SETCURSOR:
+            if (LOWORD(l) == HTCLIENT) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            break;
+        case WM_MOUSEMOVE: {
+            if (!self->resetPillHover) {
+                self->resetPillHover = true;
+                if (self->window) KillTimer(self->window, ResetPillTimer);
+                self->PaintResetPill();
+            }
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&track);
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            self->resetPillHover = false;
+            self->resetPillPressed = false;
+            if (self->resetPillVisible) {
+                self->PaintResetPill();
+                if (self->window && !self->resetPillDuringAdjust)
+                    SetTimer(self->window, ResetPillTimer, ResetPillLeaveMs, nullptr);
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+            if (!self->resetPillDuringAdjust) {
+                self->resetPillPressed = true;
+                SetCapture(hwnd);
+                self->PaintResetPill();
+            }
+            return 0;
+        case WM_LBUTTONUP: {
+            const bool trigger = self->resetPillPressed && !self->resetPillDuringAdjust;
+            self->resetPillPressed = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            const POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            if (trigger && PtInRect(&rc, pt)) {
+                self->ResetPanelBounds();
+            } else if (self->resetPillVisible) {
+                self->PaintResetPill();
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            if (self->resetPillPressed) {
+                self->resetPillPressed = false;
+                if (self->resetPillVisible) self->PaintResetPill();
+            }
+            return 0;
+        case WM_NCDESTROY:
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            if (self->resetPill == hwnd) self->resetPill = nullptr;
+            break;
+        }
+        return DefWindowProcW(hwnd, message, w, l);
+    }
     void Modal(const std::function<void()>& action) {
         modal = true;
         action();
@@ -2880,11 +3361,43 @@ struct LaunchpadWindow::Impl {
         if (!self) return DefWindowProcW(hwnd, message, w, l);
         switch (message) {
         case WM_CANCELMODE:
+            if (self->panelAdjust != PanelAdjust::None) {
+                self->CancelPanelAdjust();
+                return 0;
+            }
             if(window_layer::Suppressed(hwnd)) {
-                self->HideGhost();self->FreezeSearch();self->pressed=self->dragged=self->drop=-1;
+                self->HideGhost();self->HideResetPill();self->FreezeSearch();self->pressed=self->dragged=self->drop=-1;
                 self->Finish();self->material.Detach();
                 if(self->ports.visibility)self->ports.visibility();
                 return 0;
+            }
+            break;
+        case WM_SETCURSOR:
+            if (LOWORD(l) == HTCLIENT && self->visible && !self->closing) {
+                if (self->panelAdjust == PanelAdjust::Resize && self->panelResizeEdges != ResizeNone) {
+                    SetCursor(ResizeCursorFor(self->panelResizeEdges));
+                    return TRUE;
+                }
+                if (self->panelAdjust == PanelAdjust::Move) {
+                    SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+                    return TRUE;
+                }
+                if (self->CanAdjustPanel()) {
+                    POINT pt{};
+                    if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt)) {
+                        const float x = self->ClientX(pt.x), y = self->ClientY(pt.y);
+                        if (const unsigned edges = ResizeEdgesAt(self->width, self->height, x, y, true)) {
+                            SetCursor(ResizeCursorFor(edges));
+                            return TRUE;
+                        }
+                        if (self->IsMoveBorderAt(x, y)) {
+                            SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+                            return TRUE;
+                        }
+                    }
+                }
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                return TRUE;
             }
             break;
         case WM_ERASEBKGND: return 1;
@@ -2905,6 +3418,11 @@ struct LaunchpadWindow::Impl {
             if (w == IdleReleaseTimer) {
                 KillTimer(hwnd, IdleReleaseTimer);
                 self->ReleaseIdleResources();
+                return 0;
+            }
+            if (w == ResetPillTimer) {
+                KillTimer(hwnd, ResetPillTimer);
+                if (!self->resetPillHover && !self->resetPillDuringAdjust) self->HideResetPill();
                 return 0;
             }
             if (w == SearchTimer) {
@@ -3004,6 +3522,28 @@ struct LaunchpadWindow::Impl {
             break;
         case WM_MOUSEMOVE: {
             if (!self->visible) return 0;
+            if (self->panelAdjust != PanelAdjust::None) {
+                if ((w & MK_LBUTTON) == 0) {
+                    self->EndPanelAdjust(true);
+                    return 0;
+                }
+                POINT screen{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                ClientToScreen(hwnd, &screen);
+                if (self->panelAdjust == PanelAdjust::MovePending) {
+                    const int threshold = MulDiv(static_cast<int>(DragThreshold), static_cast<int>(self->dpi), 96);
+                    if (std::abs(screen.x - self->adjustStartCursor.x) <= threshold &&
+                        std::abs(screen.y - self->adjustStartCursor.y) <= threshold)
+                        return 0;
+                    self->panelAdjust = PanelAdjust::Move;
+                    self->hoverKind = HitKind::None;
+                    self->hover = -1;
+                    SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+                    self->ShowResetPill(true);
+                    self->Paint();
+                }
+                self->UpdatePanelAdjust(screen);
+                return 0;
+            }
             const float x = self->LayoutX(l), y = self->LayoutY(l);
             const double traceStarted = ui_stall::HasLogPath() && self->pressed >= 0 && (w & MK_LBUTTON) ? ui_stall::Now() : 0;
             auto traceSample = ScopeExit([self, traceStarted, x, y] {
@@ -3095,21 +3635,66 @@ struct LaunchpadWindow::Impl {
             return 0;
         case WM_LBUTTONDOWN: {
             if (!self->visible) return 0;
+            if (self->CanAdjustPanel()) {
+                const float x = self->LayoutX(l), y = self->LayoutY(l);
+                if (const unsigned edges = ResizeEdgesAt(self->width, self->height, x, y, true)) {
+                    self->panelAdjust = PanelAdjust::Resize;
+                    self->panelResizeEdges = edges;
+                    self->adjustStartBounds = self->final;
+                    self->BeginPanelAdjustWorkArea();
+                    self->adjustStartCursor = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                    ClientToScreen(hwnd, &self->adjustStartCursor);
+                    self->hoverKind = HitKind::None;
+                    self->hover = -1;
+                    self->pointerDown = false;
+                    self->pressed = -1;
+                    self->pressedControl = {};
+                    SetCapture(hwnd);
+                    SetCursor(ResizeCursorFor(edges));
+                    self->ShowResetPill(true);
+                    self->Paint();
+                    return 0;
+                }
+            }
             const auto hit = self->HitAt(l);
             self->movingPress.clear();
             if (self->zoom.active && hit.kind == HitKind::None) {
                 if (const auto* entry = self->ZoomEntryAt(self->LayoutX(l), self->LayoutY(l)))
                     self->movingPress = entry->path;
             }
+            if (hit.kind != HitKind::None) self->HideResetPill();
             self->pressedControl = hit;
             self->pointerDown = true;
             self->pressed = hit.kind == HitKind::Item ? self->page * self->PageSize() + hit.index : -1;
             self->pressPoint = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-            if (self->pressed >= 0 || !self->movingPress.empty()) SetCapture(hwnd);
+            if (self->pressed >= 0 || !self->movingPress.empty()) {
+                SetCapture(hwnd);
+            } else if (hit.kind == HitKind::None && self->CanAdjustPanel() &&
+                       !Inside(self->CurrentLayout().search, self->LayoutX(l), self->LayoutY(l))) {
+                self->panelAdjust = PanelAdjust::MovePending;
+                self->panelResizeEdges = ResizeNone;
+                self->adjustStartBounds = self->final;
+                self->BeginPanelAdjustWorkArea();
+                self->adjustStartCursor = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                ClientToScreen(hwnd, &self->adjustStartCursor);
+                SetCapture(hwnd);
+            }
             return 0;
         }
         case WM_LBUTTONUP: {
-            if (!self->visible || !self->pointerDown) return 0;
+            if (!self->visible) return 0;
+            if (self->panelAdjust == PanelAdjust::Move || self->panelAdjust == PanelAdjust::Resize) {
+                self->pointerDown = false;
+                self->pressedControl = {};
+                self->EndPanelAdjust(true);
+                return 0;
+            }
+            if (self->panelAdjust == PanelAdjust::MovePending) {
+                self->panelAdjust = PanelAdjust::None;
+                self->panelResizeEdges = ResizeNone;
+                if (GetCapture() == hwnd) ReleaseCapture();
+            }
+            if (!self->pointerDown) return 0;
             self->pointerDown = false;
             const auto control = self->pressedControl;
             self->pressedControl = {};
@@ -3204,6 +3789,9 @@ struct LaunchpadWindow::Impl {
             return 0;
         }
         case WM_CAPTURECHANGED:
+            if (self->panelAdjust != PanelAdjust::None && reinterpret_cast<HWND>(l) != hwnd) {
+                self->EndPanelAdjust(false);
+            }
             if (self->dragged >= 0 && reinterpret_cast<HWND>(l) != hwnd) {
                 if (self->outside && self->ports.leaveOutside) self->ports.leaveOutside();
                 self->outside = false;
@@ -3244,6 +3832,7 @@ struct LaunchpadWindow::Impl {
         }
         case WM_KEYDOWN:
             if (w == VK_ESCAPE) {
+                if (self->panelAdjust != PanelAdjust::None) { self->EndPanelAdjust(false); return 0; }
                 if (self->dragged >= 0) { ReleaseCapture(); return 0; }
                 self->Escape();
                 return 0;
@@ -3323,6 +3912,8 @@ void LaunchpadWindow::SetMaterial(bool frosted, bool transparent, bool acrylic) 
     if (impl_->visible) impl_->Paint();
 }
 bool LaunchpadWindow::SetAppearance(int panelScale,int iconScale){return impl_->SetAppearance(panelScale,iconScale);}
+bool LaunchpadWindow::SetCustomBounds(const dock::LaunchpadCustomBounds& bounds) { return impl_->SetCustomBounds(bounds); }
+dock::LaunchpadCustomBounds LaunchpadWindow::CustomBounds() const { return impl_->customBounds; }
 bool LaunchpadWindow::SetMaximized(bool maximized) { return impl_->SetMaximized(maximized); }
 bool LaunchpadWindow::Maximized() const { return impl_->Full(); }
 bool LaunchpadWindow::CoversScreen() const { return impl_->CoversScreen(); }
@@ -3330,6 +3921,7 @@ bool LaunchpadWindow::Paint() { return impl_->Paint(); }
 void LaunchpadWindow::Stop() { impl_->Stop(); }
 HWND LaunchpadWindow::Handle() const { return impl_->window; }
 HWND LaunchpadWindow::SearchHandle() const { return impl_->search; }
+HWND LaunchpadWindow::ResetHandle() const { return impl_->resetPill; }
 WidgetMaterialState LaunchpadWindow::MaterialState() const { return impl_->material.State(); }
 void LaunchpadWindow::SetCollection(std::string id, std::string title) {
     impl_->SetCollectionView(std::move(id), std::move(title));
@@ -3351,6 +3943,7 @@ void LaunchpadWindow::Invalidate() {
 void LaunchpadWindow::RefreshLanguage() {
     if (impl_->window)
         SetWindowTextW(impl_->window, impl_->compact ? dock_ui::Text(L"Lume 收纳", L"Lume 收納", L"Lume Collection") : dock_ui::Text(L"Lume 启动台", L"Lume 啟動台", L"Lume Launchpad"));
+    if (impl_->resetPillVisible) impl_->PaintResetPill();
     impl_->RequestSearchPaint();
     Invalidate();
 }
