@@ -699,7 +699,8 @@ struct MenuBarRuntime::Impl {
             const bool keepOpen = (menuOpen && activeMenuBar == bar.window) ||
                 (center && center->IsOpen() && centerHost == bar.window) ||
                 (trayHost == bar.window && control_center::VisibleTrayOverflow() != nullptr) ||
-                HasVisibleOwnedPopup(bar.window, hub);
+                ((!bar.hidden || wallpaperHost == bar.window || widgetHost == bar.window) &&
+                    HasVisibleOwnedPopup(bar.window, hub));
             const int triggerDepth = std::max(2, bar.Px(AutoHideTriggerDepth));
             const int hoverBottom = bar.screen.top + bar.Px(Height + AutoHideHoverGrace);
             const bool inX = hasCursor && cursor.x >= bar.screen.left && cursor.x < bar.screen.right;

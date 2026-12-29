@@ -450,6 +450,9 @@ struct LaunchpadWindow::Impl {
     std::unique_ptr<WidgetCanvas> resetPillCanvas;
     WidgetBitmap resetPillBitmap;
     LayeredSurface resetPillSurface;
+    std::wstring resetPillMeasuredLabel;
+    float resetPillTextWidth = 0;
+    unsigned resetPillMeasuredDpi = 0;
     bool resetPillVisible = false, resetPillHover = false, resetPillPressed = false, resetPillDuringAdjust = false;
     bool maximized = false;
     bool Full() const { return !compact && (FullScreenOnly || (MaximizeAvailable && maximized)); }
@@ -3086,10 +3089,21 @@ struct LaunchpadWindow::Impl {
         if (!GetMonitorInfoW(MonitorFromRect(&final, MONITOR_DEFAULTTOPRIMARY), &info)) return false;
         const auto& work = IsRectEmpty(&info.rcWork) ? info.rcMonitor : info.rcWork;
         const std::wstring label = ResetPillLabel();
-        const float textW = std::max(44.f, resetPillCanvas->MeasureText(label, 13.f, WidgetTextWeight::Medium));
-        constexpr float pillH = 34.f, pad = 8.f;
-        const float pillW = std::clamp(textW + 46.f, 108.f, 210.f);
-        const float totalW = pillW + pad * 2, totalH = pillH + pad * 2;
+        constexpr float pillH = 34.f, pad = 8.f, fontSize = 13.f;
+        const float totalH = pillH + pad * 2;
+        if (resetPillMeasuredLabel != label || resetPillMeasuredDpi != dpi || resetPillTextWidth <= 0.f) {
+            if (!resetPillCanvas->Begin(240.f, totalH, dpi)) return false;
+            resetPillTextWidth = std::max(44.f, resetPillCanvas->MeasureText(label, fontSize, WidgetTextWeight::Medium));
+            WidgetBitmap discard;
+            resetPillCanvas->Finish(discard);
+            resetPillMeasuredLabel = label;
+            resetPillMeasuredDpi = dpi;
+        }
+        const float textW = resetPillTextWidth;
+        constexpr float iconSpan = 12.f, gap = 7.f;
+        const float contentW = iconSpan + gap + textW;
+        const float pillW = std::clamp(std::ceil(contentW) + 34.f, 112.f, 224.f);
+        const float totalW = pillW + pad * 2;
         if (!resetPillCanvas->Begin(totalW, totalH, dpi)) return false;
         const float a = resetPillDuringAdjust ? .90f : 1.f;
         const WidgetRect pill{pad, pad, pillW, pillH};
@@ -3102,16 +3116,18 @@ struct LaunchpadWindow::Impl {
         resetPillCanvas->OutlineRounded(pill, radius, 0x070b12, 1.f, .48f * a);
         resetPillCanvas->OutlineRounded({pad + .9f, pad + .9f, pillW - 1.8f, pillH - 1.8f},
             radius - .9f, 0xffffff, .85f, (resetPillHover ? .38f : .22f) * a);
-        // Crisp counter-clockwise reset icon + label, centered inside the pill.
-        const float iconSpan = 13.f, gap = 6.5f;
-        const float startX = pad + (pillW - (iconSpan + gap + textW)) * .5f;
+        // Crisp counter-clockwise reset icon + label, optically centered inside the pill.
+        const float startX = pad + (pillW - contentW) * .5f;
         const float cx = startX + iconSpan * .5f, cy = pad + pillH * .5f;
-        resetPillCanvas->AnnularSector(cx, cy, 4.1f, 5.7f, 300.f, 295.f, 0xffffff, .94f * a);
-        const float tipX = cx - 4.3f, tipY = cy - 2.5f;
-        resetPillCanvas->Line(tipX, tipY, tipX + 3.9f, tipY - .6f, 0xffffff, .94f * a, 1.45f);
-        resetPillCanvas->Line(tipX, tipY, tipX + .4f, tipY + 3.7f, 0xffffff, .94f * a, 1.45f);
-        resetPillCanvas->Text(label, {startX + iconSpan + gap, pad, textW + 4.f, pillH},
-            13.f, 0xffffff, .96f * a, WidgetTextWeight::Medium, WidgetTextAlign::Left);
+        resetPillCanvas->AnnularSector(cx, cy, 4.0f, 5.5f, 305.f, 285.f, 0xffffff, .94f * a);
+        const float tipX = cx - 3.9f, tipY = cy - 2.7f;
+        resetPillCanvas->Line(tipX, tipY, tipX + 3.6f, tipY - .5f, 0xffffff, .94f * a, 1.35f);
+        resetPillCanvas->Line(tipX, tipY, tipX + .3f, tipY + 3.5f, 0xffffff, .94f * a, 1.35f);
+        // Microsoft YaHei UI's DirectWrite line box carries extra descent below CJK
+        // glyphs, so nudge the label box slightly downward to match the icon center.
+        const float textOffsetY = ui_font::IsChinese(label) ? 1.5f : 0.f;
+        resetPillCanvas->Text(label, {startX + iconSpan + gap, pad + textOffsetY, textW + 4.f, pillH},
+            fontSize, 0xffffff, .96f * a, WidgetTextWeight::Medium, WidgetTextAlign::Left);
         if (!resetPillCanvas->Finish(resetPillBitmap)) return false;
         const int pxW = static_cast<int>(resetPillBitmap.width), pxH = static_cast<int>(resetPillBitmap.height);
         POINT origin{work.left + (work.right - work.left - pxW) / 2,
@@ -3157,6 +3173,9 @@ struct LaunchpadWindow::Impl {
         resetPillCanvas.reset();
         resetPillSurface.Release();
         resetPillBitmap = {};
+        resetPillMeasuredLabel.clear();
+        resetPillTextWidth = 0;
+        resetPillMeasuredDpi = 0;
     }
     void ResetPanelBounds() {
         HideResetPill();
