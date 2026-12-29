@@ -28,6 +28,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <thread>
 
 namespace lume::platform::windows::control_center {
 namespace {
@@ -505,6 +506,155 @@ bool ToggleOverflow(const ExplorerTray& tray, HWND expected, const std::function
     const auto invoke = Win11Chevron(tray.bar);
     return invoke && ready() && SUCCEEDED(invoke->Invoke());
 }
+
+// When Explorer's XAML tray overflow sits near the top of a monitor (e.g.
+// below the top menu bar), WinUI clamps multi-line tooltips down onto the top
+// row of tray icons and swallows pointer input. While the overflow panel is
+// visible, mark its non-interactive tooltip popups click-through
+// (WS_EX_LAYERED | WS_EX_TRANSPARENT) without moving the HWND (moving a WinUI
+// Xaml_WindowedPopupClass causes XAML to snap it back in a layout loop).
+void MakeTrayOverflowTooltipsClickThrough(HWND panel, DWORD pid, HWND trayBar) {
+    if (!panel || !pid || TrayWindowProcess(panel) != pid || !VisibleTrayWindow(panel)) return;
+    struct Context {
+        HWND panel, trayBar;
+        DWORD pid;
+    } ctx{panel, trayBar, pid};
+    EnumWindows([](HWND candidate, LPARAM data) -> BOOL {
+        const auto& c = *reinterpret_cast<const Context*>(data);
+        if (candidate == c.panel || !IsWindowVisible(candidate) || TrayWindowProcess(candidate) != c.pid) return TRUE;
+        wchar_t cls[64]{};
+        const int length = GetClassNameW(candidate, cls, 64);
+        if (length <= 0) return TRUE;
+        const std::wstring_view className(cls, static_cast<std::size_t>(length));
+        const LONG_PTR exStyle = GetWindowLongPtrW(candidate, GWL_EXSTYLE);
+        if (!IsTrayOverflowTooltipStyle(exStyle, className)) return TRUE;
+        const HWND owner = GetWindow(candidate, GW_OWNER);
+        if (className == L"Xaml_WindowedPopupClass") {
+            if (owner != c.panel) return TRUE;
+        } else if (owner && owner != c.panel && owner != c.trayBar) {
+            return TRUE;
+        }
+        const LONG_PTR desired = ClickThroughTooltipExStyle(exStyle);
+        if (exStyle != desired) {
+            SetWindowLongPtrW(candidate, GWL_EXSTYLE, desired);
+            if ((exStyle & WS_EX_LAYERED) == 0 && (exStyle & WS_EX_NOREDIRECTIONBITMAP) == 0) {
+                SetLayeredWindowAttributes(candidate, 0, 255, LWA_ALPHA);
+            }
+            SetWindowPos(candidate, nullptr, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+}
+
+struct TrayTooltipGuardState {
+    std::mutex mutex;
+    HWND panel = nullptr;
+    HWND trayBar = nullptr;
+    DWORD pid = 0;
+    std::uint64_t generation = 0;
+    bool running = false;
+};
+TrayTooltipGuardState& TrayTooltipGuard() {
+    static auto* state = new TrayTooltipGuardState();
+    return *state;
+}
+thread_local struct {
+    HWND panel = nullptr;
+    HWND trayBar = nullptr;
+    DWORD pid = 0;
+} g_guardThread;
+
+void CALLBACK TrayTooltipWinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object, LONG child, DWORD, DWORD) {
+    if (object != OBJID_WINDOW || child != CHILDID_SELF) return;
+    if (event == EVENT_OBJECT_HIDE && hwnd == g_guardThread.panel) {
+        PostQuitMessage(0);
+        return;
+    }
+    if (g_guardThread.panel) {
+        MakeTrayOverflowTooltipsClickThrough(g_guardThread.panel, g_guardThread.pid, g_guardThread.trayBar);
+    }
+}
+
+void StartTrayTooltipGuard(HWND panel, DWORD pid, HWND trayBar) {
+    if (!panel || !pid || !VisibleTrayWindow(panel)) return;
+    MakeTrayOverflowTooltipsClickThrough(panel, pid, trayBar);
+    auto& state = TrayTooltipGuard();
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.panel = panel;
+        state.trayBar = trayBar;
+        state.pid = pid;
+        ++state.generation;
+        if (state.running) return;
+        state.running = true;
+    }
+    try {
+        std::thread([] {
+            for (;;) {
+                HWND panel = nullptr, trayBar = nullptr;
+                DWORD pid = 0;
+                std::uint64_t myGen = 0;
+                {
+                    auto& state = TrayTooltipGuard();
+                    std::lock_guard<std::mutex> lock(state.mutex);
+                    panel = state.panel;
+                    trayBar = state.trayBar;
+                    pid = state.pid;
+                    myGen = state.generation;
+                    if (!VisibleTrayWindow(panel)) {
+                        state.running = false;
+                        return;
+                    }
+                }
+                g_guardThread = {panel, trayBar, pid};
+                DWORD actualPid = 0;
+                const DWORD tid = panel ? GetWindowThreadProcessId(panel, &actualPid) : 0;
+                HWINEVENTHOOK visHook = nullptr;
+                if (tid && actualPid == pid) {
+                    visHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, nullptr,
+                        TrayTooltipWinEvent, pid, tid, WINEVENT_OUTOFCONTEXT);
+                }
+                const UINT_PTR timer = SetTimer(nullptr, 0, 50, nullptr);
+                MakeTrayOverflowTooltipsClickThrough(panel, pid, trayBar);
+                MSG message{};
+                while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+                    if (message.message == WM_TIMER && message.wParam == timer) {
+                        std::uint64_t currentGen = 0;
+                        {
+                            auto& state = TrayTooltipGuard();
+                            std::lock_guard<std::mutex> lock(state.mutex);
+                            currentGen = state.generation;
+                            g_guardThread.panel = state.panel;
+                            g_guardThread.trayBar = state.trayBar;
+                            g_guardThread.pid = state.pid;
+                        }
+                        if (currentGen != myGen || !VisibleTrayWindow(g_guardThread.panel)) {
+                            PostQuitMessage(0);
+                        } else {
+                            MakeTrayOverflowTooltipsClickThrough(g_guardThread.panel,
+                                g_guardThread.pid, g_guardThread.trayBar);
+                        }
+                    }
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                if (timer) KillTimer(nullptr, timer);
+                if (visHook) UnhookWinEvent(visHook);
+                g_guardThread = {};
+                auto& state = TrayTooltipGuard();
+                std::lock_guard<std::mutex> lock(state.mutex);
+                if (state.generation == myGen || !VisibleTrayWindow(state.panel)) {
+                    state.running = false;
+                    return;
+                }
+            }
+        }).detach();
+    } catch (...) {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.running = false;
+    }
+}
 }  // namespace
 
 State Read(const std::wstring& display, bool readBrightness) {
@@ -684,7 +834,9 @@ bool OpenTrayOverflow(POINT anchor, TrayPlacement placement, const std::function
     // popup tracked by the Dock so the next press can close it normally.
     const auto nativePosition = [&] {
         if (aborted()) return cancel();
-        return finish(tray.Panel() == panel, "overflow-native-position");
+        const bool visible = tray.Panel() == panel;
+        if (visible) StartTrayTooltipGuard(panel, tray.pid, tray.bar);
+        return finish(visible, "overflow-native-position");
     };
     // The first size can belong to the primary monitor. Correct the position
     // after Explorer has handled the destination DPI and finished animating.
@@ -721,6 +873,7 @@ bool OpenTrayOverflow(POINT anchor, TrayPlacement placement, const std::function
     const auto foreground = GetForegroundWindow();
     if (invoked && foreground != panel && (foreground == previous || foreground == tray.bar))
         SetForegroundWindow(panel);
+    StartTrayTooltipGuard(panel, tray.pid, tray.bar);
     return finish(true, "overflow-visible");
 }
 }  // namespace lume::platform::windows::control_center
