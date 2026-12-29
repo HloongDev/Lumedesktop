@@ -21,6 +21,8 @@ public:
         std::function<HWND()> foregroundWindow;
         // Isolated preview input. Production samples the assigned wallpaper once.
         std::function<std::vector<std::uint32_t>(RECT)> wallpaperColors;
+        // Isolated preview input for auto-hide cursor tracking. Production reads GetCursorPos.
+        std::function<bool(POINT&)> cursorPosition;
         // Explicit opt-in for isolated real-material probes. Production already
         // enables the shared material through systemEffects.
         bool materialEffects = false;
@@ -41,6 +43,7 @@ public:
         std::size_t nativeBackdropAccepted = 0, nativeBackdropReadback = 0, tintFallbacks = 0;
         std::size_t wallpaperSampler = 0, wallpaperSamples = 0;
         std::size_t materialLeases = 0, materialsReady = 0, materialFailures = 0;
+        std::size_t autoHideTimer = 0;
     };
     struct BackdropStatus {
         HWND window = nullptr;

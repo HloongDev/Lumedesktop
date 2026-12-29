@@ -82,7 +82,15 @@ void Run() {
             "fullscreen search is horizontally centered across DPI");
         Check(layout.grid.y >= layout.search.y + layout.search.height && layout.page.y >= layout.grid.y + layout.grid.height &&
             layout.page.y + layout.page.height < layout.height - 70, "grid and paging leave room for the Dock");
-        Check(layout.maximize.width == 0, "fullscreen has no panel restore control");
+        Check(layout.maximize.width > 0 && layout.maximize.height > 0 &&
+            layout.maximize.x > layout.search.x + layout.search.width,
+            "fullscreen exposes the top-right restore control");
+        const auto panel = win::LaunchpadWindow::LayoutFor(900, 540, false, 100, false);
+        Check(panel.maximize.width > 0 && panel.maximize.height > 0 &&
+            win::LaunchpadWindow::Hit(panel, 21, 0, 2,
+                panel.maximize.x + panel.maximize.width / 2, panel.maximize.y + panel.maximize.height / 2).kind ==
+                win::LaunchpadWindow::HitKind::Maximize,
+            "classic floating panel exposes the top-right maximize control");
     }
     unsigned opens = 0;
     std::vector<dock::Entry> entries;
@@ -153,12 +161,46 @@ void Run() {
                 "launchpad coverage controls only its own monitor independent of foreground and user fullscreen preference");
         }
     };
+    bool lastMaximizedEvent = false;
+    unsigned maximizedEvents = 0;
+    ports.maximized = [&](bool value) { lastMaximizedEvent = value; ++maximizedEvents; };
     win::LaunchpadWindow pad(GetModuleHandleW(nullptr), ports);
     observed = &pad;
-    Check(pad.SetMaximized(false) && pad.Show({}, true), "legacy panel preference opens fullscreen");
+    // Default (classic floating panel) opens compact and leaves the top menu bar visible.
+    Check(pad.Show({}, true), "classic floating panel opens by default");
     padHandle = pad.Handle();
+    pad.Settle(); Pump();
     MONITORINFO monitor{sizeof(monitor)};
     RECT bounds{};
+    Check(GetMonitorInfoW(MonitorFromWindow(padHandle, MONITOR_DEFAULTTONEAREST), &monitor) &&
+        GetWindowRect(padHandle, &bounds) && !pad.Maximized() && !pad.CoversScreen() && !dockCovered &&
+        bounds.right - bounds.left < monitor.rcMonitor.right - monitor.rcMonitor.left &&
+        bounds.bottom - bounds.top < monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+        "classic floating panel stays compact and does not cover the screen");
+    checkBar(false);
+    // Opening classic panel with full monitor rect (e.g. from menu bar on a display without Dock) also succeeds.
+    pad.Hide(); pad.Settle(); Pump();
+    Check(pad.Show(monitor.rcMonitor, true), "classic floating panel opens with full-monitor anchor");
+    pad.Settle(); Pump();
+    Check(GetWindowRect(padHandle, &bounds) && !pad.Maximized() && !pad.CoversScreen() &&
+        bounds.right - bounds.left < monitor.rcMonitor.right - monitor.rcMonitor.left,
+        "full-monitor anchor centers classic floating panel cleanly");
+    // Clicking the top-right toggle switches smoothly to fullscreen and notifies the owner.
+    {
+        const auto panelDpi = GetDpiForWindow(padHandle);
+        const float wDip = static_cast<float>(bounds.right - bounds.left) * 96.f / panelDpi;
+        const float hDip = static_cast<float>(bounds.bottom - bounds.top) * 96.f / panelDpi;
+        const auto panelLayout = win::LaunchpadWindow::LayoutFor(wDip, hDip, false, 100, false);
+        Click(pad, panelLayout.maximize.x + panelLayout.maximize.width / 2,
+              panelLayout.maximize.y + panelLayout.maximize.height / 2);
+        pad.Settle(); Pump();
+        Check(maximizedEvents == 1 && lastMaximizedEvent && pad.Maximized() && pad.CoversScreen() && dockCovered &&
+            GetWindowRect(padHandle, &bounds) && EqualRect(&bounds, &monitor.rcMonitor),
+            "top-right maximize button transitions classic panel to fullscreen and hides menu bar");
+        checkBar(true);
+    }
+    pad.Hide(); pad.Settle(); Pump();
+    Check(pad.SetMaximized(true) && pad.Show({}, true), "fullscreen mode opens monitor-sized");
     Check(GetMonitorInfoW(MonitorFromWindow(padHandle, MONITOR_DEFAULTTONEAREST), &monitor) &&
         GetWindowRect(padHandle, &bounds) && EqualRect(&bounds, &monitor.rcMonitor) && dockCovered,
         "opening starts with coverage and a monitor-sized input window before settling");
@@ -198,8 +240,19 @@ void Run() {
     }
     Pump(290);
     Check(pad.Page() == 1 && !HasBothPages(pad.ContentSnapshot(), layout, dpi), "fullscreen grid settles on the next page");
-    Check(pad.SetMaximized(false) && GetWindowRect(pad.Handle(), &bounds) &&
-        EqualRect(&bounds, &monitor.rcMonitor), "saved panel preference cannot shrink fullscreen");
+    // Restoring to classic floating panel shrinks window and immediately restores the menu bar.
+    Check(pad.SetMaximized(false), "restore fullscreen back to classic floating panel");
+    pad.Settle(); Pump();
+    Check(!pad.Maximized() && !pad.CoversScreen() && !dockCovered &&
+        GetWindowRect(pad.Handle(), &bounds) &&
+        bounds.right - bounds.left < monitor.rcMonitor.right - monitor.rcMonitor.left,
+        "restoring shrinks back to classic floating panel");
+    checkBar(false);
+    Check(pad.SetMaximized(true), "switch back to fullscreen for remaining checks");
+    pad.Settle(); Pump();
+    Check(GetWindowRect(pad.Handle(), &bounds) && EqualRect(&bounds, &monitor.rcMonitor),
+        "fullscreen fills its monitor again");
+    checkBar(true);
     SetWindowTextW(pad.SearchHandle(), L"App 99"); Pump();
     Check(pad.Pages() == 1 && pad.PageEntries().size() == 1 && pad.PageEntries().front().name == "App 99",
         "native search filters fullscreen entries");

@@ -32,34 +32,42 @@ struct Files final : settings::IFileStore {
 void Codec() {
     const Preferences defaults;
     Check(defaults.enabled && defaults.allDisplays && defaults.applicationMenus && defaults.wallpaperShortcut &&
-        defaults.reserveWorkArea && defaults.hideFullscreen && defaults.material == Material::Frosted,
-        "new profiles enable the top bar and use the frosted appearance");
-    for (unsigned bits = 0; bits < 128; ++bits) for (const auto material :
+        defaults.reserveWorkArea && defaults.hideFullscreen && !defaults.autoHide && defaults.material == Material::Frosted,
+        "new profiles enable the top bar, disable auto-hide, and use the frosted appearance");
+    for (unsigned bits = 0; bits < 256; ++bits) for (const auto material :
         {Material::Automatic, Material::Transparent, Material::Frosted, Material::Liquid}) {
-        const Preferences original{(bits&1)!=0, (bits&2)!=0, (bits&4)!=0, (bits&8)!=0, (bits&16)!=0, material, (bits&32)!=0, (bits&64)!=0};
+        const Preferences original{(bits&1)!=0, (bits&2)!=0, (bits&4)!=0, (bits&8)!=0, (bits&16)!=0,
+            material, (bits&32)!=0, (bits&64)!=0, (bits&128)!=0};
         Preferences out;
         Check(menu_bar::Decode(menu_bar::Encode(original), out) && out == original,
-            "every independent switch and material survives a version-4 round trip");
+            "every independent switch and material survives a version-5 round trip");
     }
     auto doc = nlohmann::json::parse(menu_bar::Encode({}));
     const auto reject = [&](const std::string& text) {
         Preferences before{true,false,false,false,false}, out = before;
         Check(!menu_bar::Decode(text, out) && out == before, "invalid input must not publish partial preferences");
     };
-    Check(doc["version"] == 4 && doc["preferences"]["material"] == "frosted" && doc["preferences"]["wallpaperShortcut"] == true,
-        "all newly saved profiles explicitly include the shortcut");
-    auto newer = doc; newer["version"] = 5; reject(newer.dump());
-    auto v3 = doc; v3["version"] = 3; v3["preferences"].erase("widgetShortcut");
+    Check(doc["version"] == 5 && doc["preferences"]["material"] == "frosted" &&
+        doc["preferences"]["wallpaperShortcut"] == true && doc["preferences"]["autoHide"] == false,
+        "all newly saved profiles explicitly include shortcuts and autoHide");
+    auto newer = doc; newer["version"] = 6; reject(newer.dump());
+    auto v4 = doc; v4["version"] = 4; v4["preferences"].erase("autoHide");
+    Preferences upgradedV4; upgradedV4.autoHide = true;
+    Check(menu_bar::Decode(v4.dump(), upgradedV4) && !upgradedV4.autoHide && upgradedV4.widgetShortcut,
+        "v4 migrates cleanly with autoHide disabled");
+    auto badAutoHide = doc; badAutoHide["preferences"]["autoHide"] = 1; reject(badAutoHide.dump());
+    auto v3 = doc; v3["version"] = 3; v3["preferences"].erase("widgetShortcut"); v3["preferences"].erase("autoHide");
     Preferences upgraded;
-    Check(menu_bar::Decode(v3.dump(), upgraded) && upgraded.widgetShortcut, "v3 enables the new widget shortcut");
+    Check(menu_bar::Decode(v3.dump(), upgraded) && upgraded.widgetShortcut && !upgraded.autoHide,
+        "v3 enables the new widget shortcut and defaults autoHide off");
     auto badWidget = doc; badWidget["preferences"]["widgetShortcut"] = 1; reject(badWidget.dump());
     auto badShortcut = doc; badShortcut["preferences"]["wallpaperShortcut"] = 1; reject(badShortcut.dump());
     auto v2 = doc; v2["preferences"].erase("wallpaperShortcut"); reject(v2.dump());
-    v2["version"] = 2; v2["preferences"].erase("widgetShortcut");
+    v2["version"] = 2; v2["preferences"].erase("widgetShortcut"); v2["preferences"].erase("autoHide");
     v2["preferences"]["applicationMenus"] = false;
     v2["preferences"]["material"] = "transparent";
     Preferences restored;
-    Check(menu_bar::Decode(v2.dump(), restored) && restored.wallpaperShortcut &&
+    Check(menu_bar::Decode(v2.dump(), restored) && restored.wallpaperShortcut && !restored.autoHide &&
         !restored.applicationMenus && restored.material == Material::Transparent,
         "existing users keep their wallpaper shortcut and other preferences");
     auto floating = doc; floating["version"] = 2.0; reject(floating.dump());
@@ -82,6 +90,7 @@ void Codec() {
         Preferences old{(bits&1)!=0, (bits&2)!=0, (bits&4)!=0, (bits&8)!=0, (bits&16)!=0, Material::Automatic};
         auto legacy = nlohmann::json::parse(menu_bar::Encode(old));
         legacy["preferences"].erase("wallpaperShortcut"); legacy["preferences"].erase("widgetShortcut");
+        legacy["preferences"].erase("autoHide");
         legacy["version"] = 1; legacy["preferences"].erase("material");
         Preferences migrated{true,true,true,true,true,Material::Transparent};
         Check(menu_bar::Decode(legacy.dump(), migrated) && migrated == old,
@@ -116,6 +125,7 @@ void AtomicStorage() {
         "an invalid enum is rejected before any storage write");
     auto legacy = nlohmann::json::parse(original);
     legacy["preferences"].erase("wallpaperShortcut"); legacy["preferences"].erase("widgetShortcut");
+    legacy["preferences"].erase("autoHide");
     legacy["version"] = 1; legacy["preferences"].erase("material");
     files.entries[path] = legacy.dump();
     const auto legacyBytes = files.entries.at(path);
@@ -126,8 +136,8 @@ void AtomicStorage() {
         "reading a valid old profile migrates in memory without rewriting original bytes");
     migrated.material = Material::Frosted;
     Check(store.Save(path, migrated) && store.Load(path).preferences == migrated &&
-        nlohmann::json::parse(files.entries.at(path))["version"] == 4,
-        "the first successful user edit writes a complete version-4 migrated profile");
+        nlohmann::json::parse(files.entries.at(path))["version"] == 5,
+        "the first successful user edit writes a complete version-5 migrated profile");
     for (const auto* protectedBytes : {"{broken", "{\"version\":99,\"preferences\":{}}",
         R"({"version":2,"preferences":{"enabled":false,"allDisplays":true,"applicationMenus":true,"reserveWorkArea":true,"hideFullscreen":true,"material":"future"}})"}) {
         files.entries[path] = protectedBytes;

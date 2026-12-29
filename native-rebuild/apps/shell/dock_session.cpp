@@ -1447,6 +1447,7 @@ struct DockSession::Impl {
             for (std::size_t i = 0; i < projected.size(); ++i) {
                 if (MonitorFromRect(&projected[i].bounds, MONITOR_DEFAULTTONULL) != monitor) continue;
                 slot = i;
+                anchor = docks[i]->ScreenBounds();
                 break;
             }
         }

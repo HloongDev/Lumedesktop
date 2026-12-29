@@ -18,7 +18,8 @@ bool operator==(const Preferences& a, const Preferences& b) noexcept {
     return a.enabled == b.enabled && a.allDisplays == b.allDisplays &&
         a.applicationMenus == b.applicationMenus && a.reserveWorkArea == b.reserveWorkArea &&
         a.hideFullscreen == b.hideFullscreen && a.material == b.material &&
-        a.wallpaperShortcut == b.wallpaperShortcut && a.widgetShortcut == b.widgetShortcut;
+        a.wallpaperShortcut == b.wallpaperShortcut && a.widgetShortcut == b.widgetShortcut &&
+        a.autoHide == b.autoHide;
 }
 bool operator!=(const Preferences& a, const Preferences& b) noexcept { return !(a == b); }
 
@@ -40,7 +41,9 @@ bool Decode(std::string_view text, Preferences& out) noexcept {
             !doc.contains("preferences") || !doc["preferences"].is_object()) return false;
         const auto& values = doc["preferences"];
         const int version = doc["version"].get<int>();
-        if (values.size() != (version == 1 ? 5u : version == 2 ? 6u : version == 3 ? 7u : 8u)) return false;
+        const std::size_t expectedFields = version == 1 ? 5u : version == 2 ? 6u :
+            version == 3 ? 7u : version == 4 ? 8u : 9u;
+        if (values.size() != expectedFields) return false;
         Preferences decoded;
         const auto boolean = [&](const char* key, bool& value) {
             const auto found = values.find(key);
@@ -54,6 +57,7 @@ bool Decode(std::string_view text, Preferences& out) noexcept {
             !boolean("hideFullscreen", decoded.hideFullscreen)) return false;
         if (version >= 3 && !boolean("wallpaperShortcut", decoded.wallpaperShortcut)) return false;
         if (version >= 4 && !boolean("widgetShortcut", decoded.widgetShortcut)) return false;
+        if (version >= 5 && !boolean("autoHide", decoded.autoHide)) return false;
         if (version == 1) {
             // Version 1 predates the material preference and used this look.
             decoded.material = Material::Automatic;
@@ -78,6 +82,7 @@ std::string Encode(const Preferences& value) {
         {"widgetShortcut", value.widgetShortcut},
         {"applicationMenus", value.applicationMenus}, {"reserveWorkArea", value.reserveWorkArea},
         {"hideFullscreen", value.hideFullscreen},
+        {"autoHide", value.autoHide},
         {"material", value.material == Material::Transparent ? "transparent" :
             value.material == Material::Frosted ? "frosted" :
             value.material == Material::Liquid ? "liquid" : "automatic"}}}}.dump(2);

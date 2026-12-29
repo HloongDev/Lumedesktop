@@ -117,10 +117,10 @@ public:
     // Testing: skip to the end of running animations.
     void Settle();
     static constexpr int MaximizedRows = 5;
-    // The launchpad fills its monitor. Collection popups stay compact.
-    static constexpr bool FullScreenOnly = true;
-    // Fullscreen has no restore-to-panel control.
-    static constexpr bool MaximizeAvailable = false;
+    // Support both the classic floating panel and fullscreen launchpad.
+    static constexpr bool FullScreenOnly = false;
+    // Expose the top-right maximize / restore control in the launchpad header.
+    static constexpr bool MaximizeAvailable = true;
     static Layout LayoutFor(float width, float height, bool collection = false,int iconScale = 100, bool maximized = false);
     static Layout PopupLayoutFor(float width, float height);
     static Layout MaximizedLayoutFor(RECT screen, unsigned dpi,

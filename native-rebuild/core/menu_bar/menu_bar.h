@@ -5,7 +5,7 @@
 
 namespace lume::menu_bar {
 enum class Material { Automatic, Transparent, Frosted, Liquid };
-inline constexpr int PreferencesVersion = 4;
+inline constexpr int PreferencesVersion = 5;
 bool Valid(Material) noexcept;
 struct Preferences {
     bool enabled = true;
@@ -16,6 +16,7 @@ struct Preferences {
     Material material = Material::Frosted;
     bool wallpaperShortcut = true;
     bool widgetShortcut = true;
+    bool autoHide = false;
 };
 bool operator==(const Preferences&, const Preferences&) noexcept;
 bool operator!=(const Preferences&, const Preferences&) noexcept;

@@ -40,8 +40,36 @@ constexpr UINT WallpaperRequestMessage = WM_APP + 0x624;
 constexpr UINT_PTR StatusTimer = 1;
 constexpr UINT_PTR EventTimer = 2;
 constexpr UINT_PTR MaterialStartTimer = 3;
+constexpr UINT_PTR AutoHidePollTimer = 4;
+constexpr UINT_PTR AutoHideAnimTimer = 5;
 constexpr float Height = 30.f;
+constexpr float AutoHideTriggerDepth = 2.f;
+constexpr float AutoHideHoverGrace = 8.f;
+constexpr UINT AutoHidePollMs = 40;
+constexpr UINT AutoHideAnimFrameMs = 16;
+constexpr ULONGLONG AutoHideRevealDwellMs = 80;
+constexpr ULONGLONG AutoHideLeaveDelayMs = 280;
+constexpr ULONGLONG AutoHideRevealAnimMs = 150;
+constexpr ULONGLONG AutoHideHideAnimMs = 130;
 using Icon = control_center::StatusStrip::Icon;
+bool AnimationsEnabled() {
+    BOOL animate = TRUE;
+    return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) || animate != FALSE;
+}
+bool HasVisibleOwnedPopup(HWND owner, HWND hub) {
+    if (!owner) return false;
+    struct Probe { HWND owner, hub; bool found = false; } probe{owner, hub};
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND candidate, LPARAM data) -> BOOL {
+        auto& state = *reinterpret_cast<Probe*>(data);
+        if (candidate != state.owner && candidate != state.hub && IsWindowVisible(candidate) &&
+            GetWindow(candidate, GW_OWNER) == state.owner) {
+            state.found = true;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&probe));
+    return probe.found;
+}
 std::wstring ApplicationName(HWND window, const std::wstring& fallback) {
     DWORD process = 0;
     GetWindowThreadProcessId(window, &process);
@@ -106,6 +134,9 @@ struct MenuBarRuntime::Impl {
         RECT screen{}, bounds{};
         UINT dpi = 96;
         bool registered = false, appBarPositioned = false, positioning = false, hidden = false, repaint = true;
+        bool fullscreenSuppressed = false, autoHideRevealed = true, hasMonitorAbove = false;
+        float autoHideProgress = 1.f, autoHideAnimFrom = 1.f;
+        ULONGLONG autoHideAnimStart = 0, revealSince = 0, hideDeadline = 0;
         BYTE overlayOpacity = 255;
         bool separateForeground = false;
         int hover = -1, pressed = -1, backdropPolicy = -1;
@@ -136,13 +167,15 @@ struct MenuBarRuntime::Impl {
     menu_bar::Preferences preferences;
     std::string language = "zh-CN", error;
     HWND hub = nullptr, target = nullptr, wallpaperHost = nullptr, widgetHost = nullptr;
+    HWND activeMenuBar = nullptr, centerHost = nullptr, trayHost = nullptr;
     DWORD targetProcess = 0;
     std::wstring appName, input, date, clockTime;
     std::vector<menu_bar_native::Caption> captions;
     std::vector<std::unique_ptr<Bar>> bars;
     HWINEVENTHOOK foregroundHook = nullptr, objectHook = nullptr;
     bool queued = false, rebuilding = false, menuOpen = false;
-    bool statusTimerActive = false, reflowQueued = false, deferredReflow = false, forceRefresh = false;
+    bool statusTimerActive = false, autoHidePollActive = false, autoHideAnimActive = false;
+    bool reflowQueued = false, deferredReflow = false, forceRefresh = false;
     std::uint64_t paintCount = 0;
     control_center::BatteryStatus battery;
     UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
@@ -203,6 +236,48 @@ struct MenuBarRuntime::Impl {
             if (!reflowQueued) reflowQueued = PostMessageW(hub, ReflowMessage, 0, 0) != FALSE;
         } else if (!queued) queued = SetTimer(hub, EventTimer, 24, nullptr) != 0;
     }
+    bool EffectiveReserveWorkArea() const {
+        return preferences.reserveWorkArea && !preferences.autoHide;
+    }
+    POINT BarLocation(const Bar& bar) const {
+        if (!preferences.autoHide || bar.hasMonitorAbove) return {bar.bounds.left, bar.bounds.top};
+        const float p = std::clamp(bar.autoHideProgress, 0.f, 1.f);
+        const float eased = p * p * (3.f - 2.f * p);
+        const int height = bar.bounds.bottom - bar.bounds.top;
+        const int offset = static_cast<int>(std::lround((1.f - eased) * static_cast<float>(height)));
+        return {bar.bounds.left, bar.bounds.top - offset};
+    }
+    BYTE BarOpacity(const Bar& bar) const {
+        if (!preferences.autoHide) return bar.overlayOpacity;
+        const float p = std::clamp(bar.autoHideProgress, 0.f, 1.f);
+        const float eased = p * p * (3.f - 2.f * p);
+        const int alpha = static_cast<int>(std::lround(static_cast<float>(bar.overlayOpacity) * eased));
+        return static_cast<BYTE>(std::clamp(alpha, 0, 255));
+    }
+    void StartAutoHideAnim() {
+        if (hub && !autoHideAnimActive)
+            autoHideAnimActive = SetTimer(hub, AutoHideAnimTimer, AutoHideAnimFrameMs, nullptr) != 0;
+    }
+    void StopAutoHideAnim() {
+        if (hub && autoHideAnimActive) KillTimer(hub, AutoHideAnimTimer);
+        autoHideAnimActive = false;
+    }
+    void UpdateStatusTimer() {
+        if (!hub) return;
+        const bool anyVisible = std::any_of(bars.begin(), bars.end(), [](const auto& bar) { return !bar->hidden; });
+        if (anyVisible && !statusTimerActive) statusTimerActive = SetTimer(hub, StatusTimer, 1000, nullptr) != 0;
+        else if (!anyVisible && statusTimerActive) { KillTimer(hub, StatusTimer); statusTimerActive = false; }
+    }
+    void HideBar(Bar& bar) {
+        bar.hidden = true;
+        bar.hover = bar.pressed = -1;
+        bar.separateForeground = false;
+        if (bar.window) ShowWindow(bar.window, SW_HIDE);
+        if (wallpaperHost == bar.window || widgetHost == bar.window) DismissPanels();
+        if (center && centerHost == bar.window) { center->Close(); centerHost = nullptr; }
+        if (trayHost == bar.window) trayHost = nullptr;
+        DetachMaterial(bar);
+    }
     bool Position(Bar& bar) {
         if (!bar.window || bar.positioning) return false;
         bar.positioning = true;
@@ -210,7 +285,7 @@ struct MenuBarRuntime::Impl {
         RECT bounds = bar.screen;
         const LONG height = bar.Px(Height);
         bounds.bottom = bounds.top + height;
-        if (options.systemEffects && preferences.reserveWorkArea) {
+        if (options.systemEffects && EffectiveReserveWorkArea()) {
             APPBARDATA app{sizeof(app)};
             app.hWnd = bar.window;
             app.uCallbackMessage = AppBarMessage;
@@ -240,9 +315,11 @@ struct MenuBarRuntime::Impl {
             bar.repaint = true;
         }
         bar.bounds = bounds;
+        const auto location = BarLocation(bar);
+        const RECT placed{location.x, location.y, location.x + (bounds.right - bounds.left), location.y + height};
         RECT current{};
-        if (!GetWindowRect(bar.window, &current) || !EqualRect(&current, &bounds))
-            SetWindowPos(bar.window, HWND_TOPMOST, bounds.left, bounds.top,
+        if (!GetWindowRect(bar.window, &current) || !EqualRect(&current, &placed))
+            SetWindowPos(bar.window, HWND_TOPMOST, placed.left, placed.top,
                 bounds.right - bounds.left, height, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         finish();
         return true;
@@ -257,7 +334,7 @@ struct MenuBarRuntime::Impl {
         HIGHCONTRASTW contrast{sizeof(contrast)};
         const bool highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
             (contrast.dwFlags & HCF_HIGHCONTRASTON);
-        if (!options.systemEffects || options.wallpaperColors || !preferences.reserveWorkArea || !hub || bars.empty() || !theme.transparency ||
+        if (!options.systemEffects || options.wallpaperColors || !EffectiveReserveWorkArea() || !hub || bars.empty() || !theme.transparency ||
             highContrast || GetSystemMetrics(SM_REMOTESESSION)) return;
         auto work = std::make_shared<WallpaperWork>();
         for (const auto& bar : bars) work->screens.push_back({bar->screen, bar->dpi, {}});
@@ -342,7 +419,7 @@ struct MenuBarRuntime::Impl {
         parameters.opticalProfile = 1;
         parameters.studioScope = glass_scope::Dock;
         parameters.opacityEnabled = 1;
-        parameters.opacity = bar.overlayOpacity / 255.f;
+        parameters.opacity = BarOpacity(bar) / 255.f;
         parameters.lightForeground = 1;
         parameters.contentEnabled = !bar.separateForeground;
         parameters.contentWidth = width;
@@ -390,7 +467,14 @@ struct MenuBarRuntime::Impl {
             bar.materialFallback = true;
             DetachMaterial(bar);
             Paint(bar);
-        } else if (bar.backdrop.materialReady) KillTimer(bar.window, MaterialStartTimer);
+        } else if (bar.backdrop.materialReady) {
+            KillTimer(bar.window, MaterialStartTimer);
+            if (bar.separateForeground && bar.overlayOpacity == 255 &&
+                (!preferences.autoHide || (bar.autoHideRevealed && bar.autoHideProgress >= 1.f))) {
+                bar.separateForeground = false;
+                Paint(bar);
+            }
+        }
     }
     bool Paint(Bar& bar) {
         const float width = static_cast<float>(bar.bounds.right - bar.bounds.left) * 96.f / bar.dpi;
@@ -408,7 +492,7 @@ struct MenuBarRuntime::Impl {
         if (!glass) DetachMaterial(bar);
         const auto color = [](int index) { const auto c = GetSysColor(index); return static_cast<std::uint32_t>((GetRValue(c) << 16) | (GetGValue(c) << 8) | GetBValue(c)); };
         if (bar.appearanceDirty) {
-            bar.appearance = menu_bar_appearance::Resolve(theme, bar.wallpaperColors, preferences.reserveWorkArea,
+            bar.appearance = menu_bar_appearance::Resolve(theme, bar.wallpaperColors, EffectiveReserveWorkArea(),
                 wantsTransparent && !transparent ? menu_bar::Material::Automatic : preferences.material);
             bar.appearanceDirty = false;
         }
@@ -518,14 +602,15 @@ struct MenuBarRuntime::Impl {
             text(clockTime, right + 20 + dateWidth, timeWidth + 5, timeSize, timeWeight);
         }
         if (!canvas.Finish(bar.frame)) return false;
-        const POINT location{bar.bounds.left, bar.bounds.top};
+        const POINT location = BarLocation(bar);
+        const BYTE effectiveOpacity = BarOpacity(bar);
         bool presented = false;
         if (glass) {
             if (bar.separateForeground) {
                 // On return the glass may still be warming up. Keep the text
                 // on the layered HWND for this visible session, so it follows
                 // the Dock even before a capture and is never drawn twice.
-                presented = bar.surface.Present(bar.window, bar.frame, &location, bar.overlayOpacity);
+                presented = bar.surface.Present(bar.window, bar.frame, &location, effectiveOpacity);
             } else {
                 bar.inputMask.width = bar.frame.width;
                 bar.inputMask.height = bar.frame.height;
@@ -537,9 +622,156 @@ struct MenuBarRuntime::Impl {
                 DetachMaterial(bar);
                 return Paint(bar);
             }
-        } else presented = bar.surface.Present(bar.window, bar.frame, &location, bar.overlayOpacity);
+        } else presented = bar.surface.Present(bar.window, bar.frame, &location, effectiveOpacity);
         if (presented) ++paintCount;
         return presented;
+    }
+    void PresentAutoHideFrame(Bar& bar) {
+        if (bar.hidden || !bar.window) return;
+        const auto location = BarLocation(bar);
+        const auto effectiveOpacity = BarOpacity(bar);
+        const auto width = static_cast<float>(bar.bounds.right - bar.bounds.left) * 96.f / bar.dpi;
+        if (!bar.surface.PresentFrame(bar.window, &location, effectiveOpacity) ||
+            (bar.backdrop.widgetMaterial && !UpdateMaterial(bar, width, false))) {
+            if (!Paint(bar)) error = "menu-bar-render";
+        }
+    }
+    void SetAutoHideTarget(Bar& bar, bool reveal, ULONGLONG now) {
+        if (bar.autoHideRevealed == reveal) return;
+        bar.autoHideRevealed = reveal;
+        const bool animated = AnimationsEnabled();
+        if (reveal) {
+            bar.hideDeadline = 0;
+            if (!animated) {
+                bar.autoHideProgress = 1.f;
+                bar.autoHideAnimFrom = 1.f;
+                bar.autoHideAnimStart = 0;
+            } else {
+                if (bar.autoHideProgress <= 0.f) bar.autoHideProgress = .05f;
+                bar.autoHideAnimFrom = bar.autoHideProgress;
+                bar.autoHideAnimStart = now;
+                StartAutoHideAnim();
+            }
+            bar.repaint = true;
+            ReadStatus(false);
+        } else {
+            bar.hover = bar.pressed = -1;
+            if (!animated) {
+                bar.autoHideProgress = 0.f;
+                bar.autoHideAnimFrom = 0.f;
+                bar.autoHideAnimStart = 0;
+                HideBar(bar);
+                UpdateStatusTimer();
+            } else {
+                bar.autoHideAnimFrom = bar.autoHideProgress;
+                bar.autoHideAnimStart = now;
+                if (!bar.hidden && bar.backdrop.widgetMaterial && !bar.separateForeground) {
+                    bar.separateForeground = true;
+                    if (!Paint(bar)) error = "menu-bar-render";
+                }
+                StartAutoHideAnim();
+            }
+        }
+    }
+    void CheckAutoHide() {
+        if (!hub || !preferences.autoHide || bars.empty()) return;
+        POINT cursor{};
+        const bool hasCursor = options.cursorPosition ? options.cursorPosition(cursor) : (GetCursorPos(&cursor) != FALSE);
+        bool mouseButtonDown = false;
+        if (options.systemEffects) {
+            mouseButtonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 ||
+                (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0 ||
+                (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+        }
+        const ULONGLONG now = GetTickCount64();
+        for (auto& item : bars) {
+            auto& bar = *item;
+            if (bar.fullscreenSuppressed) {
+                bar.autoHideRevealed = false;
+                bar.autoHideProgress = 0.f;
+                bar.autoHideAnimStart = 0;
+                bar.revealSince = 0;
+                bar.hideDeadline = 0;
+                continue;
+            }
+            if (trayHost == bar.window && !control_center::VisibleTrayOverflow()) trayHost = nullptr;
+            if (centerHost == bar.window && (!center || !center->IsOpen())) centerHost = nullptr;
+            const bool keepOpen = (menuOpen && activeMenuBar == bar.window) ||
+                (center && center->IsOpen() && centerHost == bar.window) ||
+                (trayHost == bar.window && control_center::VisibleTrayOverflow() != nullptr) ||
+                HasVisibleOwnedPopup(bar.window, hub);
+            const int triggerDepth = std::max(2, bar.Px(AutoHideTriggerDepth));
+            const int hoverBottom = bar.screen.top + bar.Px(Height + AutoHideHoverGrace);
+            const bool inX = hasCursor && cursor.x >= bar.screen.left && cursor.x < bar.screen.right;
+            const bool inTrigger = inX && cursor.y >= bar.screen.top && cursor.y < bar.screen.top + triggerDepth;
+            const bool inHover = inX && cursor.y >= bar.screen.top && cursor.y < hoverBottom;
+            if (bar.autoHideRevealed) {
+                if (keepOpen || inHover) {
+                    bar.hideDeadline = 0;
+                } else {
+                    if (!bar.hideDeadline) bar.hideDeadline = now + AutoHideLeaveDelayMs;
+                    else if (now >= bar.hideDeadline) {
+                        bar.hideDeadline = 0;
+                        SetAutoHideTarget(bar, false, now);
+                    }
+                }
+            } else {
+                if (keepOpen) {
+                    bar.revealSince = 0;
+                    bar.hideDeadline = 0;
+                    SetAutoHideTarget(bar, true, now);
+                } else if (inTrigger && !mouseButtonDown) {
+                    if (!bar.revealSince) bar.revealSince = now;
+                    if (now - bar.revealSince >= AutoHideRevealDwellMs) {
+                        bar.revealSince = 0;
+                        bar.hideDeadline = 0;
+                        SetAutoHideTarget(bar, true, now);
+                    }
+                } else if (bar.autoHideProgress > 0.f && inHover && !mouseButtonDown) {
+                    bar.revealSince = 0;
+                    bar.hideDeadline = 0;
+                    SetAutoHideTarget(bar, true, now);
+                } else {
+                    bar.revealSince = 0;
+                }
+            }
+        }
+    }
+    void StepAutoHide() {
+        if (!hub || !preferences.autoHide) { StopAutoHideAnim(); return; }
+        const ULONGLONG now = GetTickCount64();
+        bool anyAnimating = false;
+        for (auto& item : bars) {
+            auto& bar = *item;
+            if (bar.fullscreenSuppressed) continue;
+            const float targetProgress = bar.autoHideRevealed ? 1.f : 0.f;
+            if (bar.autoHideProgress == targetProgress) continue;
+            const float span = std::abs(targetProgress - bar.autoHideAnimFrom);
+            const ULONGLONG baseMs = bar.autoHideRevealed ? AutoHideRevealAnimMs : AutoHideHideAnimMs;
+            const ULONGLONG duration = std::max<ULONGLONG>(1,
+                static_cast<ULONGLONG>(std::llround(static_cast<double>(baseMs) * static_cast<double>(span))));
+            const float t = now >= bar.autoHideAnimStart
+                ? std::clamp(static_cast<float>(now - bar.autoHideAnimStart) / static_cast<float>(duration), 0.f, 1.f)
+                : 0.f;
+            bar.autoHideProgress = bar.autoHideAnimFrom + (targetProgress - bar.autoHideAnimFrom) * t;
+            if (t < 1.f) anyAnimating = true;
+            else bar.autoHideProgress = targetProgress;
+            if (bar.autoHideProgress <= 0.f && !bar.autoHideRevealed) {
+                HideBar(bar);
+                UpdateStatusTimer();
+            } else if (bar.autoHideProgress >= 1.f && bar.autoHideRevealed) {
+                const bool waitForGlass = bar.backdrop.widgetMaterial && !bar.backdrop.materialReady;
+                bar.separateForeground = bar.overlayOpacity < 255 || waitForGlass;
+                bar.repaint = true;
+                if (!bar.hidden) {
+                    if (!Paint(bar)) error = "menu-bar-render";
+                    else bar.repaint = false;
+                }
+            } else {
+                PresentAutoHideFrame(bar);
+            }
+        }
+        if (!anyAnimating) StopAutoHideAnim();
     }
     void AdvanceReturn(Bar& bar) {
         const auto opacity = OverlayBarOpacity(bar.monitor);
@@ -551,12 +783,7 @@ struct MenuBarRuntime::Impl {
         }
         bar.overlayOpacity = opacity;
         if (bar.hidden) return;
-        const POINT location{bar.bounds.left, bar.bounds.top};
-        const auto width = static_cast<float>(bar.bounds.right - bar.bounds.left) * 96.f / bar.dpi;
-        if (!bar.surface.PresentFrame(bar.window, &location, opacity) ||
-            (bar.backdrop.widgetMaterial && !UpdateMaterial(bar, width, false))) {
-            if (!Paint(bar)) error = "menu-bar-render";
-        }
+        PresentAutoHideFrame(bar);
     }
     void ReadStatus(bool force) {
         if (menuOpen || !hub) return;
@@ -598,7 +825,6 @@ struct MenuBarRuntime::Impl {
                         frame.right >= item->screen.right && frame.bottom >= item->screen.bottom)
                         context.fullscreen.push_back(item->screen);
         }
-        bool anyVisible = false;
         for (auto& item : bars) {
             auto& bar = *item;
             const auto alpha = OverlayBarOpacity(bar.monitor);
@@ -609,25 +835,29 @@ struct MenuBarRuntime::Impl {
             const bool fullscreen = !alpha || context.allDisplays ||
                 ((preferences.hideFullscreen || context.exclusive) && std::any_of(context.fullscreen.begin(), context.fullscreen.end(),
                     [&](const RECT& area) { return window_layer::Intersects(area, bar.screen); }));
-            const bool revealing = bar.hidden && !fullscreen;
-            if (fullscreen != bar.hidden) {
-                bar.hidden = fullscreen;
-                if (fullscreen) {
-                    bar.hover = bar.pressed = -1;
-                    bar.separateForeground = false;
-                    ShowWindow(bar.window, SW_HIDE);
-                    if (wallpaperHost == bar.window || widgetHost == bar.window) DismissPanels();
-                    if (center) center->Close();
-                    DetachMaterial(bar);
+            bar.fullscreenSuppressed = fullscreen;
+            if (fullscreen && preferences.autoHide) {
+                bar.autoHideRevealed = false;
+                bar.autoHideProgress = 0.f;
+                bar.autoHideAnimStart = 0;
+                bar.revealSince = 0;
+                bar.hideDeadline = 0;
+            }
+            const bool shouldHide = fullscreen ||
+                (preferences.autoHide && !bar.autoHideRevealed && bar.autoHideProgress <= 0.f);
+            const bool revealing = bar.hidden && !shouldHide;
+            if (shouldHide != bar.hidden) {
+                if (shouldHide) {
+                    HideBar(bar);
                 }
                 else {
+                    bar.hidden = false;
                     bar.materialFallback = false;
-                    bar.separateForeground = alpha < 255;
+                    bar.separateForeground = BarOpacity(bar) < 255;
                     bar.repaint = true;
                 }
             }
             if (!bar.hidden) {
-                anyVisible = true;
                 if (changed || bar.repaint) {
                     if (!Paint(bar)) error = "menu-bar-render";
                     else bar.repaint = false;
@@ -638,9 +868,8 @@ struct MenuBarRuntime::Impl {
             }
         }
         // One cheap input/power check per second, with no redraw when unchanged.
-        // Fullscreen suppression suspends even that check until a shell event.
-        if (anyVisible && !statusTimerActive) statusTimerActive = SetTimer(hub, StatusTimer, 1000, nullptr) != 0;
-        else if (!anyVisible && statusTimerActive) { KillTimer(hub, StatusTimer); statusTimerActive = false; }
+        // Fullscreen and auto-hide suppression suspend that check while hidden.
+        UpdateStatusTimer();
     }
     bool CreateBars() {
         std::vector<HMONITOR> monitors;
@@ -648,6 +877,11 @@ struct MenuBarRuntime::Impl {
             reinterpret_cast<std::vector<HMONITOR>*>(data)->push_back(monitor); return TRUE;
         }, reinterpret_cast<LPARAM>(&monitors));
         if (monitors.empty()) { error = "menu-bar-display"; return false; }
+        std::vector<RECT> allScreens;
+        for (const auto monitor : monitors) {
+            MONITORINFO info{sizeof(info)};
+            if (GetMonitorInfoW(monitor, &info)) allScreens.push_back(info.rcMonitor);
+        }
         for (const auto monitor : monitors) {
             MONITORINFO info{sizeof(info)};
             if (!GetMonitorInfoW(monitor, &info) || (!preferences.allDisplays && !(info.dwFlags & MONITORINFOF_PRIMARY))) continue;
@@ -655,6 +889,14 @@ struct MenuBarRuntime::Impl {
             auto* bar = item.get();
             bar->runtime = this; bar->monitor = monitor; bar->screen = info.rcMonitor;
             bar->bounds = info.rcMonitor; bar->dpi = MonitorDpi(monitor);
+            bar->hasMonitorAbove = std::any_of(allScreens.begin(), allScreens.end(), [&](const RECT& other) {
+                return other.bottom <= info.rcMonitor.top && other.bottom >= info.rcMonitor.top - 4 &&
+                    other.left < info.rcMonitor.right && other.right > info.rcMonitor.left;
+            });
+            bar->autoHideRevealed = !preferences.autoHide;
+            bar->autoHideProgress = preferences.autoHide ? 0.f : 1.f;
+            bar->autoHideAnimFrom = bar->autoHideProgress;
+            bar->hidden = preferences.autoHide;
             bars.push_back(std::move(item));
             bar->window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 BarClass, L"Lume", WS_POPUP, info.rcMonitor.left, info.rcMonitor.top, 1, 1,
@@ -672,12 +914,22 @@ struct MenuBarRuntime::Impl {
         }
         ReadStatus(true);
         for (auto& bar : bars) if (!bar->hidden) ShowWindow(bar->window, SW_SHOWNOACTIVATE);
+        if (preferences.autoHide && hub) {
+            autoHidePollActive = SetTimer(hub, AutoHidePollTimer, AutoHidePollMs, nullptr) != 0;
+            CheckAutoHide();
+        }
         if (error.empty()) StartWallpaper();
         return error.empty();
     }
     void DestroyBars() {
         DismissPanels();
         StopWallpaper();
+        if (hub) {
+            if (autoHidePollActive) KillTimer(hub, AutoHidePollTimer);
+            StopAutoHideAnim();
+        }
+        autoHidePollActive = false;
+        centerHost = trayHost = nullptr;
         for (auto& bar : bars) {
             DetachMaterial(*bar);
             if (bar->registered) { APPBARDATA app{sizeof(app)}; app.hWnd = bar->window; SHAppBarMessage(ABM_REMOVE, &app); bar->registered = false; }
@@ -728,12 +980,18 @@ struct MenuBarRuntime::Impl {
         if (objectHook) UnhookWinEvent(objectHook);
         foregroundHook = objectHook = nullptr;
         watchers.erase(std::remove(watchers.begin(), watchers.end(), this), watchers.end());
-        if (hub) { KillTimer(hub, StatusTimer); KillTimer(hub, EventTimer); }
+        if (hub) {
+            KillTimer(hub, StatusTimer);
+            KillTimer(hub, EventTimer);
+            KillTimer(hub, AutoHidePollTimer);
+            KillTimer(hub, AutoHideAnimTimer);
+        }
         DestroyBars();
         control_center::StatusStrip::SetTopBarRegions(this, {});
         if (hub) DestroyWindow(hub);
-        hub = nullptr; queued = statusTimerActive = reflowQueued = deferredReflow = menuOpen = forceRefresh = wallpaperQueued = false;
-        target = nullptr; targetProcess = 0;
+        hub = nullptr; queued = statusTimerActive = autoHidePollActive = autoHideAnimActive = false;
+        reflowQueued = deferredReflow = menuOpen = forceRefresh = wallpaperQueued = false;
+        target = activeMenuBar = centerHost = trayHost = nullptr; targetProcess = 0;
         captions.clear(); appName.clear(); input.clear(); date.clear(); clockTime.clear();
     }
     start_menu::SystemActions* SystemActions() const {
@@ -833,8 +1091,13 @@ struct MenuBarRuntime::Impl {
     void Status(Bar& bar, Icon icon, RECT anchor) {
         if (!options.systemEffects) return;
         if (icon == Icon::Tray) {
-            if (const auto visible = control_center::VisibleTrayOverflow()) { control_center::CloseTrayOverflow(visible); return; }
+            if (const auto visible = control_center::VisibleTrayOverflow()) {
+                control_center::CloseTrayOverflow(visible);
+                trayHost = nullptr;
+                return;
+            }
             if (cancelTray && !cancelTray->load()) return;
+            trayHost = bar.window;
             const auto cancelled = std::make_shared<std::atomic<bool>>(false);
             cancelTray = cancelled;
             std::thread([cancelled, point = POINT{anchor.left, anchor.bottom + 3}] {
@@ -863,6 +1126,7 @@ struct MenuBarRuntime::Impl {
         if (!center) center = std::make_unique<ControlCenterWindow>();
         center->Toggle(options.instance, bar.window, anchor, ControlCenterWindow::Material::Frosted,
             dock::Edge::Top, *page, true);
+        centerHost = center->IsOpen() ? bar.window : nullptr;
     }
     void Activate(Bar& bar, const Bar::Hit& hit) {
         if (menuOpen || bar.hidden || !hit.enabled) return;
@@ -888,6 +1152,7 @@ struct MenuBarRuntime::Impl {
         }
         DismissPanels();
         menuOpen = true;
+        activeMenuBar = bar.window;
         HWND launchpadOwner = nullptr;
         if (hit.kind == Bar::Kind::Native) {
             const auto anchor = bar.Anchor(hit);
@@ -912,6 +1177,7 @@ struct MenuBarRuntime::Impl {
             }
         } else Status(bar, static_cast<Icon>(hit.value), bar.Anchor(hit));
         menuOpen = false;
+        activeMenuBar = nullptr;
         if (std::exchange(deferredReflow, false)) Queue(true);
         Queue(false);
         // Opening the launchpad synchronously notifies this bar of fullscreen
@@ -932,7 +1198,9 @@ struct MenuBarRuntime::Impl {
         if (!self) return DefWindowProcW(window, message, w, l);
         try {
             if (message == WM_TIMER) {
-                if (w == EventTimer) { KillTimer(window, EventTimer); self->queued = false; }
+                if (w == EventTimer) { KillTimer(window, EventTimer); self->queued = false; self->ReadStatus(false); return 0; }
+                if (w == AutoHidePollTimer) { self->CheckAutoHide(); return 0; }
+                if (w == AutoHideAnimTimer) { self->StepAutoHide(); return 0; }
                 self->ReadStatus(false); return 0;
             }
             if (message == RefreshMessage) { self->ReadStatus(true); return 0; }
@@ -987,7 +1255,7 @@ struct MenuBarRuntime::Impl {
                 }
                 self->ReadStatus(false); return 0;
             case WM_NCHITTEST:
-                if (bar->overlayOpacity < 255) return HTTRANSPARENT;
+                if (bar->overlayOpacity < 255 || (self->preferences.autoHide && !bar->autoHideRevealed)) return HTTRANSPARENT;
                 break;
             case WM_DISPLAYCHANGE: case WM_DPICHANGED:
                 if (!self->rebuilding) self->Queue(true); return 0;
@@ -1164,7 +1432,11 @@ std::vector<HWND> MenuBarRuntime::Handles() const {
     for (const auto& bar : impl_->bars) if (bar->window) result.push_back(bar->window);
     return result;
 }
-void MenuBarRuntime::Refresh() { if (impl_->hub) impl_->ReadStatus(true); }
+void MenuBarRuntime::Refresh() {
+    if (!impl_->hub) return;
+    if (impl_->preferences.autoHide) impl_->CheckAutoHide();
+    impl_->ReadStatus(true);
+}
 MenuBarRuntime::Diagnostics MenuBarRuntime::Inspect() const {
     Diagnostics result;
     for (const auto& bar : impl_->bars) {
@@ -1181,6 +1453,7 @@ MenuBarRuntime::Diagnostics MenuBarRuntime::Inspect() const {
     result.objectHooks = impl_->objectHook ? 1 : 0;
     result.statusTimer = impl_->statusTimerActive ? 1 : 0;
     result.eventTimer = impl_->queued ? 1 : 0;
+    result.autoHideTimer = impl_->autoHidePollActive ? 1 : 0;
     result.paintCount = impl_->paintCount;
     result.wallpaperSampler = impl_->wallpaperWork && !impl_->wallpaperWork->done.load() ? 1 : 0;
     for (const auto& bar : impl_->bars) result.wallpaperSamples += bar->wallpaperColors.size();

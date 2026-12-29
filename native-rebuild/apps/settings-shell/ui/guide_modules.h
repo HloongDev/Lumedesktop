@@ -119,8 +119,8 @@ inline constexpr Step MenuBar[] = {
         {L"开启后，切换到支持的应用时，就能在顶部菜单栏找到它的「文件」「编辑」等菜单。", L"開啟後，切換到支援的應用程式時，就能在頂部選單列找到它的「檔案」「編輯」等選單。", L"Turn this on to see menus such as File and Edit in the bar when you switch to a supported app."}},
     {{4,0}, {L"选择显示范围", L"選擇顯示範圍", L"Choose displays"},
         {L"使用多块屏幕时，可以只在主显示器上显示菜单栏，也可以选择「所有显示器」。", L"使用多個螢幕時，可以只在主要顯示器上顯示選單列，也可以選擇「所有顯示器」。", L"If you have more than one screen, show the bar on your main display or on all displays."}},
-    {{5,0,2}, {L"避免挡住窗口", L"避免擋住視窗", L"Keep windows clear"},
-        {L"为菜单栏保留顶部空间，最大化的窗口就会排在它下方。看视频或玩游戏时，可以让菜单栏在全屏时自动隐藏。", L"為選單列保留頂部空間，最大化的視窗就會排在它下方。看影片或玩遊戲時，可以讓選單列在全螢幕時自動隱藏。", L"Reserve space to keep maximized windows below the bar. Hide the bar automatically for full-screen games and videos."}},
+    {{5,0,3}, {L"避免挡住窗口", L"避免擋住視窗", L"Keep windows clear"},
+        {L"可以开启自动隐藏在鼠标移至屏幕顶部时再滑出，或保留顶部空间让最大化窗口排在下方，并在全屏时自动隐藏。", L"可以開啟自動隱藏在滑鼠移至螢幕頂部時再滑出，或保留頂部空間讓最大化視窗排在下方，並在全螢幕時自動隱藏。", L"Auto-hide the bar until you move the pointer to the top edge, or reserve top space and hide during full screen."}},
 };
 inline constexpr Step Materials[] = {
     {{0,0}, {L"选要调整的玻璃材质", L"選要調整的玻璃材質", L"Choose a glass profile"},

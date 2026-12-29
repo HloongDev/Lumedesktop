@@ -49,6 +49,9 @@ constexpr Text Launch{L"应用打开动画", L"應用程式開啟動畫", L"App 
 constexpr Text Close{L"窗口关闭动画", L"視窗關閉動畫", L"Window closing"};
 constexpr Text Launchpad{L"启动台", L"啟動台", L"Launchpad"};
 constexpr Text LaunchpadEnabled{L"启用启动台", L"啟用啟動台", L"Enable launchpad"};
+constexpr Text LaunchpadStyle{L"启动台样式", L"啟動台樣式", L"Launchpad style"};
+constexpr Text LaunchpadClassic{L"旧版悬浮面板", L"舊版懸浮面板", L"Classic floating panel"};
+constexpr Text LaunchpadFullscreen{L"新版全屏", L"新版全螢幕", L"Fullscreen"};
 constexpr Text LaunchpadSize{L"启动台大小", L"啟動台大小", L"Launchpad size"};
 constexpr Text LaunchpadIcons{L"启动台图标大小", L"啟動台圖示大小", L"Launchpad icon size"};
 constexpr Text OpenLaunchpad{L"打开启动台", L"開啟啟動台", L"Open launchpad"};
@@ -323,11 +326,18 @@ void DockPage::Build() {
     });
 
     animation();
-    rows_.Group(Launchpad, reset(&Preferences::launchpadEnabled, &Preferences::launchpadScale,
-        &Preferences::launchpadIconScale));
+    rows_.Group(Launchpad, reset(&Preferences::launchpadEnabled, &Preferences::launchpadMaximized,
+        &Preferences::launchpadScale, &Preferences::launchpadIconScale));
     flag(LaunchpadEnabled, &Preferences::launchpadEnabled);
     if (p.launchpadEnabled) {
-        slider(LaunchpadIcons, &Preferences::launchpadIconScale, 50, 120, Percent);
+        rows_.Choice(LaunchpadStyle, {tr(LaunchpadClassic), tr(LaunchpadFullscreen)},
+            p.launchpadMaximized ? 1 : 0,
+            edit([](Preferences& next, int choice) { next.launchpadMaximized = choice == 1; }));
+        if (!p.launchpadMaximized)
+            slider(LaunchpadSize, &Preferences::launchpadScale,
+                dock::MinLaunchpadScale, dock::MaxLaunchpadScale, Percent);
+        slider(LaunchpadIcons, &Preferences::launchpadIconScale,
+            dock::MinLaunchpadIconScale, dock::MaxLaunchpadIconScale, Percent);
         rows_.Action(OpenLaunchpad, [this](int) { return dock_.ToggleLaunchpad(); });
     }
     rows_.Group(Visibility, reset(&Preferences::showStartMenu, &Preferences::showRunning,

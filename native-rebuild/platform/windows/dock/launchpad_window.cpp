@@ -1254,7 +1254,8 @@ struct LaunchpadWindow::Impl {
             dockAnchor = dockBounds;
             return true;
         }
-        if (dockEdge != dock::Edge::Bottom) {
+        const bool hasDock = !IsRectEmpty(&dockBounds) && !EqualRect(&dockBounds, &info.rcMonitor);
+        if (hasDock && dockEdge != dock::Edge::Bottom) {
             const auto inside = SpaceInsideDock(info.rcWork, dockBounds, dockEdge, gap);
             const LONG maxWidth = inside.right - inside.left, maxHeight = inside.bottom - inside.top;
             const LONG w = std::min<LONG>(maxWidth - px(16), px(compact ? 390.f : PreferredWidth * panelScale / 100.f));
@@ -1267,7 +1268,7 @@ struct LaunchpadWindow::Impl {
             dockAnchor = dockBounds;
             return true;
         }
-        const int below = dockBounds.bottom > dockBounds.top ? dockBounds.top - gap : info.rcWork.bottom - gap;
+        const int below = hasDock && dockBounds.bottom > dockBounds.top ? dockBounds.top - gap : info.rcWork.bottom - gap;
         const int w = std::min(px(compact ? 390.f : PreferredWidth*static_cast<float>(panelScale)/100), workWidth - px(40));
         const int h = std::min(px(compact ? 400.f : PreferredHeight*static_cast<float>(panelScale)/100), static_cast<int>(below - info.rcWork.top - gap));
         if (w < px(compact ? 280.f : 480.f) || h < px(compact ? 280.f : 320.f)) return false;
@@ -1313,7 +1314,9 @@ struct LaunchpadWindow::Impl {
             // Commit the small foreground and request its material before
             // lowering the launchpad and revealing the Dock.
             dirty = !Paint();
+            SetFullscreenOverlay(window, nullptr);
             window_layer::ConfigurePopupOverlay(window, false);
+            SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         animationSurface.Release();
         if (ports.visibility) ports.visibility();
@@ -1378,7 +1381,11 @@ struct LaunchpadWindow::Impl {
         if ((userGesture || zoom.active) && !reducedMotion && !collectionView && !renaming)
             BeginZoom(oldBounds, previousPage);
         else EndZoom();
-        if (CoversScreen()) window_layer::ConfigurePopupOverlay(window, true);
+        if (CoversScreen()) {
+            SetFullscreenOverlay(window, MonitorFromRect(&final, MONITOR_DEFAULTTONEAREST));
+            window_layer::ConfigurePopupOverlay(window, true);
+            SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         PositionSearch();
         if (search && SearchInPanel()) PresentSearch();
         if (ports.pageChanged) ports.pageChanged();
@@ -1393,7 +1400,11 @@ struct LaunchpadWindow::Impl {
                 painted = Paint();
             }
         }
-        if (!CoversScreen()) window_layer::ConfigurePopupOverlay(window, false);
+        if (!CoversScreen()) {
+            SetFullscreenOverlay(window, nullptr);
+            window_layer::ConfigurePopupOverlay(window, false);
+            SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         if (ports.visibility) ports.visibility();
         return painted;
     }
