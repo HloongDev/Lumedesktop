@@ -7,6 +7,7 @@
 #include "platform/windows/wallpaper/wallpaper_pipe.h"
 #include "vendor/nlohmann/json.hpp"
 #include <psapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <array>
@@ -35,6 +36,10 @@ constexpr DWORD kVideoProgressRequestTimeout = 100;
 constexpr double kVideoPresentationProgress = 0.12;
 constexpr ULONGLONG kPlaybackStallMs = 12000;
 constexpr std::size_t kMaxReplyBytes = 65536;
+// 会话 tick 很频繁，桌面层冲突探测结果缓存一段时间，不要每次都枚举窗口。
+constexpr ULONGLONG kConflictProbeMs = 2000;
+std::atomic<ULONGLONG> g_conflictProbedAt{0};
+std::atomic<bool> g_conflictCached{false};
 
 class Handle {
 public:
@@ -229,11 +234,34 @@ DesktopParent FindDesktopParent(bool refresh = false) {
         result.parent = result.worker;
     };
     discover();
-    if (!result.parent && !refresh) {
+    if (!result.parent) {
+        // 开机登录阶段 Progman 可能先于桌面图标视图出现。这时向 Progman 发 0x052C 会和
+        // Explorer 自己的启动（以及同样在挂桌面层的 Wallpaper Engine）抢时间，
+        // 可能留下只剩鼠标指针的黑屏。等 SHELLDLL_DefView 出现再发，让会话按原节奏重试。
+        if (!result.shellView) return result;
         spawn();
         discover();
     }
     return result;
+}
+
+// 桌面壁纸层里是否已经有别的程序（Wallpaper Engine 等）挂了自己的窗口。
+// 不看进程名：Wallpaper Engine 开着但没启用壁纸时桌面层里没有它的窗口，不该被当成冲突。
+bool ForeignWallpaperWindow(const DesktopParent& desktop) {
+    if (!desktop.worker) return false;
+    struct Search { HWND ours; bool found = false; } search{desktop.worker};
+    EnumWindows([](HWND top, LPARAM context) -> BOOL {
+        auto& state = *reinterpret_cast<Search*>(context);
+        wchar_t className[64]{};
+        if (!GetClassNameW(top, className, 64) || _wcsicmp(className, L"WorkerW") != 0) return TRUE;
+        // 带桌面图标视图的那个 WorkerW 是 Explorer 的；我们自己的 WorkerW 也跳过。
+        if (FindWindowExW(top, nullptr, L"SHELLDLL_DefView", nullptr) || top == state.ours) return TRUE;
+        // 剩下的 WorkerW 若挂着可见子窗口，就是别的壁纸程序占用了桌面层。
+        const HWND child = FindWindowExW(top, nullptr, nullptr, nullptr);
+        if (child && IsWindowVisible(child)) state.found = true;
+        return !state.found;
+    }, reinterpret_cast<LPARAM>(&search));
+    return search.found;
 }
 
 bool IsStaticImage(const std::filesystem::path& path) {
@@ -370,6 +398,16 @@ bool IsExpectedWindowParent(HWND window) {
     return _wcsicmp(className.data(), L"WorkerW") == 0 || _wcsicmp(className.data(), L"Progman") == 0;
 }
 }  // namespace
+
+bool WallpaperLayerOccupied() {
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG probed = g_conflictProbedAt.load(std::memory_order_relaxed);
+    if (probed && now - probed < kConflictProbeMs) return g_conflictCached.load(std::memory_order_relaxed);
+    const bool occupied = ForeignWallpaperWindow(FindDesktopParent());
+    g_conflictCached.store(occupied, std::memory_order_relaxed);
+    g_conflictProbedAt.store(now, std::memory_order_relaxed);
+    return occupied;
+}
 
 std::vector<MpvDisplay> EnumerateMpvDisplays() {
     std::vector<MpvDisplay> displays;
@@ -601,6 +639,8 @@ struct MpvProcessController::Impl {
                 desktop.raised = _wcsicmp(className.data(), L"Progman") == 0;
             }
             if (!desktop.parent) return Fail("MPV_DESKTOP_NOT_READY");
+            // 别的壁纸程序已经占了桌面层时不再往里挂，交给会话处理冲突。
+            if (ForeignWallpaperWindow(desktop)) return Fail("MPV_DESKTOP_CONFLICT");
             if (parent && parent != desktop.parent && IsExpectedWindowParent(parent))
                 diag::Log("wallpaper", "player moved to the current desktop wallpaper layer");
             RECT parentBounds{};

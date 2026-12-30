@@ -74,6 +74,7 @@ labels::Text Failure(std::string_view code) {
     if (code == "WALLPAPER_VIP_QUOTA") return w::VipQuota;
     if (code == "WALLPAPER_DOWNLOAD_AUTHORIZATION") return w::Auth;
     if (code == "WALLPAPER_PLAYER_MISSING" || code == "MPV_EXECUTABLE_NOT_FOUND") return w::Player;
+    if (code == "WALLPAPER_CONFLICT_WALLPAPER_ENGINE" || code == "MPV_DESKTOP_CONFLICT") return w::WallpaperConflict;
     if (code == "WALLPAPER_MEDIA_IN_USE" || code == "WALLPAPER_FILE_BUSY") return w::InUse;
     if (code == "WALLPAPER_DISPLAY_MISSING") return w::DisplayMissing;
     if (code == "WALLPAPER_FILE_MISSING" || code == "WALLPAPER_IMPORT_MISSING") return w::Missing;

@@ -33,6 +33,10 @@ struct MpvPlayerIdentity {
 
 std::vector<MpvDisplay> EnumerateMpvDisplays();
 
+// 桌面壁纸层是否已被 Wallpaper Engine 之类的程序占用（看桌面层里有没有别的程序的窗口，
+// 不看进程名）。结果缓存 2 秒，会话 tick 可以放心调用。
+bool WallpaperLayerOccupied();
+
 // Lifecycle and playback methods belong to one actor thread. Its message loop
 // owns the native containers; destruction must also happen on that thread.
 class MpvProcessController final : public lume::wallpaper::IMpvController {

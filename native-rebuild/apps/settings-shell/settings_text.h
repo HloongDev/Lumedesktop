@@ -253,6 +253,7 @@ inline constexpr Text InUse{L"壁纸正在使用，请先停止播放。", L"桌
 inline constexpr Text InvalidImport{L"导入失败，请检查文件和格式。", L"匯入失敗，請檢查檔案和格式。", L"Import failed. Check the file and format."};
 inline constexpr Text SaveFailed{L"无法保存更改，请检查存储空间后重试。", L"無法儲存變更，請檢查儲存空間後重試。", L"Could not save changes. Check storage and retry."};
 inline constexpr Text DisplayMissing{L"显示器已断开，请重新选择。", L"顯示器已中斷連線，請重新選擇。", L"Display disconnected. Choose another display."};
+inline constexpr Text WallpaperConflict{L"检测到其他动态壁纸软件正在使用桌面，已暂停 Lume 壁纸；退出它后会自动恢复。", L"偵測到其他動態桌布軟體正在使用桌面，已暫停 Lume 桌布；離開後會自動恢復。", L"Another wallpaper app is using the desktop, so Lume wallpaper is paused. It resumes when that app exits."};
 inline constexpr Text Failed{L"壁纸操作失败，请重试。", L"桌布操作失敗，請重試。", L"Wallpaper action failed. Please try again."};
 inline constexpr Text DownloadStarting{L"准备下载", L"準備下載", L"Preparing"};
 inline constexpr Text DownloadNetwork{L"下载中断，请检查网络后重试。", L"下載中斷，請檢查網路後重試。", L"Download interrupted. Check your connection."};
