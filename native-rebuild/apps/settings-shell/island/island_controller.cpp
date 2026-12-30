@@ -131,6 +131,12 @@ bool IslandController::Start() {
         options.openReminderSettings = openFeatures_ ? openFeatures_ : openSettings_;
         options.todos = todos_;
         options.onFeaturesChanged = changed_;
+        options.activateAppWindow = [this](std::uint64_t hwnd, const std::wstring& exe) {
+            return activateApp_ ? activateApp_(hwnd, exe) : false;
+        };
+        options.notifyAppAttention = [this](std::uint64_t hwnd, const std::wstring& exe, std::uint32_t unread) {
+            if (notifyAttention_) notifyAttention_(hwnd, exe, unread);
+        };
         options.weatherUpdatedAt = [this] { return weatherActive_ ? weatherObservedAt_ : 0; };
         options.openWeatherSettings = [this] { if (openWeatherSettings_) openWeatherSettings_(); };
         options.weatherActive = [this](bool active) {
@@ -405,6 +411,17 @@ bool IslandController::SaveNotifications(const shell::IslandNotificationSettings
     if ((usedWeather != NeedsWeather() || updates != UpdateNoticesEnabled()) && changed_) changed_();
     if (!usedWeather && NeedsWeather() && requestWeather_) requestWeather_();
     return true;
+}
+
+bool IslandController::PreviewAppNotification(unsigned durationMs) {
+    return Enabled() && session_->PreviewAppNotification(durationMs);
+}
+
+void IslandController::SetAppNotificationHandlers(
+    std::function<bool(std::uint64_t, const std::wstring&)> activateApp,
+    std::function<void(std::uint64_t, const std::wstring&, std::uint32_t)> notifyAttention) {
+    activateApp_ = std::move(activateApp);
+    notifyAttention_ = std::move(notifyAttention);
 }
 
 bool IslandController::SaveTools(const shell::IslandToolsSettings& next) {

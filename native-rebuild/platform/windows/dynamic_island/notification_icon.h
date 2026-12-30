@@ -1,5 +1,6 @@
 #pragma once
 #include "platform/windows/widget_ui/widget_canvas.h"
+#include <windows.h>
 #include <array>
 #include <memory>
 #include <string_view>
@@ -17,4 +18,10 @@ private:
     std::array<std::shared_ptr<const WidgetBitmap>, Capacity> bitmaps_{};
     std::array<bool, Capacity> attempted_{};
 };
+
+// Extracts and caches a premultiplied 32bpp PBGRA icon bitmap for any desktop
+// executable or top-level window so Dynamic Island app notifications can show
+// authentic application icons without static bundled PNGs.
+std::shared_ptr<const WidgetBitmap> ExtractAppNotificationIcon(std::wstring_view executablePath, HWND window = nullptr);
+void ClearAppNotificationIconCache();
 } // namespace lume::platform::windows
