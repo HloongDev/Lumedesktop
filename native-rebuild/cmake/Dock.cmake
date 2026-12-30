@@ -56,6 +56,13 @@ if(BUILD_TESTING)
   endforeach()
   target_link_libraries(lume-dock-app-identity-test PRIVATE lume-dock-runtime)
   target_link_libraries(lume-dock-target-repair-test PRIVATE lume-dock-runtime)
+  add_executable(lume-dock-start-menu-test tests/unit/dock_start_menu_test.cpp)
+  target_compile_definitions(lume-dock-start-menu-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+  target_link_libraries(lume-dock-start-menu-test PRIVATE lume-dock-session ole32)
+  lume_enable_native_warnings(lume-dock-start-menu-test)
+  add_test(NAME lume-dock-start-menu COMMAND lume-dock-start-menu-test)
+  set_tests_properties(lume-dock-start-menu PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE LABELS "isolated;dock")
 endif()
 if(NOT LUME_BUILD_SETTINGS_SHELL_ONLY)
   # Keep the original desktop target's transitive link contract for its callers.

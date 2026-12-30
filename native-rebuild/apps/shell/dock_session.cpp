@@ -67,8 +67,10 @@ constexpr UINT EdgeSummonRequested = WM_APP + 0x7b7;
 constexpr UINT_PTR SettleTimer = 0x7b2, PollTimer = 0x7b3, PrepareTimer = 0x7b4;
 constexpr UINT_PTR EdgeSummonTimer = 0x7b8;
 constexpr UINT_PTR MotionTimer = 0x7b9;
+constexpr UINT_PTR StartMenuTimer = 0x7ba;
 constexpr ULONGLONG MotionHealthMs = 10000, MotionBackoffMs = 30000;
 constexpr UINT EdgeSummonDwellMs = 150;
+constexpr UINT StartMenuProbeMs = 15, StartMenuWaitMs = 150;
 constexpr int SummonHotkeyId = 0x7b6;
 // LumeWidgetMenu command codes for the Dock menus.
 enum Command : UINT {
@@ -234,6 +236,7 @@ struct DockSession::Impl {
     UINT_PTR restoreTimer = 0;
     unsigned restoreAttempts = 0, motionAttempts = 0;
     ULONGLONG motionCheckAt = 0;
+    ULONGLONG startMenuWaitUntil = 0;
     std::future<bool> motionStart;
     std::vector<std::string> launchpadDesktop;
     using DesktopStamp = std::array<std::uint64_t,3>;
@@ -1160,6 +1163,10 @@ struct DockSession::Impl {
             self->PollMotion();
             return 0;
         }
+        if (self && message == WM_TIMER && w == StartMenuTimer) {
+            self->PollStartMenu();
+            return 0;
+        }
         if (self && message == WM_TIMER && (w == SettleTimer || w == PollTimer)) {
             if (w == SettleTimer) KillTimer(hwnd, SettleTimer);
             if (self->gameIdle && !self->summoned) return 0;
@@ -1302,6 +1309,8 @@ struct DockSession::Impl {
             KillTimer(helper,PollTimer);
             KillTimer(helper,SettleTimer);
             KillTimer(helper,PrepareTimer);
+            KillTimer(helper,StartMenuTimer);
+            startMenuWaitUntil = 0;
             launchpad.Hide();
             collectionPopup.Hide();
             playing.reset(); playingCheckedAt=0;
@@ -1494,6 +1503,57 @@ struct DockSession::Impl {
             // A short write must only release keys that this request pressed.
             const UINT releases = key && sent == 2 ? 2u : 1u;
             send(releases, input + count - releases);
+        }
+        // Win 键可能被键盘锁或系统策略静默吞掉；只有左键打开开始菜单才等一小会儿看是否打开。
+        KillTimer(helper, StartMenuTimer);
+        startMenuWaitUntil = 0;
+        if (key || sent != count) return;
+        startMenuWaitUntil = GetTickCount64() + StartMenuWaitMs;
+        SetTimer(helper, StartMenuTimer, StartMenuProbeMs, nullptr);
+    }
+    // 开始菜单宿主进程是否已经在前台；只认这几个进程，通知弹窗之类抢前台不会被当成已打开。
+    static bool StartMenuForeground() {
+        const HWND window = GetForegroundWindow();
+        if (!window) return false;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        if (!pid) return false;
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!process) return false;
+        wchar_t path[MAX_PATH]{};
+        DWORD length = ARRAYSIZE(path);
+        const bool ok = QueryFullProcessImageNameW(process, 0, path, &length) != FALSE;
+        CloseHandle(process);
+        if (!ok) return false;
+        const wchar_t* name = wcsrchr(path, L'\\');
+        name = name ? name + 1 : path;
+        return _wcsicmp(name, L"StartMenuExperienceHost.exe") == 0 || _wcsicmp(name, L"SearchApp.exe") == 0 ||
+               _wcsicmp(name, L"SearchHost.exe") == 0;
+    }
+    void PollStartMenu() {
+        KillTimer(helper, StartMenuTimer);
+        if (!startMenuWaitUntil) return;
+        const bool opened = options.startMenuVisible ? options.startMenuVisible() : StartMenuForeground();
+        if (opened) { startMenuWaitUntil = 0; return; }
+        if (GetAsyncKeyState(VK_CONTROL) < 0 || GetAsyncKeyState(VK_ESCAPE) < 0) { startMenuWaitUntil = 0; return; }
+        if (GetTickCount64() < startMenuWaitUntil) { SetTimer(helper, StartMenuTimer, StartMenuProbeMs, nullptr); return; }
+        // Ctrl+Esc 是 Windows 自带的开始菜单备用快捷键，只在 Win 键没有打开时补发。
+        startMenuWaitUntil = 0;
+        INPUT fallback[4]{};
+        const WORD keys[4] = {VK_CONTROL, VK_ESCAPE, VK_ESCAPE, VK_CONTROL};
+        for (UINT i = 0; i < 4; ++i) {
+            fallback[i].type = INPUT_KEYBOARD;
+            fallback[i].ki.wVk = keys[i];
+            fallback[i].ki.dwFlags = i >= 2 ? KEYEVENTF_KEYUP : 0;
+        }
+        const auto send = [&](UINT n, INPUT* inputs) {
+            return options.sendStartInput ? options.sendStartInput(n, inputs, sizeof(INPUT)) : SendInput(n, inputs, sizeof(INPUT));
+        };
+        const UINT sent = send(4u, fallback);
+        if (sent && sent < 4u) {
+            // A short write must only release keys that this request pressed.
+            const UINT releases = sent == 2u ? 2u : 1u;
+            send(releases, fallback + 4u - releases);
         }
     }
     void ActivateStatus(std::size_t slot,Strip::Icon icon,RECT anchor,bool right) {

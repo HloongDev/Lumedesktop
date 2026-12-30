@@ -30,6 +30,8 @@ struct DockSessionOptions {
     platform::windows::MinimizeAnimationScope animationScope;
     std::function<bool(HWND, POINT, const std::wstring&, platform::windows::DockShellMenuOptions, HWND, UINT_PTR)> shellContextMenu;
     std::function<UINT(UINT, INPUT*, int)> sendStartInput;
+    // 测试用它回答开始菜单是否真的打开了，代替探测前台进程。
+    std::function<bool()> startMenuVisible;
     std::function<void(POINT)> openNotificationAreaForTest;
     // The remake keeps the user's selected summon mode across restarts.
     bool preserveEdgeSummon = false;
