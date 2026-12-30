@@ -65,8 +65,12 @@ Identity ValidateIdToken(std::string_view token, const Json& jwks, const TokenCo
         const auto subject = claims.value("sub", "");
         if (subject.empty() || subject.size() > 512 || subject.find_first_of("\r\n\t") != subject.npos ||
             subject.find('\0') != subject.npos || (context.refresh && subject != context.subject)) throw Failure(Error::InvalidToken);
-        if (!context.refresh && (context.nonce.empty() || !claims.contains("nonce"))) throw Failure(Error::InvalidToken);
-        if (claims.contains("nonce") && (context.nonce.empty() || claims["nonce"] != context.nonce)) throw Failure(Error::InvalidToken);
+        const bool hasNonce = claims.contains("nonce");
+        if (hasNonce && !claims["nonce"].is_string()) throw Failure(Error::InvalidToken);
+        const auto tokenNonce = hasNonce ? claims["nonce"].get<std::string>() : std::string{};
+        if (!context.refresh && (context.nonce.empty() || !hasNonce || tokenNonce != context.nonce)) throw Failure(Error::InvalidToken);
+        // 部分签发方在刷新时仍保留该字段但值为空串，视为未提供；只有非空值才必须与登录时一致。
+        if (context.refresh && !tokenNonce.empty() && (context.nonce.empty() || tokenNonce != context.nonce)) throw Failure(Error::InvalidToken);
         HashClaim(claims, "at_hash", context.accessToken, alg == "RS512");
         if (!context.refresh) HashClaim(claims, "c_hash", context.code, alg == "RS512");
         return {subject, expires};

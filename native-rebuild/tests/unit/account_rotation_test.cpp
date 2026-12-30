@@ -432,5 +432,30 @@ int main() {
             http->rejectedRefreshReuses == 0 && http->deviceChecks == checks + 1,
             "the next successful revalidation checks the device once and recovers without signing in again");
     }
+    {
+        auto http = std::make_shared<testing::FixtureTransport>();
+        auto store = std::make_shared<testing::MemoryCredentials>();
+        http->rotateRefreshTokens = true;
+        http->emptyRefreshNonce = true;
+        Backend backend(http, store, [] { return 1000; });
+        const auto profile = backend.Login(grant, cancel);
+        Expect(backend.Refresh(cancel).id == profile.id && backend.SignedIn() &&
+            store->Load()->refreshToken == "fixture-refresh-R1" && store->clears == 0,
+            "an empty nonce emitted by a refreshed ID token keeps the account signed in");
+        Backend restarted(http, store, [] { return 1000; });
+        Expect(restarted.Restore(cancel).has_value() && store->Load()->refreshToken == "fixture-refresh-R2",
+            "restore after an empty-nonce rotation advances to the newest refresh token");
+    }
+    {
+        auto http = std::make_shared<testing::FixtureTransport>();
+        auto store = std::make_shared<testing::MemoryCredentials>();
+        http->wrongRefreshNonce = true;
+        Backend backend(http, store, [] { return 1000; });
+        backend.Login(grant, cancel);
+        Reject([&] { backend.Refresh(cancel); }, Error::InvalidToken,
+            "a non-empty refresh nonce that differs from the sign-in nonce is still rejected");
+        Expect(!backend.SignedIn() && !store->Load() && store->clears == 1,
+            "a mismatched refresh nonce still clears the compromised credential");
+    }
     std::cout << "refresh rotation survives downstream failure, retry and restart\n";
 }
