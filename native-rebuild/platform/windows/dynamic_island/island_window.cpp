@@ -71,7 +71,10 @@ constexpr float PageWidth = 404, PageHeight = 208;  // Reminder page.
 constexpr float ReminderHeight = 228, ToolWidth = 360, ToolHeight = 184;
 constexpr float HistoryWidth = 460, HistoryHeight = 286;
 constexpr float HistoryTop = 62, HistoryBottom = 20, HistoryRowHeight = 64, HistoryRowStep = 70;
+constexpr float UnreadWidth = 460, UnreadHeight = 360;
+constexpr float UnreadTop = 92, UnreadBottom = 20, UnreadRowHeight = 58, UnreadRowStep = 64;
 constexpr int HistoryTabHit = 153, HistoryBackHit = 154, HistoryRowHit = 170;
+constexpr int UnreadClearHit = 156, UnreadRowHit = 180;
 constexpr UINT CopyFeedbackDurationMs=1100;
 constexpr float NoticeWidth = 340, NoticeHeight = 62;
 constexpr UINT NoticeMilliseconds = 9000;
@@ -394,6 +397,11 @@ struct IslandWindow::Impl {
         bool remove;
     };
     std::vector<HistoryAction> historyActions;
+    std::shared_ptr<const std::vector<IslandHistoryEntry>> unread;
+    std::function<bool(std::uint64_t)> openUnreadEntry;
+    std::function<void()> clearUnreadEntries;
+    float unreadScroll = 0;
+    std::vector<HistoryAction> unreadActions;
     std::vector<Notice> reminders;  // Newest first, at most MaxReminders.
     std::deque<Notice> queued;      // Notices waiting for the current one to finish.
     NotificationIconCache notificationIcons;
@@ -581,6 +589,7 @@ struct IslandWindow::Impl {
         else if (notice && !expanded) { width.target = NoticeWidth; height.target = NoticeHeight; }
         else if (expanded && page == IslandPage::Reminder) { width.target = PageWidth; height.target = ReminderHeight; }
         else if (expanded && page == IslandPage::History) { width.target = ToolPanelWidth(HistoryWidth); height.target = HistoryHeight; }
+        else if (expanded && page == IslandPage::Unread) { width.target = ToolPanelWidth(UnreadWidth); height.target = UnreadHeight; }
         else if (expanded && ToolPage()) { width.target = ToolPanelWidth(); height.target = ToolHeight; }
         else if (expanded) {
             const auto size=WorkspaceSize();
@@ -996,7 +1005,8 @@ struct IslandWindow::Impl {
 
     float Expansion() const {
         const float full=notificationDetail?PageHeight:ToolPage()?ToolHeight:
-            page==IslandPage::History?HistoryHeight:page==IslandPage::Reminder?ReminderHeight:
+            page==IslandPage::History?HistoryHeight:page==IslandPage::Unread?UnreadHeight:
+            page==IslandPage::Reminder?ReminderHeight:
             Workspace()&&page==IslandPage::Music?WorkspaceSize().height:ExpandedHeight;
         const float compact = CompactHeight * LayoutScale(false);
         return std::clamp((height.x - compact) / (full * LayoutScale(true) - compact), 0.f, 1.f);
@@ -2511,6 +2521,7 @@ struct IslandWindow::Impl {
         if(tools->clipboardEnabled)pages.push_back(IslandPage::Clipboard);
         if(tools->stashEnabled)pages.push_back(IslandPage::Files);
         if (history) pages.push_back(IslandPage::History);
+        if (UnreadTotal()) pages.push_back(IslandPage::Unread);
         if (!reminders.empty()) pages.push_back(IslandPage::Reminder);
         return pages;
     }
@@ -2685,6 +2696,97 @@ struct IslandWindow::Impl {
         c.PopClip();
         DrawHistoryScroll(viewport, w, limit, historyScroll, alpha);
     }
+    unsigned UnreadTotal() const {
+        return unread ? static_cast<unsigned>(std::min<std::size_t>(unread->size(), 999)) : 0u;
+    }
+    unsigned UnreadCountFor(std::string_view icon) const {
+        if (!unread) return 0;
+        return static_cast<unsigned>(std::count_if(unread->begin(), unread->end(),
+            [icon](const auto& entry) { return entry.icon == icon; }));
+    }
+    const IslandHistoryEntry* UnreadEntry(std::uint64_t id) const {
+        if (!unread || !id) return nullptr;
+        const auto found = std::find_if(unread->begin(), unread->end(),
+            [id](const auto& row) { return row.id == id; });
+        return found == unread->end() ? nullptr : &*found;
+    }
+    float UnreadScrollLimit() const {
+        if (!unread || unread->empty()) return 0;
+        const float contentHeight = static_cast<float>(unread->size() - 1) * UnreadRowStep + UnreadRowHeight;
+        return std::max(0.f, contentHeight - (UnreadHeight - UnreadTop - UnreadBottom));
+    }
+    void UnreadView(float w, float h, float alpha) {
+        unreadActions.clear();
+        if (!unread || alpha <= .01f || w < 120) return;
+        auto& c = *canvas;
+        const auto heading = (view.english ? L"Unread messages" : L"未读消息") +
+            (unread->empty() ? std::wstring{} : L" · " + std::to_wstring(unread->size()));
+        c.Text(heading, {20, 34, w - 112, 24}, 15, 0xffffff, alpha, WidgetTextWeight::Semibold);
+        if (!unread->empty() && clearUnreadEntries) {
+            c.Text(view.english ? L"Clear" : L"清空", {w - 66, 37, 46, 18}, 12, 0xffffff,
+                   (hoverHit == UnreadClearHit ? .95f : .55f) * alpha, WidgetTextWeight::Normal,
+                   WidgetTextAlign::Right);
+        }
+        if (unread->empty()) {
+            c.Text(view.english ? L"No unread messages" : L"暂无未读消息", {20, h / 2, w - 40, 22}, 13,
+                   0xffffff, .5f * alpha, WidgetTextWeight::Normal, WidgetTextAlign::Center);
+            return;
+        }
+        float chipX = 20;
+        for (const auto& source : {
+                 std::pair<std::string_view, std::pair<const wchar_t*, std::uint32_t>>{"qq", {L"QQ", 0x35a8ff}},
+                 {"wechat", {view.english ? L"WeChat" : L"微信", 0x30d158}}}) {
+            const unsigned count = UnreadCountFor(source.first);
+            if (!count) continue;
+            const auto label = std::wstring(source.second.first) + L" · " + std::to_wstring(count);
+            const float chipWidth = c.MeasureText(label, 10.5f, WidgetTextWeight::Medium) + 22;
+            if (chipX + chipWidth > w - 20) break;
+            c.Rounded({chipX, 61, chipWidth, 22}, 11, source.second.second, .25f * alpha);
+            c.Text(label, {chipX, 64, chipWidth, 16}, 10.5f, 0xffffff, .9f * alpha,
+                   WidgetTextWeight::Medium, WidgetTextAlign::Center);
+            chipX += chipWidth + 8;
+        }
+        const WidgetRect viewport{14, UnreadTop, w - 28, std::max(0.f, h - UnreadTop - UnreadBottom)};
+        if (!c.PushClip(viewport)) return;
+        const float limit = UnreadScrollLimit();
+        unreadScroll = std::clamp(unreadScroll, 0.f, limit);
+        const auto addAction = [&](WidgetRect bounds, std::uint64_t id) {
+            const float bottom = std::min(bounds.y + bounds.height, viewport.y + viewport.height);
+            bounds.y = std::max(bounds.y, viewport.y);
+            if (bottom <= bounds.y) return;
+            bounds.height = bottom - bounds.y;
+            bounds.x += viewSlide;
+            unreadActions.push_back({bounds, id, false});
+        };
+        const auto start = static_cast<std::size_t>(unreadScroll / UnreadRowStep);
+        for (std::size_t i = start; i < unread->size(); ++i) {
+            const float y = UnreadTop + static_cast<float>(i) * UnreadRowStep - unreadScroll;
+            if (y >= viewport.y + viewport.height) break;
+            if (y + UnreadRowHeight <= viewport.y) continue;
+            const auto& entry = (*unread)[i];
+            const WidgetRect row{14, y, viewport.width - (limit > 0 ? 8.f : 0.f), UnreadRowHeight};
+            const int hit = UnreadRowHit + static_cast<int>(unreadActions.size());
+            if (entry.id) addAction(row, entry.id);
+            const std::uint32_t tint = entry.icon == "qq" ? 0x35a8ff : 0x30d158;
+            const bool hot = entry.id && hoverHit == hit;
+            c.Rounded(row, 9, hot ? tint : 0xffffffu, (hot ? .22f : .07f) * alpha);
+            DrawHistoryIcon(entry, row.x + 12, y + 16, alpha);
+            const float left = row.x + 46, right = row.x + row.width - 12;
+            const float timeWidth = std::min(132.f, std::max(1.f, right - left) * .5f);
+            const float sourceWidth = std::max(1.f, right - left - timeWidth - 6);
+            c.Text(FitWeightedText(c, entry.source, sourceWidth, 11.5f, WidgetTextWeight::Normal),
+                   {left, y + 22, sourceWidth, 14}, 11.5f, 0xffffff, .82f * alpha);
+            c.Text(FitWeightedText(c, entry.time, timeWidth, 10.5f, WidgetTextWeight::Normal),
+                   {right - timeWidth, y + 22, timeWidth, 14}, 10.5f, 0xffffff, .55f * alpha,
+                   WidgetTextWeight::Normal, WidgetTextAlign::Right);
+        }
+        c.PopClip();
+        DrawHistoryScroll(viewport, w, limit, unreadScroll, alpha);
+    }
+    void DrawUnreadDot(float w, float alpha) {
+        if (alpha <= .01f || UnreadTotal() == 0) return;
+        canvas->AnnularSector(w - 10, 8, 0, 4.2f, 0, 360, 0xff453a, alpha);
+    }
     // Reminders shown this session, with their live todo state: complete one
     // with its circle, open it in the calendar by clicking the row.
     void ReminderPage(float w, float, float alpha) {
@@ -2731,7 +2833,8 @@ struct IslandWindow::Impl {
                    .45f * alpha);
     }
     void SetPage(IslandPage next, int direction = 0) {
-        if((next==IslandPage::Clipboard&&!tools->clipboardEnabled)||(next==IslandPage::Files&&!tools->stashEnabled))next=IslandPage::Music;
+        if((next==IslandPage::Clipboard&&!tools->clipboardEnabled)||(next==IslandPage::Files&&!tools->stashEnabled)||
+           (next==IslandPage::Unread&&!UnreadTotal()))next=IslandPage::Music;
         if (next == page) return;
         CancelMediaPress();
         CancelToolDrag();
@@ -2746,7 +2849,9 @@ struct IslandWindow::Impl {
         page = next;
         hoverHit = -1;
         SetHistoryDetail(0);
+        unreadActions.clear();
         if (next == IslandPage::History) historyScroll = 0;
+        if (next == IslandPage::Unread) unreadScroll = 0;
         pageFade.Snap(0);
         pageFade.target = 1;
         Animate();
@@ -2767,6 +2872,14 @@ struct IslandWindow::Impl {
             auto& scroll = historyDetail ? historyDetailScroll : historyScroll;
             const float limit = historyDetail ? HistoryDetailLimit() : HistoryScrollLimit();
             scroll = std::clamp(scroll - static_cast<float>(delta) * 48.f / WHEEL_DELTA, 0.f, limit);
+            hoverHit = -1;
+            pressed = -1;
+            if (!animating) Place();
+            return;
+        }
+        if (expanded && page == IslandPage::Unread && !horizontal && local.y * scale >= UnreadTop) {
+            unreadScroll = std::clamp(unreadScroll - static_cast<float>(delta) * 48.f / WHEEL_DELTA,
+                                      0.f, UnreadScrollLimit());
             hoverHit = -1;
             pressed = -1;
             if (!animating) Place();
@@ -2868,9 +2981,11 @@ struct IslandWindow::Impl {
         if(!display.compactCanvas&&expanded&&!notificationDetail){
             const float contentWidth=ToolPage()?ToolPanelWidth():
                 page==IslandPage::History?ToolPanelWidth(HistoryWidth):
+                page==IslandPage::Unread?ToolPanelWidth(UnreadWidth):
                 page==IslandPage::Reminder?PageWidth:Workspace()?WorkspaceSize().width:ExpandedWidth;
             const float contentHeight=ToolPage()?ToolHeight:
                 page==IslandPage::History?HistoryHeight:
+                page==IslandPage::Unread?UnreadHeight:
                 page==IslandPage::Reminder?ReminderHeight:Workspace()?WorkspaceSize().height:ExpandedHeight;
             canvasWidth=std::max(canvasWidth,std::min(CanvasWidth,std::ceil(contentWidth*1.18f)));
             canvasHeight=std::max(canvasHeight,std::min(CanvasHeight,std::ceil(contentHeight*1.18f)));
@@ -2929,6 +3044,8 @@ struct IslandWindow::Impl {
             canvas->Scale(1);canvas->Offset(0,0);
             canvas->PopClip();
         } else Compact(w,h,compactAlpha);
+        if(!expanded&&!notice&&!copyFeedback&&revealed>0.01f)
+            DrawUnreadDot(w,std::clamp(1 - e * 3, 0.f, 1.f)*revealed);
         const float openingReveal=std::clamp((e-.55f)/.45f,0.f,1.f);
         // The shell may overshoot and contract again. Content reveals once;
         // reusing that oscillation as opacity made dark print pulse on paper.
@@ -2958,6 +3075,7 @@ struct IslandWindow::Impl {
             break;
         case IslandPage::Reminder: ReminderPage(w, h, content); break;
         case IslandPage::History: HistoryView(w, h, content); break;
+        case IslandPage::Unread: UnreadView(w, h, content); break;
         case IslandPage::Clipboard: case IslandPage::Files: ToolsView(w,h,content); break;
         }
         canvas->Offset(0, 0);
@@ -3166,6 +3284,7 @@ struct IslandWindow::Impl {
         notificationDetail = false;
         notificationScroll = notificationContentHeight = 0;
         SetHistoryDetail(0);
+        unreadActions.clear();
         expanded = false;
         // Join before destroying the HWND; late posted messages are ignored.
         performanceTarget = nullptr;
@@ -3320,6 +3439,12 @@ struct IslandWindow::Impl {
             if (historyDetail && Inside({16 + viewSlide, 34, 24, 24}, x, y)) return HistoryBackHit;
             for (std::size_t i = 0; i < historyActions.size(); ++i)
                 if (Inside(historyActions[i].bounds, x, y)) return HistoryRowHit + static_cast<int>(i);
+            return 299;
+        }
+        if (page == IslandPage::Unread) {
+            if (UnreadTotal() && clearUnreadEntries && Inside({width.x - 76, 34, 56, 24}, x, y)) return UnreadClearHit;
+            for (std::size_t i = 0; i < unreadActions.size(); ++i)
+                if (Inside(unreadActions[i].bounds, x, y)) return UnreadRowHit + static_cast<int>(i);
             return 299;
         }
         if (page == IslandPage::Reminder) {
@@ -3551,6 +3676,10 @@ struct IslandWindow::Impl {
         return expanded && page == IslandPage::History && hit >= HistoryRowHit &&
                static_cast<std::size_t>(hit - HistoryRowHit) < historyActions.size();
     }
+    bool IsUnreadRowHit(int hit) const {
+        return expanded && page == IslandPage::Unread && hit >= UnreadRowHit &&
+               static_cast<std::size_t>(hit - UnreadRowHit) < unreadActions.size();
+    }
     void Click(int hit) {
         if(hit==VinylAreaHit)return;
         if(hit==299){
@@ -3565,6 +3694,23 @@ struct IslandWindow::Impl {
                 SetHistoryDetail(0);
                 Place();
             } else SetPage(IslandPage::History);
+            return;
+        }
+        if (hit == UnreadClearHit && page == IslandPage::Unread) {
+            const auto clear = clearUnreadEntries;
+            if (clear) clear();
+            return;
+        }
+        if (page == IslandPage::Unread && hit >= UnreadRowHit) {
+            const auto index = static_cast<std::size_t>(hit - UnreadRowHit);
+            if (index >= unreadActions.size()) return;
+            const auto action = unreadActions[index];
+            if (!UnreadEntry(action.id)) return;
+            const auto open = openUnreadEntry;
+            const HWND owner = hwnd;
+            const bool opened = open && open(action.id);
+            if (reinterpret_cast<Impl*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this) return;
+            if (opened) Expand(false);
             return;
         }
         if (hit == HistoryBackHit && page == IslandPage::History && historyDetail) {
@@ -3949,7 +4095,7 @@ struct IslandWindow::Impl {
             self->Hover(true);
             const auto hit = self->Hit(l);
             SetCursor(LoadCursorW(nullptr,((hit>=1&&hit<=SeekHit)||hit==150||hit==151||hit==152||hit==HistoryTabHit||hit==HistoryBackHit||
-                self->IsHistoryRowHit(hit)||
+                hit==UnreadClearHit||self->IsHistoryRowHit(hit)||self->IsUnreadRowHit(hit)||
                 (hit==400&&self->notice&&(self->notice->update||self->notice->activate))||
                 hit==202||hit==203||hit==204||
                 (hit>=3100&&hit<3232)||(hit>=ClipboardItemFirst&&hit<ClipboardItemFirst+static_cast<int>(IslandClipboardMaxLimit))||
@@ -4147,6 +4293,25 @@ void IslandWindow::SetHistorySource(std::shared_ptr<const std::vector<IslandHist
         if (!impl_->history) { impl_->SetPage(IslandPage::Music); return; }
     }
     if (impl_->hwnd && impl_->visible && impl_->expanded && !impl_->animating) impl_->Place();
+}
+void IslandWindow::SetUnreadSource(std::shared_ptr<const std::vector<IslandHistoryEntry>> unread,
+                                   std::function<bool(std::uint64_t)> openEntry,
+                                   std::function<void()> clearEntries) {
+    const bool similar = impl_->unread == unread &&
+        static_cast<bool>(impl_->openUnreadEntry) == static_cast<bool>(openEntry) &&
+        static_cast<bool>(impl_->clearUnreadEntries) == static_cast<bool>(clearEntries);
+    impl_->openUnreadEntry = std::move(openEntry);
+    impl_->clearUnreadEntries = std::move(clearEntries);
+    if (similar) return;
+    impl_->unread = std::move(unread);
+    if (impl_->page == IslandPage::Unread) {
+        impl_->unreadActions.clear();
+        impl_->pressed = -1;
+        impl_->hoverHit = -1;
+        if (!impl_->unread || impl_->unread->empty()) { impl_->SetPage(IslandPage::Music); return; }
+    }
+    // 收起状态的胶囊也会显示未读红点，没有展开时同样需要重绘。
+    if (impl_->hwnd && impl_->visible && !impl_->animating) impl_->Place();
 }
 void IslandWindow::SetWeather(dynamic_island::Weather value) {
     const auto& previous=impl_->weather;

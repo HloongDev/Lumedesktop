@@ -146,6 +146,67 @@ void CheckCompactPlayback() {
     window.Stop();
 }
 
+void CheckUnreadPage() {
+    IslandWindow window(GetModuleHandleW(nullptr), [](dynamic_island::Action) {}, [] { return true; });
+    auto tools = std::make_shared<IslandToolsData>();
+    tools->clipboardEnabled = tools->stashEnabled = false;
+    window.SetToolsData(tools);
+    IslandDisplay display;
+    display.topmost = true;
+    display.autoHide = false;
+    display.hideFullscreen = false;
+    window.SetMonitor({L"Unread", {0, 0, 1920, 1080}, {0, 0, 1920, 1040}, true});
+    widget::Preferences prefs;
+    prefs.enabled = true;
+    std::uint64_t opened = 0;
+    unsigned cleared = 0;
+    const std::function<bool(std::uint64_t)> openEntry = [&](std::uint64_t id) { opened = id; return true; };
+    std::function<void()> clearEntries;
+    clearEntries = [&] {
+        ++cleared;
+        window.SetUnreadSource(std::make_shared<std::vector<IslandHistoryEntry>>(), openEntry, clearEntries);
+    };
+    auto rows = std::make_shared<std::vector<IslandHistoryEntry>>();
+    for (std::uint64_t i = 1; i <= 8; ++i)
+        rows->push_back({L"QQ", L"", L"", L"12:0" + std::to_wstring(i), false, i, "qq"});
+    window.SetUnreadSource(rows, openEntry, clearEntries);
+    Check(window.Start(prefs, display), "start unread fixture");
+    window.Settle();
+    RECT collapsed{};
+    Check(GetClientRect(window.Handle(), &collapsed) != FALSE, "read collapsed capsule bounds");
+    const auto center = MAKELPARAM(collapsed.right / 2, collapsed.bottom / 2);
+    SendMessageW(window.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, center);
+    SendMessageW(window.Handle(), WM_LBUTTONUP, 0, center);
+    window.Settle();
+    Check(window.Expanded() && window.Page() == IslandPage::Music,
+          "clicking the capsule with unread messages still opens the default page");
+    SendMessageW(window.Handle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+    window.Settle();
+    Check(window.Page() == IslandPage::Unread, "horizontal wheel reaches the unread page");
+    const auto clickLogical = [&](int width, int height, int x, int y) {
+        RECT client{};
+        Check(GetClientRect(window.Handle(), &client) != FALSE, "read unread panel bounds");
+        const auto point = MAKELPARAM(MulDiv(x, client.right, width), MulDiv(y, client.bottom, height));
+        SendMessageW(window.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, point);
+        SendMessageW(window.Handle(), WM_LBUTTONUP, 0, point);
+        window.Settle();
+    };
+    clickLogical(460, 360, 412, 44);
+    Check(cleared == 1 && window.Expanded() && window.Page() == IslandPage::Music,
+          "clearing the unread list returns the expanded panel to its default page");
+    opened = 0;
+    auto next = std::make_shared<std::vector<IslandHistoryEntry>>();
+    next->push_back({L"WeChat", L"", L"", L"12:30", false, 9, "wechat"});
+    window.SetUnreadSource(next, openEntry, clearEntries);
+    window.Settle();
+    SendMessageW(window.Handle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+    window.Settle();
+    Check(window.Page() == IslandPage::Unread, "new unread messages restore the unread page in the page ring");
+    clickLogical(460, 360, 100, 121);
+    Check(opened == 9 && !window.Expanded(), "clicking an unread row opens the message and collapses the island");
+    window.Stop();
+}
+
 bool Scenario(bool music, IslandSize panel, unsigned scale, IslandShape shape) {
     using dynamic_island::Action;
     std::vector<Action> pressed;
@@ -275,6 +336,7 @@ int main() {
             try {
                 CheckMenuBarOverlap();
                 CheckCompactPlayback();
+                CheckUnreadPage();
                 const bool smallPanel = Scenario(true, IslandSize::Small, 85, IslandShape::Capsule);
                 const bool empty = Scenario(false, IslandSize::Standard, 100, IslandShape::Capsule);
                 const bool large = Scenario(true, IslandSize::Large, 115, IslandShape::Standard);

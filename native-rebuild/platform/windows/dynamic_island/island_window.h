@@ -56,7 +56,7 @@ enum class IslandSize { Small, Standard, Large };
 enum class IslandShape { Standard, Capsule };
 enum class IslandCountdownStyle { Standard, Violet };
 // Active to-do reminders and the full notification history have separate views.
-enum class IslandPage { Music, Reminder, Clipboard, Files, History };
+enum class IslandPage { Music, Reminder, Clipboard, Files, History, Unread };
 struct IslandHistoryEntry {
     std::wstring source, title, body, time;
     bool update = false;
@@ -188,6 +188,10 @@ public:
     void SetHistorySource(std::shared_ptr<const std::vector<IslandHistoryEntry>>,
                           std::function<bool(std::uint64_t)> openEntry = {},
                           std::function<void(std::uint64_t)> deleteEntry = {});
+    // 未读列表独立于提醒历史，不受历史 20 条上限限制。
+    void SetUnreadSource(std::shared_ptr<const std::vector<IslandHistoryEntry>>,
+                         std::function<bool(std::uint64_t)> openEntry = {},
+                         std::function<void()> clearEntries = {});
     // Reconcile shared tool preferences/data after a management-page command.
     void RefreshTools();
     bool Start(const widget::Preferences&, const IslandDisplay& = {});

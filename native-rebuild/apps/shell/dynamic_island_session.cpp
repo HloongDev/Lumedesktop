@@ -2,6 +2,7 @@
 #include "platform/windows/dynamic_island/off_work_voice_captions.h"
 #include "apps/shell/island_notification_preferences.h"
 #include "apps/shell/island_tools_preferences.h"
+#include "apps/shell/island_unread_messages.h"
 #include "core/widget/widget_preferences_store.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/text_util.h"
@@ -63,6 +64,20 @@ const HistorySourceName* FindHistorySource(std::string_view kind) {
     const auto found = std::find_if(std::begin(HistorySources), std::end(HistorySources),
         [kind](const auto& source) { return source.kind == kind; });
     return found == std::end(HistorySources) ? nullptr : found;
+}
+struct UnreadSourceName {
+    std::string_view kind;
+    const wchar_t* chinese;
+    const wchar_t* english;
+};
+constexpr UnreadSourceName UnreadSources[] = {
+    {"qq", L"QQ", L"QQ"},
+    {"wechat", L"微信", L"WeChat"},
+};
+const UnreadSourceName* FindUnreadSource(std::string_view kind) {
+    const auto found = std::find_if(std::begin(UnreadSources), std::end(UnreadSources),
+        [kind](const auto& source) { return source.kind == kind; });
+    return found == std::end(UnreadSources) ? nullptr : found;
 }
 std::wstring HistoryTime(std::int64_t timestamp) {
     if (timestamp <= 0 || timestamp > 32535215999LL) return {};
@@ -127,6 +142,8 @@ struct DynamicIslandSession::Impl {
     std::deque<SavedReminder> reminderHistory;
     std::uint64_t nextReminderId = 0;
     std::shared_ptr<const std::vector<IslandHistoryEntry>> reminderHistoryView;
+    IslandUnreadMessages unread;
+    std::shared_ptr<const std::vector<IslandHistoryEntry>> unreadMessagesView;
     IslandToolsPreferences toolsPreferences;
     IslandReminderScheduler reminderScheduler;
     IslandNotificationReceiver notificationReceiver;
@@ -191,6 +208,7 @@ struct DynamicIslandSession::Impl {
     Impl(HINSTANCE module, DynamicIslandSessionOptions o, settings::IFileStore* f)
         : options(std::move(o)), instance(module), files(f?*f:local),
           notificationPreferences(files,options.preferencesPath,options.notificationDefaults),
+          unread(files,options.preferencesPath),
           toolsPreferences(files,options.preferencesPath,options.toolsDefaults),
           store(files,Limits), prefs(widget::Defaults(Limits)),
           window(module,[this](dynamic_island::Action action){Action(action);},options.notificationAllowed,
@@ -202,8 +220,10 @@ struct DynamicIslandSession::Impl {
         toolsError=toolsPreferences.Error();
         tools->onChanged=[this]{ToolsChanged();};
         LoadHistory();
+        unread.Load();
         LoadRemoteMessageState();
         SyncHistory();
+        SyncUnread();
         window.SetToolsData(tools);
         window.SetTodoSource(options.todos);
         const auto loaded=store.Load(options.preferencesPath);prefs=loaded.value;load=loaded.state;
@@ -375,6 +395,58 @@ struct DynamicIslandSession::Impl {
         reminderHistoryView = std::move(rows);
         EachWindow([&](auto& target) { AttachHistory(target); });
     }
+    void AttachUnread(IslandWindow& target) {
+        target.SetUnreadSource(unreadMessagesView,
+            [this](std::uint64_t id) { return OpenUnreadMessage(id); },
+            [this] { ClearUnreadMessages(); });
+    }
+    void SyncUnread() {
+        auto rows = std::make_shared<std::vector<IslandHistoryEntry>>();
+        rows->reserve(unread.Size());
+        for (const auto& row : unread.Entries()) {
+            const auto* source = FindUnreadSource(row.source);
+            if (source) rows->push_back({english ? source->english : source->chinese,
+                {}, {}, HistoryTime(row.receivedAt), false, row.id, row.source});
+        }
+        unreadMessagesView = std::move(rows);
+        EachWindow([&](auto& target) { AttachUnread(target); });
+    }
+    void MarkUnreadRead(std::uint64_t id) {
+        if (stopped || !id) return;
+        if (unread.MarkRead(id)) SyncUnread();
+    }
+    // 未读消息保持原来的弹出通知动作，点击成功打开应用后移除对应未读。
+    void RecordUnreadForNotice(IslandNotification& notice) {
+        if (stopped || !notificationsEnabled || !IslandUnreadMessages::KnownSource(notice.icon)) return;
+        const auto receivedAt = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto unreadId = unread.Record(notice.icon, notice.id, receivedAt);
+        if (!unreadId) return;
+        SyncUnread();
+        const auto source = notice.icon;
+        notice.activate = [this, source, unreadId] {
+            if (notificationReceiver.OpenApp(source)) MarkUnreadRead(unreadId);
+        };
+    }
+    bool OpenUnreadMessage(std::uint64_t id) {
+        if (stopped) return false;
+        const auto& entries = unread.Entries();
+        const auto found = std::find_if(entries.begin(), entries.end(),
+            [id](const auto& item) { return item.id == id; });
+        if (found == entries.end()) return false;
+        const auto source = found->source;
+        if (!notificationReceiver.OpenApp(source, NotificationOpenOrigin::History)) return false;
+        if (unread.MarkRead(id)) SyncUnread();
+        return true;
+    }
+    void ClearUnreadMessages() {
+        if (stopped || unread.Size() == 0) return;
+        if (!unread.Clear()) {
+            diag::Log("island-notifications", "unread messages save failed");
+            return;
+        }
+        SyncUnread();
+    }
     std::function<void()> RecordWhenShown(std::string kind, std::wstring_view title, std::wstring_view body,
                                          std::string_view taskId = {}) {
         const auto savedTitle = HistoryText(title, 128);
@@ -444,6 +516,7 @@ struct DynamicIslandSession::Impl {
             },options.notificationAllowed,options.editWidget,SeekHandler());
             mirror->SetToolsData(tools);
             AttachHistory(*mirror);
+            AttachUnread(*mirror);
             mirror->SetTodoSource(options.todos);mirrors.push_back(std::move(mirror));
         }
         const auto released=ReleasedDisplay(value);
@@ -945,6 +1018,7 @@ struct DynamicIslandSession::Impl {
         NotifyNotificationRuntime();
     }
     void QueueNotification(IslandNotification notice,std::uint64_t lifetimeMs=120000){
+        RecordUnreadForNotice(notice);
         pendingNotifications.erase(std::remove_if(pendingNotifications.begin(),pendingNotifications.end(),[&](const auto& entry){
             return entry.notice.id==notice.id||(!notice.coalesceKey.empty()&&entry.notice.coalesceKey==notice.coalesceKey);
         }),pendingNotifications.end());
@@ -1547,7 +1621,7 @@ void DynamicIslandSession::SetEnglish(bool english){
     const bool changed=impl_->english!=english;
     impl_->english=english;
     if(!impl_->stopped){
-        if(changed)impl_->SyncHistory();
+        if(changed){impl_->SyncHistory();impl_->SyncUnread();}
         impl_->Paint();
     }
 }

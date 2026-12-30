@@ -2,6 +2,7 @@ configure_file(platform/windows/dynamic_island/LumeMusic.NOTICE "${CMAKE_BINARY_
 add_library(lume-dynamic-island STATIC
   core/dynamic_island/island_model.cpp
   apps/shell/dynamic_island_session.cpp
+  apps/shell/island_unread_messages.cpp
   apps/shell/island_notification_preferences.cpp
   apps/shell/island_tools_preferences.cpp
   apps/shell/island_reminder_scheduler.cpp
