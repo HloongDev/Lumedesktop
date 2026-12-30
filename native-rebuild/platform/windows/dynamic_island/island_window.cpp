@@ -3694,7 +3694,9 @@ struct IslandWindow::Impl {
     }
     void ToggleCapsule() {
         const bool opening = !expanded;
-        if (opening && UnreadTotal()) SetPage(IslandPage::Unread);
+        // 瞬时通知会直接展开为通知详情，不算真正展开，不切换页面。
+        const bool toNotice = opening && notice && notice->transient && !notice->activate && !notificationDetail;
+        if (opening && !toNotice && UnreadTotal()) SetPage(IslandPage::Unread);
         Expand(opening);
     }
     void Click(int hit) {

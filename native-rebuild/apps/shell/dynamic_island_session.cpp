@@ -1739,10 +1739,6 @@ void DynamicIslandSession::SetEnglish(bool english){
         impl_->Paint();
     }
 }
-void DynamicIslandSession::RecordMessageNotification(platform::windows::ReceivedIslandNotification message){
-    if(impl_->stopped||!impl_->notificationsEnabled)return;
-    impl_->HandleIncomingMessage(std::move(message),impl_->notificationReceiver.Snapshot());
-}
 void DynamicIslandSession::Shutdown(){impl_->Shutdown();}
 bool DynamicIslandSession::ShowNotice(const std::string& id,const std::wstring& title,const std::wstring& time){
     if(impl_->stopped||!impl_->prefs.enabled)return false;
