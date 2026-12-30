@@ -210,7 +210,9 @@ bool OpenInstalledApp(std::string_view source) {
         ComPtr<FolderItem2> properties;
         if (FAILED(items->Item(index, &item)) || !item || FAILED(item.As(&properties))) continue;
         const auto identity = ShellProperty{}.Read(*properties.Get(), L"System.AppUserModel.ID");
-        if (identity.empty() || (source == "qq" && !IsQQNotificationSource(identity))) continue;
+        // MailMaster 的普通 Win32 快捷方式可能没有 AUMID；mail 来源只按目标路径匹配，
+        // 所以不要求 identity 非空。
+        if (source != "mail" && (identity.empty() || (source == "qq" && !IsQQNotificationSource(identity)))) continue;
         const auto target = ShellProperty{}.Read(*properties.Get(), L"System.Link.TargetParsingPath");
         if (!MatchesInstalledNotificationApp(source, identity, target)) continue;
         const auto attributes = GetFileAttributesW(target.c_str());
