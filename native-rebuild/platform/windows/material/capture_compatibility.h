@@ -10,12 +10,29 @@ namespace lume_glass {
 // without preventing a wallpaper-only scene from using the graphics device.
 struct CaptureCompatibilityFailure { HRESULT error; };
 
+// Known system conditions that will not recover on the next capture attempt.
+// Keep the classification and the diagnostic guidance together.
+inline constexpr const char* PersistentCaptureFailureDetails(HRESULT error) noexcept {
+    switch (error) {
+    case HRESULT_FROM_WIN32(ERROR_SERVICE_DISABLED):
+        return "reason=capture-service-disabled fallback=wallpaper-liquid retry=off "
+               "action=check Windows CaptureService startup type and restart Windows after restoring it";
+    case HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED):
+        // Win10 没有 GraphicsCaptureSession.IsBorderRequired，液态捕获在这类系统上
+        // 不会恢复；直接停在壁纸液态兜底，不再定时重试。
+        return "reason=capture-unsupported fallback=wallpaper-liquid retry=off "
+               "action=liquid capture needs a newer Windows build; the static wallpaper liquid fallback stays active";
+    default:
+        return nullptr;
+    }
+}
+
 // A temporary startup or permission failure must not pin a liquid selection
 // to its wallpaper fallback for the rest of the process lifetime.
 class CaptureFallbackRetry {
 public:
     void Failed(HRESULT error, std::uint64_t now) noexcept {
-        pending_ = error != HRESULT_FROM_WIN32(ERROR_SERVICE_DISABLED);
+        pending_ = PersistentCaptureFailureDetails(error) == nullptr;
         next_ = now + delay_;
         delay_ = (std::min)(delay_ * 2, std::uint64_t{30000});
     }
@@ -26,20 +43,10 @@ private:
     std::uint64_t next_ = 0, delay_ = 1000;
 };
 
-// Known system conditions that will not recover on the next capture attempt.
-// Keep the classification and the diagnostic guidance together.
-inline constexpr const char* PersistentCaptureFailureDetails(HRESULT error) noexcept {
-    switch (error) {
-    case HRESULT_FROM_WIN32(ERROR_SERVICE_DISABLED):
-        return "reason=capture-service-disabled fallback=wallpaper-frost retry=off "
-               "action=check Windows CaptureService startup type and restart Windows after restoring it";
-    default:
-        return nullptr;
-    }
-}
-
 inline void StopOnPersistentCaptureFailure(HRESULT error) {
-    if (PersistentCaptureFailureDetails(error)) throw CaptureCompatibilityFailure{error};
+    // 仅在捕获服务被禁用时终止整个场景；单个窗口返回“不支持”时只放弃该窗口，
+    // 场景级的选择（含 Win10 的壁纸液态兜底）仍由 material_engine 决定。
+    if (error == HRESULT_FROM_WIN32(ERROR_SERVICE_DISABLED)) throw CaptureCompatibilityFailure{error};
 }
 
 inline constexpr int CapturePermissionAllowed = 4;

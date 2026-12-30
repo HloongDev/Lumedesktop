@@ -83,6 +83,8 @@ struct GlassInstance {
   // so a capture failure never overwrites preferences or changes mid-draw.
   std::atomic<uint32_t> requestedMaterial{0};
   bool frosted = false, studio = false, panelSurface = false;
+  // 液态捕获不可用时改用静态壁纸场景，同时保留 studio 液态着色器。
+  bool wallpaperFallback = false;
   std::atomic<uint32_t> studioScope{0};
   std::atomic<float> cornerRadius{0};
   std::atomic<float> innerRadius{0};
@@ -874,13 +876,17 @@ bool InitializeAndRun(GlassInstance* glass) {
   }
   std::optional<uint32_t> activeRequest;
   lume_glass::CaptureFallbackRetry captureFallback;
-  const auto fallbackToFrost = [&](HRESULT error) {
+  const auto fallbackToWallpaper = [&](HRESULT error) {
     scene.EndCapture();
     if (const auto* reason = lume_glass::PersistentCaptureFailureDetails(error))
       lume::platform::windows::material_diagnostics::Write("CaptureUnavailable", error, reason);
     LogNative("LiquidFallback", error);
-    glass->frosted = true;
-    glass->studio = glass->panelSurface = false;
+    lume::platform::windows::material_diagnostics::Write("LiquidFallbackMode", S_OK, "mode=wallpaper-liquid");
+    const auto request = activeRequest.value_or(glass->requestedMaterial.load());
+    glass->frosted = request == 1 || request == 2;
+    glass->panelSurface = request == 2;
+    glass->studio = request == 0 || request == 3;
+    glass->wallpaperFallback = glass->studio;
     captureFallback.Failed(error, GetTickCount64());
     ++glass->revision;
   };
@@ -888,17 +894,24 @@ bool InitializeAndRun(GlassInstance* glass) {
     const auto request = glass->requestedMaterial.load();
     try {
       if (activeRequest == request) {
-        if (!glass->frosted) lume_glass::RequireMaterialCaptureAccess();
-        else if (request != 1 && request != 2 && captureFallback.Due(GetTickCount64())) {
-          // A retry only reads current permission. It never opens a consent
-          // prompt or changes a Windows capture setting.
-          StartLiquidCapture(glass, scene, false);
-          glass->frosted = glass->panelSurface = false;
-          glass->studio = request == 0 || request == 3;
-          captureFallback.Reset();
-          LogNative("LiquidRecovered");
-          ++glass->revision;
+        if (request == 1 || request == 2) return;
+        if (glass->wallpaperFallback) {
+          if (captureFallback.Due(GetTickCount64())) {
+            try {
+              StartLiquidCapture(glass, scene, false);
+              glass->frosted = glass->panelSurface = false;
+              glass->studio = request == 0 || request == 3;
+              glass->wallpaperFallback = false;
+              captureFallback.Reset();
+              LogNative("LiquidRecovered");
+              ++glass->revision;
+            } catch (const lume_glass::CaptureCompatibilityFailure& error) {
+              captureFallback.Failed(error.error, GetTickCount64());
+            }
+          }
+          return;
         }
+        lume_glass::RequireMaterialCaptureAccess();
         return;
       }
       activeRequest = request;
@@ -906,11 +919,12 @@ bool InitializeAndRun(GlassInstance* glass) {
       glass->frosted = request == 1 || request == 2;
       glass->panelSurface = request == 2;
       glass->studio = request == 0 || request == 3;
+      glass->wallpaperFallback = false;
       if (glass->frosted) scene.EndCapture();
       else StartLiquidCapture(glass, scene);
       ++glass->revision;
     } catch (const lume_glass::CaptureCompatibilityFailure& error) {
-      fallbackToFrost(error.error);
+      fallbackToWallpaper(error.error);
     }
   };
   selectMaterial();
@@ -1209,7 +1223,7 @@ bool InitializeAndRun(GlassInstance* glass) {
         ? lume_glass::LensBody(glass->lensXf, glass->lensYf, glass->lensWidthf, glass->lensHeightf)
         : RECT{glass->lensX, glass->lensY, glass->lensX + glass->lensWidth, glass->lensY + glass->lensHeight};
     displays.Update(lensBody, displayGeneration, glass->owner, desktopBounds);
-    if (glass->frosted) scene.PrepareWallpaper(displays.active, desktopBounds,
+    if (glass->frosted || glass->wallpaperFallback) scene.PrepareWallpaper(displays.active, desktopBounds,
         ownerVisible && glass->frameReady && IsLaunchpadBackdrop(glass));
     const int stageWidth = glass->stageWidth.load(std::memory_order_relaxed);
     const float innerRadius = glass->innerRadius.load(std::memory_order_relaxed);
@@ -1436,7 +1450,7 @@ bool InitializeAndRun(GlassInstance* glass) {
     // other profile (including the liquid path) needs the full-resolution scene.
     scene.SetBackdropScale(glass->opticalProfile == 4 ? 4 : 1);
     if (!IsRectEmpty(&monitorRegion)) {
-      if (glass->frosted) {
+      if (glass->frosted || glass->wallpaperFallback) {
         sceneChanged = scene.RenderWallpaper(monitorRegion, device.Get(), context.Get(), animateWallpaper);
       } else {
         try {
@@ -1445,8 +1459,8 @@ bool InitializeAndRun(GlassInstance* glass) {
         } catch (const lume_glass::CaptureCompatibilityFailure& error) {
           context->ClearState();
           contextLock.unlock();
-          fallbackToFrost(error.error);
-          continue; // Recompute the frost geometry and shader on the same canvas.
+          fallbackToWallpaper(error.error);
+          continue; // 壁纸液态兜底后按同一套几何和 shader 重新绘制。
         }
       }
     }

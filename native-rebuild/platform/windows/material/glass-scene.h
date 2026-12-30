@@ -529,10 +529,6 @@ private:
   }
 
 public:
-  static bool HasDesktopView(HWND hwnd) {
-    return hwnd && FindWindowExW(hwnd, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
-  }
-
   static HWND FindDesktopIconView(HWND host) {
     if (!host) return nullptr;
     HWND view = FindWindowExW(host, nullptr, L"SHELLDLL_DefView", nullptr);
@@ -548,6 +544,12 @@ public:
       return TRUE;
     }, reinterpret_cast<LPARAM>(&result));
     return result;
+  }
+
+  static bool HasDesktopView(HWND hwnd) {
+    // 26H2 的 Progman/DefView 类名可能落在进程本地 atom，
+    // FindWindowExW 会返回空；复用按类名枚举的兜底。
+    return FindDesktopIconView(hwnd) != nullptr;
   }
 
   // Explorer can host the desktop icon list in Progman or in a WorkerW
