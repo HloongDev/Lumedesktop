@@ -12,7 +12,7 @@
 
 namespace lume::platform::windows {
 struct NotificationReceiverOptions {
-    bool enabled = false, qq = false, wechat = false, preview = false;
+    bool enabled = false, qq = false, wechat = false, preview = false, mail = false;
 };
 struct NotificationReceiverState {
     // QQ: disabled, package-required, access-required, requesting, denied,
@@ -20,7 +20,8 @@ struct NotificationReceiverState {
     // when notification access or source metadata is unavailable. WeChat:
     // disabled, starting, listening, connected (Windows Toast listener active)
     // or error. A connected listener does not imply that WeChat publishes Toasts.
-    std::string qq = "disabled", wechat = "disabled";
+    // Mail: disabled, starting, connected or error; it uses Windows Toasts only.
+    std::string qq = "disabled", wechat = "disabled", mail = "disabled";
     bool qqRealtime = false;
 };
 struct ReceivedIslandNotification {
@@ -33,6 +34,8 @@ bool IsQQNotificationSource(std::wstring_view appUserModelId);
 bool IsQQExecutablePath(std::wstring_view path);
 bool IsWeChatExecutablePath(std::wstring_view path);
 bool IsWeChatNotificationSource(std::wstring_view appUserModelId);
+bool IsMailMasterExecutablePath(std::wstring_view path);
+bool IsMailMasterNotificationSource(std::wstring_view appUserModelId);
 bool MatchesInstalledNotificationApp(std::string_view source, std::wstring_view identity, std::wstring_view target);
 enum class QQNotificationAccess { Unspecified, Allowed, Denied, Unavailable };
 enum class QQNotificationChannel { Disabled, System, Attention, AccessRequired, Denied, Unavailable };

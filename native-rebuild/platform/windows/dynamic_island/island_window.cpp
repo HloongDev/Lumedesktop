@@ -2558,7 +2558,8 @@ struct IslandWindow::Impl {
         const auto key = std::string_view(entry.icon);
         const bool update = entry.update || key == "update";
         const auto background = update ? 0x5472ed : key == "todo" ? 0x2f8c6a :
-            key == "pomodoro" ? 0xc04d53 : key == "countdown" ? 0x8264a5 : 0x6e778d;
+            key == "pomodoro" ? 0xc04d53 : key == "countdown" ? 0x8264a5 :
+            key == "mail" ? 0xff9f0a : 0x6e778d;
         c.Rounded({x, y, 26, 26}, 7, background, .75f * alpha);
         if (update) {
             line(13, 18, 13, 7); line(9, 11, 13, 7); line(13, 7, 17, 11);
@@ -2571,6 +2572,10 @@ struct IslandWindow::Impl {
             c.Rounded({x + 7, y + 8, 12, 11}, 2, ink, .23f * alpha);
             line(8, 11, 18, 11); line(10, 7, 10, 10); line(16, 7, 16, 10);
             line(11, 15, 15, 15);
+        } else if (key == "mail") {
+            c.Rounded({x + 6, y + 8, 14, 10}, 2, ink, .92f * alpha);
+            c.Line(x + 7, y + 10, x + 13, y + 14, background, alpha, 1.4f);
+            c.Line(x + 13, y + 14, x + 19, y + 10, background, alpha, 1.4f);
         } else {
             c.Rounded({x + 9, y + 7, 8, 10}, 4, ink, .92f * alpha);
             line(8, 16, 18, 16); line(12, 19, 14, 19);

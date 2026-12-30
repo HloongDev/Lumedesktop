@@ -37,7 +37,7 @@ struct IslandFeatureState {
     IslandNotificationSettings notices;
     IslandToolsSettings tools;
     bool noticeLoadFailed = false, toolsLoadFailed = false;
-    std::string qq, wechat;
+    std::string qq, wechat, mail;
     std::size_t stashCount = 0, historyCount = 0;
 };
 struct DynamicIslandSessionOptions {

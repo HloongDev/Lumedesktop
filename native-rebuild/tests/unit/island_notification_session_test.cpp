@@ -96,7 +96,8 @@ void Advance(shell::DynamicIslandSession& session, shell::IslandReminderTick& co
 }
 void NoMessaging(const Json& state) {
     Check(state["receiving"] == false && state["runtime"]["qq"] == "disabled" &&
-        state["runtime"]["wechat"] == "disabled", "care and weather do not authorize or start message reception");
+        state["runtime"]["wechat"] == "disabled" && state["runtime"]["mail"] == "disabled",
+        "care and weather do not authorize or start message reception");
 }
 void NoOtherWidgetWindow() {
     bool found = false;
@@ -124,6 +125,30 @@ HWND OnlyNotificationDispatcher() {
 }
 void CheckNotificationDispatcher() {
     Check(NotificationDispatchers().empty(), "no earlier notification dispatcher outlives its session");
+    {
+        Files legacyFiles;
+        legacyFiles.values["legacy-notifications.json"] = R"({
+            "version": 1,
+            "preferences": {
+                "waterEnabled": false, "standEnabled": false, "sleepEnabled": false,
+                "offWorkEnabled": false, "weatherSevere": false, "weatherRain": false,
+                "weatherTemperatureDrop": false, "messagesQQ": true, "messagesWeChat": true,
+                "messagePreview": true, "updateEnabled": true,
+                "waterIntervalMinutes": 60, "waterGoal": 8, "standIntervalMinutes": 60,
+                "sleepLeadMinutes": 30, "temperatureDropDegrees": 5,
+                "sleepTime": "23:30", "offWorkTime": "18:00", "offWorkStyle": "default"
+            }
+        })";
+        shell::DynamicIslandSessionOptions legacyOptions; legacyOptions.preferencesPath = "legacy.json";
+        shell::DynamicIslandSession legacy(GetModuleHandleW(nullptr), legacyOptions, &legacyFiles);
+        Check(legacy.Restore(), "existing notification preferences still restore before MailMaster opt-in");
+        const auto legacyState = Notifications(legacy);
+        Check(legacyState["loaded"] == "loaded" && legacyState["preferences"]["messagesQQ"] == true &&
+            legacyState["preferences"]["messagesWeChat"] == true && legacyState["preferences"]["messagesMail"] == false &&
+            legacyState["runtime"]["mail"] == "disabled",
+            "older saved preferences default MailMaster off without losing QQ or WeChat choices");
+        legacy.Shutdown();
+    }
     Files files; shell::IslandReminderTick context; context.localDay = 20000; context.minuteOfDay = 12 * 60;
     unsigned contextReads = 0;
     shell::DynamicIslandSessionOptions options; options.preferencesPath = "dispatcher-session.json";
@@ -138,6 +163,7 @@ void CheckNotificationDispatcher() {
         Check(NotificationDispatchers().empty() && state["runtime"]["islandEnabled"] == false,
             "saved message opt-ins do not create a dispatcher while the island is off");
         Check(state["preferences"]["messagesQQ"] == false && state["preferences"]["messagePreview"] == false &&
+            state["preferences"]["messagesMail"] == false &&
             state["runtime"]["qq"] == "disabled", "dispatcher verification uses only WeChat with no QQ listener or message preview");
         session.HandlePage(PageCommand::IslandEnable);
         HWND dispatcher = OnlyNotificationDispatcher();
@@ -162,6 +188,7 @@ void CheckNotificationDispatcher() {
         session.HandlePage(PageCommand::IslandEnable); dispatcher = OnlyNotificationDispatcher();
         state = Notifications(session);
         Check(state["preferences"]["messagesQQ"] == false && state["preferences"]["messagePreview"] == false &&
+            state["preferences"]["messagesMail"] == false &&
             state["runtime"]["qq"] == "disabled", "dispatcher restart never enables QQ or content preview");
         session.Shutdown();
         Check(!IsWindow(dispatcher) && NotificationDispatchers().empty(), "shutdown destroys the dispatcher after stopping its receiver");
