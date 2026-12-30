@@ -69,7 +69,7 @@ Identity ValidateIdToken(std::string_view token, const Json& jwks, const TokenCo
         if (hasNonce && !claims["nonce"].is_string()) throw Failure(Error::InvalidToken);
         const auto tokenNonce = hasNonce ? claims["nonce"].get<std::string>() : std::string{};
         if (!context.refresh && (context.nonce.empty() || !hasNonce || tokenNonce != context.nonce)) throw Failure(Error::InvalidToken);
-        // Some issuers keep the claim on refresh with an empty string; only a non-empty value must match.
+        // 部分签发方在刷新时仍保留该字段但值为空串，视为未提供；只有非空值才必须与登录时一致。
         if (context.refresh && !tokenNonce.empty() && (context.nonce.empty() || tokenNonce != context.nonce)) throw Failure(Error::InvalidToken);
         HashClaim(claims, "at_hash", context.accessToken, alg == "RS512");
         if (!context.refresh) HashClaim(claims, "c_hash", context.code, alg == "RS512");
