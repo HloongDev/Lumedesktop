@@ -97,8 +97,47 @@ void IslandFeaturesPage::Build() {
     flag({L"更新通知",L"更新通知",L"Update notifications"},&Notices::updateEnabled);
     flag({L"QQ 通知",L"QQ 通知",L"QQ notifications"},&Notices::messagesQQ,n.messagesQQ ? Connection(state.qq) : labels::Empty);
     flag({L"微信提醒",L"微信提醒",L"WeChat alerts"},&Notices::messagesWeChat,n.messagesWeChat ? Connection(state.wechat) : labels::Empty);
+    flag({L"全应用消息通知",L"全應用程式訊息通知",L"All app notifications"},&Notices::messagesAllApps,
+         n.messagesAllApps ? Connection(state.apps) :
+         Text{L"支持企业微信、钉钉、飞书、Slack、Discord 等后台应用；右键胶囊可屏蔽单个应用。",
+              L"支援企業微信、釘釘、飛書、Slack、Discord 等背景應用程式；右鍵膠囊可封鎖單一應用。",
+              L"Supports WeCom, DingTalk, Feishu, Slack, Discord and more. Right-click a banner to mute an app."});
+    if (n.messagesQQ || n.messagesWeChat || n.messagesAllApps) {
+        number({L"悬浮时长（秒）",L"懸浮時間（秒）",L"Banner duration (sec)"},&Notices::notificationDurationSeconds,2,15);
+        const auto tr=[this](Text text){return std::wstring(text.For(language_));};
+        const int sizeIndex = n.notificationSize == "small" ? 0 : n.notificationSize == "large" ? 2 : 1;
+        rows_.Choice({L"通知胶囊尺寸",L"通知膠囊尺寸",L"Banner size"},
+            {tr({L"小（220×44）",L"小（220×44）",L"Small (220×44)"}),
+             tr({L"标准（268×50）",L"標準（268×50）",L"Standard (268×50)"}),
+             tr({L"大（324×58）",L"大（324×58）",L"Large (324×58)"})},
+            sizeIndex,
+            save([](Notices& next,int i){
+                next.notificationSize = i == 0 ? "small" : i == 2 ? "large" : "standard";
+            }));
+        rows_.Action({L"顶部预览一下",L"頂部預覽一下",L"Preview on island"},
+            [this](int){ return island_.PreviewAppNotification(); });
+    }
     flag({L"显示消息摘要",L"顯示訊息摘要",L"Show message previews"},&Notices::messagePreview,
          {L"仅显示 Windows 通知中由应用提供的正文。",L"僅顯示 Windows 通知中由應用程式提供的內容。",L"Shows only content supplied by apps in Windows notifications."});
+    if (!n.mutedApps.empty()) {
+        rows_.Group({L"已屏蔽应用通知",L"已封鎖應用通知",L"Muted app notifications"});
+        const auto tr=[this](Text text){return std::wstring(text.For(language_));};
+        for (const auto& muted : n.mutedApps) {
+            std::wstring label = tr({L"恢复提醒：",L"恢復提醒：",L"Unmute: "}) + std::wstring(muted.begin(), muted.end());
+            rows_.Action(Value(std::move(label)), [this, muted](int){
+                auto next = island_.Features().notices;
+                next.mutedApps.erase(std::remove(next.mutedApps.begin(), next.mutedApps.end(), muted), next.mutedApps.end());
+                RebuildAfterCommit();
+                return island_.SaveNotifications(next);
+            });
+        }
+        rows_.Action({L"恢复全部已屏蔽应用",L"恢復全部已封鎖應用",L"Restore all muted apps"}, [this](int){
+            auto next = island_.Features().notices;
+            next.mutedApps.clear();
+            RebuildAfterCommit();
+            return island_.SaveNotifications(next);
+        });
+    }
     BuildTools(state);
 }
 

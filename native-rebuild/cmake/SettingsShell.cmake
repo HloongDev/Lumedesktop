@@ -150,6 +150,8 @@ add_executable(LumeSettingsShell WIN32 apps/settings-shell/main.cpp
   apps/settings-shell/performance/performance_page.cpp
   apps/settings-shell/dock/dock_page.cpp
   apps/settings-shell/dock/dock_quick_editor.cpp
+  apps/settings-shell/stage_manager/stage_manager_controller.cpp
+  apps/settings-shell/stage_manager/stage_manager_page.cpp
   apps/settings-shell/taskbar/taskbar_page.cpp
   apps/settings-shell/desktop_icons/desktop_icons_page.cpp
   apps/settings-shell/mouse/midnight_process.cpp
@@ -188,7 +190,7 @@ if(LUME_BUILD_SETTINGS_SHELL_ONLY)
   include(cmake/SettingsShellNotificationIdentity.cmake)
 endif()
 target_link_libraries(LumeSettingsShell PRIVATE lume-user-storage lume-account-session lume-application-settings-session lume-settings-island
-  lume-settings-materials lume-settings-wallpaper lume-settings-dock lume-settings-taskbar lume-settings-menu-bar lume-settings-time-widget lume-offscreen-liquid-glass
+  lume-settings-materials lume-settings-wallpaper lume-settings-dock lume-stage-manager-session lume-settings-taskbar lume-settings-menu-bar lume-settings-time-widget lume-offscreen-liquid-glass
   lume-desktop-icons-session lume-settings-desktop-widgets lume-wallpaper-thumbnails d2d1 dwrite dwmapi comctl32 comdlg32
   shell32 windowscodecs ole32 crypt32 ws2_32 user32 gdi32 advapi32 winhttp bcrypt lume-cursor-download)
 lume_enable_native_warnings(LumeSettingsShell)
@@ -544,6 +546,11 @@ if(BUILD_TESTING)
     endforeach()
     add_test(NAME lume-island-notification-activation-test COMMAND lume-island-notification-receiver-test --tray-activation)
     set_tests_properties(lume-island-notification-activation-test PROPERTIES TIMEOUT 15 LABELS "isolated;dynamic-island" RUN_SERIAL TRUE)
+    add_executable(lume-island-universal-notifications-test tests/unit/island_universal_notifications_test.cpp)
+    target_link_libraries(lume-island-universal-notifications-test PRIVATE lume-settings-island ole32 gdiplus)
+    lume_enable_native_warnings(lume-island-universal-notifications-test)
+    add_test(NAME lume-island-universal-notifications COMMAND lume-island-universal-notifications-test)
+    set_tests_properties(lume-island-universal-notifications PROPERTIES TIMEOUT 20 LABELS "isolated;dynamic-island")
   endif()
   if(TARGET lume-application-settings-session-test)
     add_test(NAME lume-remake-startup-preferences COMMAND lume-application-settings-session-test --startup-isolation-only)

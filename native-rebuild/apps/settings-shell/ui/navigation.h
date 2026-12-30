@@ -14,7 +14,7 @@ namespace lume::remake {
 
 enum class Page {
     Account, General, About, Updates, News, Island, Materials, Location, IslandWidgets, IslandFeatures,
-    Wallpaper, WallpaperPreview, DesktopWidgets, Todos, Performance, Taskbar, Dock, DesktopIcons, MouseAppearance,
+    Wallpaper, WallpaperPreview, DesktopWidgets, Todos, Performance, Taskbar, Dock, StageManager, DesktopIcons, MouseAppearance,
     DesktopWidgetTime, DesktopWidgetCalendar, DesktopWidgetWeather, DesktopWidgetTodayTodo,
     DesktopWidgetAlmanac, DesktopWidgetPerformance, DesktopWidgetMusic, DesktopWidgetSpectrum,
     DesktopWidgetPomodoro, DesktopWidgetMoments, DesktopWidgetCountdown, DesktopWidgetOrganizer, Guide, MenuBar,
@@ -40,7 +40,7 @@ struct SideItem {
     unsigned color;
 };
 
-inline constexpr std::array<SideItem, 13> SideItems{{
+inline constexpr std::array<SideItem, 14> SideItems{{
     {Page::General, labels::General, labels::GeneralTerms, 0x85858B},
     {Page::Performance, labels::Performance, labels::PerformanceTerms, 0xF08A32},
     {Page::Wallpaper, labels::Wallpaper, labels::WallpaperTerms, 0x179B89},
@@ -48,6 +48,7 @@ inline constexpr std::array<SideItem, 13> SideItems{{
     {Page::MenuBar, labels::MenuBar, labels::MenuBarTerms, 0x5688A4},
     {Page::Island, labels::Island, labels::IslandTerms, 0x1C1C1E},
     {Page::Dock, labels::Dock, labels::DockTerms, 0x8864C7},
+    {Page::StageManager, labels::StageManager, labels::StageManagerTerms, 0x0A84FF},
     {Page::Taskbar, labels::Taskbar, labels::TaskbarTerms, 0x4678CF},
     {Page::DesktopIcons, labels::DesktopIcons, labels::DesktopIconsTerms, 0x279D72},
     {Page::MouseAppearance, labels::MouseAppearance, labels::MouseAppearanceTerms, 0x7866D8},

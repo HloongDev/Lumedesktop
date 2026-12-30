@@ -37,7 +37,7 @@ struct IslandFeatureState {
     IslandNotificationSettings notices;
     IslandToolsSettings tools;
     bool noticeLoadFailed = false, toolsLoadFailed = false;
-    std::string qq, wechat;
+    std::string qq, wechat, apps;
     std::size_t stashCount = 0, historyCount = 0;
 };
 struct DynamicIslandSessionOptions {
@@ -99,6 +99,9 @@ struct DynamicIslandSessionOptions {
     // Apply host-specific style availability to windows, previews and data
     // consumers, without replacing the user's saved choices.
     std::function<void(platform::windows::IslandDisplay&)> projectStyles;
+    // Optional Stage Manager coordination ports.
+    std::function<bool(std::uint64_t hwnd, const std::wstring& executablePath)> activateAppWindow;
+    std::function<void(std::uint64_t hwnd, const std::wstring& executablePath, std::uint32_t unreadCount)> notifyAppAttention;
 };
 
 class DynamicIslandSession final {
@@ -132,6 +135,7 @@ public:
     void SetToolsVisible(bool);
     IslandFeatureState Features() const;
     bool SaveNotifications(const IslandNotificationSettings&);
+    bool PreviewAppNotification(unsigned durationMs = 2500);
     bool SaveTools(const IslandToolsSettings&);
     void ClearClipboardHistory();
     std::wstring State() const;

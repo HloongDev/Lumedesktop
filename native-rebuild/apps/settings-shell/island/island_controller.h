@@ -57,6 +57,10 @@ public:
     void SetFeaturesVisible(bool visible);
     shell::IslandFeatureState Features() const;
     bool SaveNotifications(const shell::IslandNotificationSettings&);
+    bool PreviewAppNotification(unsigned durationMs = 2500);
+    void SetAppNotificationHandlers(
+        std::function<bool(std::uint64_t hwnd, const std::wstring& executablePath)> activateApp,
+        std::function<void(std::uint64_t hwnd, const std::wstring& executablePath, std::uint32_t unreadCount)> notifyAttention);
     bool SaveTools(const shell::IslandToolsSettings&);
     std::uint64_t WeatherRevision() const { return weatherRevision_; }
     // Register after Initialize. A restored layout consumes weather silently;
@@ -74,6 +78,8 @@ private:
     std::string preferencesPath_;
     std::function<void()> changed_, openSettings_, openUpdates_, openFeatures_;
     std::function<void()> requestWeather_, openWeatherSettings_;
+    std::function<bool(std::uint64_t, const std::wstring&)> activateApp_;
+    std::function<void(std::uint64_t, const std::wstring&, std::uint32_t)> notifyAttention_;
     platform::windows::IslandTodoSource todos_;
     std::unique_ptr<dynamic_island::Weather> weather_;
     std::uint64_t weatherRevision_ = 0, weatherObservedAt_ = 0;

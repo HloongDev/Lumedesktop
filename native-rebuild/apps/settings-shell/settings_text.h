@@ -37,6 +37,11 @@ inline constexpr Text DockTerms{
     L"Dock 栏美化 启动台 图标 圆角 运行窗口 显示器 反射 动画 材质 快捷键 屏幕边缘 系统托盘 控制中心 桌面右上角状态图标 顶栏",
     L"Dock 列美化 啟動台 圖示 圓角 執行視窗 顯示器 反射 動畫 材質 快捷鍵 螢幕邊緣 系統匣 控制中心 桌面右上角狀態圖示 頂欄",
     L"dock appearance launchpad icons corner radius running windows display reflection animation material shortcut edge notification area control center status icons top right"};
+inline constexpr Text StageManager{L"台前调度", L"幕前調度", L"Stage Manager"};
+inline constexpr Text StageManagerTerms{
+    L"台前调度 侧边栏 3D 卡片 透视 分组 实时预览 WGC 自动隐藏 窗口切换 未读角标",
+    L"幕前調度 側邊欄 3D 卡片 透視 分組 即時預覽 WGC 自動隱藏 視窗切換 未讀角標",
+    L"stage manager sidebar 3d cards perspective group live preview wgc auto hide window switcher unread badge"};
 inline constexpr Text IconHiding{L"图标隐藏", L"圖示隱藏", L"Icon hiding"};
 inline constexpr Text DesktopIcons{L"图标美化", L"圖示美化", L"Icon appearance"};
 inline constexpr Text DesktopIconsTerms{

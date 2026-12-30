@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace lume::shell {
 struct IslandNotificationSettings {
@@ -24,8 +25,12 @@ struct IslandNotificationSettings {
     int temperatureDropDegrees = 5;
     bool messagesQQ = false;
     bool messagesWeChat = false;
+    bool messagesAllApps = false;
     bool messagePreview = false;
     bool updateEnabled = true;
+    int notificationDurationSeconds = 5;
+    std::string notificationSize = "standard";
+    std::vector<std::string> mutedApps{};
 };
 
 // Page preferences only. Reading or saving these settings never grants access,
@@ -36,6 +41,9 @@ public:
                                   const IslandNotificationSettings& defaults = {});
     std::optional<std::wstring> Handle(std::wstring_view);
     bool SetUpdateEnabled(bool);
+    bool MuteApp(std::string_view key);
+    bool UnmuteApp(std::string_view key);
+    bool ClearMutedApps();
     bool Save(const IslandNotificationSettings&);
     bool LoadFailed() const { return loaded_ == "failed"; }
     std::wstring State() const;

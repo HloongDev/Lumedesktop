@@ -25,6 +25,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -35,8 +36,89 @@ using namespace winrt::Windows::UI::Notifications::Management;
 using Access = UserNotificationListenerAccessStatus;
 constexpr std::size_t MaxPending = 16, MaxBaseline = 1024;
 constexpr UINT WakeMessage = WM_APP + 0x361;
+constexpr ULONGLONG FlashBurstContinuationMs = 4000;
+constexpr ULONGLONG AppAttentionCooldownMs = 6000;
 bool Same(const NotificationReceiverOptions& a, const NotificationReceiverOptions& b) {
-    return a.enabled == b.enabled && a.qq == b.qq && a.wechat == b.wechat && a.preview == b.preview;
+    return a.enabled == b.enabled && a.qq == b.qq && a.wechat == b.wechat &&
+           a.preview == b.preview && a.allApps == b.allApps && a.mutedApps == b.mutedApps;
+}
+bool AnyReceiverEnabled(const NotificationReceiverOptions& o) {
+    return o.enabled && (o.qq || o.wechat || o.allApps);
+}
+std::wstring BasenameLower(std::wstring_view path) {
+    if (path.empty() || path.size() > 32767) return {};
+    const auto slash = path.find_last_of(L"\\/");
+    std::wstring name(path.substr(slash == std::wstring_view::npos ? 0 : slash + 1));
+    std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    return name;
+}
+std::string SanitizedKey(std::wstring_view input, std::size_t maxLen = 28) {
+    std::string out;
+    out.reserve(std::min(input.size(), maxLen));
+    for (const wchar_t wc : input) {
+        if (out.size() >= maxLen) break;
+        if ((wc >= L'a' && wc <= L'z') || (wc >= L'0' && wc <= L'9') || wc == L'-' || wc == L'_') {
+            out.push_back(static_cast<char>(wc));
+        } else if (wc >= L'A' && wc <= L'Z') {
+            out.push_back(static_cast<char>(wc - L'A' + L'a'));
+        } else if (wc == L'.' || wc == L' ') {
+            if (!out.empty() && out.back() != '-') out.push_back('-');
+        }
+    }
+    while (!out.empty() && out.back() == '-') out.pop_back();
+    return out;
+}
+bool IsForegroundProcessWindow(HWND window) {
+    const HWND fg = GetForegroundWindow();
+    if (!fg || IsIconic(fg)) return false;
+    if (fg == window) return true;
+    DWORD winPid = 0, fgPid = 0;
+    GetWindowThreadProcessId(window, &winPid);
+    GetWindowThreadProcessId(fg, &fgPid);
+    return winPid != 0 && winPid == fgPid;
+}
+std::wstring WindowTitleText(HWND window, std::size_t limit = 120) {
+    if (!window || !IsWindow(window)) return {};
+    wchar_t buf[256]{};
+    const int len = GetWindowTextW(window, buf, static_cast<int>(std::size(buf)));
+    if (len <= 0) return {};
+    std::wstring text(buf, static_cast<std::size_t>(std::min<int>(len, static_cast<int>(limit))));
+    for (auto& c : text) if (c < 0x20 || c == 0x7f) c = L' ';
+    return text;
+}
+bool SameExecutablePath(std::wstring_view a, std::wstring_view b) {
+    if (a.empty() || b.empty()) return false;
+    auto norm = [](std::wstring_view s) {
+        std::wstring out(s);
+        for (auto& c : out) {
+            if (c == L'/') c = L'\\';
+            else c = static_cast<wchar_t>(std::towlower(c));
+        }
+        return out;
+    };
+    return norm(a) == norm(b);
+}
+bool ActivateWindowHandle(HWND window) {
+    if (!window || !IsWindow(window)) return false;
+    if (!IsWindowVisible(window)) ShowWindowAsync(window, SW_SHOW);
+    if (IsIconic(window)) ShowWindowAsync(window, SW_RESTORE);
+    DWORD targetPid = 0;
+    const DWORD targetThread = GetWindowThreadProcessId(window, &targetPid);
+    if (targetPid) AllowSetForegroundWindow(targetPid);
+    const HWND fg = GetForegroundWindow();
+    const DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    const DWORD curThread = GetCurrentThreadId();
+    bool attachedFg = false, attachedTarget = false;
+    if (fgThread && fgThread != curThread) attachedFg = AttachThreadInput(curThread, fgThread, TRUE) != FALSE;
+    if (targetThread && targetThread != curThread && targetThread != fgThread) {
+        attachedTarget = AttachThreadInput(curThread, targetThread, TRUE) != FALSE;
+    }
+    BringWindowToTop(window);
+    const bool focused = SetForegroundWindow(window) != FALSE;
+    if (!focused) SwitchToThisWindow(window, TRUE);
+    if (attachedTarget) AttachThreadInput(curThread, targetThread, FALSE);
+    if (attachedFg) AttachThreadInput(curThread, fgThread, FALSE);
+    return focused || GetForegroundWindow() == window || IsWindowVisible(window) != FALSE;
 }
 bool PackageIdentity() {
     UINT32 length = 0;
@@ -177,10 +259,37 @@ struct ShellProperty {
         return std::wstring(value.bstrVal, SysStringLen(value.bstrVal));
     }
 };
-bool OpenInstalledApp(std::string_view source) {
+bool ApplicationAbsentForPath(std::string_view source, std::wstring_view executablePath) {
+    if (source == "qq" || source == "wechat") return ApplicationAbsent(source);
+    const auto wantedBase = BasenameLower(executablePath);
+    if (wantedBase.empty()) return false;
+    DWORD session = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) return false;
+    const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    bool absent = false;
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            if (BasenameLower(entry.szExeFile) != wantedBase) continue;
+            DWORD candidate = 0;
+            if (!ProcessIdToSessionId(entry.th32ProcessID, &candidate) || candidate == session) {
+                CloseHandle(snapshot);
+                return false;
+            }
+        } while (Process32NextW(snapshot, &entry));
+        absent = GetLastError() == ERROR_NO_MORE_FILES;
+    }
+    CloseHandle(snapshot);
+    return absent;
+}
+bool OpenInstalledApp(std::string_view source,
+                      std::wstring_view executablePath = {},
+                      std::wstring_view appUserModelId = {}) {
     using Microsoft::WRL::ComPtr;
-    // Use the same per-user application entries that Windows Start exposes.
-    // Resolve the target locally since the copied notification contains no launch data.
+    const auto wantedAumid = Lower(appUserModelId);
+    const auto wantedBase = BasenameLower(executablePath);
     const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(initialized)) return false;
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
@@ -205,16 +314,38 @@ bool OpenInstalledApp(std::string_view source) {
         ComPtr<FolderItem2> properties;
         if (FAILED(items->Item(index, &item)) || !item || FAILED(item.As(&properties))) continue;
         const auto identity = ShellProperty{}.Read(*properties.Get(), L"System.AppUserModel.ID");
-        if (identity.empty() || (source == "qq" && !IsQQNotificationSource(identity))) continue;
         const auto target = ShellProperty{}.Read(*properties.Get(), L"System.Link.TargetParsingPath");
-        if (!MatchesInstalledNotificationApp(source, identity, target)) continue;
-        const auto attributes = GetFileAttributesW(target.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        bool matched = false;
+        if (source == "qq" || source == "wechat") {
+            if (!identity.empty() && (source != "qq" || IsQQNotificationSource(identity))) {
+                matched = MatchesInstalledNotificationApp(source, identity, target);
+                // WeChat 4.x Start Menu shortcuts can carry a non-path AppUserModelID;
+                // accept verified local WeChat executable targets unless identity names a conflicting DOS path.
+                if (!matched && source == "wechat" && IsWeChatExecutablePath(target) &&
+                    (identity.size() < 3 || identity[1] != L':' || identity[2] != L'\\')) {
+                    matched = target.size() >= 4 && target[1] == L':' && target[2] == L'\\' &&
+                        target.find_first_of(L":<>|\"*?\r\n", 2) == std::wstring_view::npos;
+                }
+            }
+            if (matched) {
+                const auto attributes = GetFileAttributesW(target.c_str());
+                if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            }
+        } else {
+            if (!wantedAumid.empty() && !identity.empty() && Lower(identity) == wantedAumid) {
+                matched = true;
+            } else if (!executablePath.empty() && !target.empty() && SameExecutablePath(target, executablePath)) {
+                matched = true;
+            } else if (!wantedBase.empty() && !target.empty() && BasenameLower(target) == wantedBase) {
+                matched = true;
+            }
+        }
+        if (!matched) continue;
         VARIANT defaultVerb{};
         defaultVerb.vt = VT_ERROR;
         defaultVerb.scode = DISP_E_PARAMNOTFOUND;
-        // The app might have started while AppsFolder was being enumerated.
-        return ApplicationAbsent(source) && SUCCEEDED(properties->InvokeVerb(defaultVerb));
+        // Never spawn a second instance if the app is already running in this session (e.g. WeChat 4.2.1.57).
+        return ApplicationAbsentForPath(source, executablePath) && SUCCEEDED(properties->InvokeVerb(defaultVerb));
     }
     return false;
 }
@@ -238,6 +369,186 @@ bool IsWeChatExecutablePath(std::wstring_view path) {
     const auto slash = path.find_last_of(L"\\/");
     const auto name = Lower(path.substr(slash == std::wstring_view::npos ? 0 : slash + 1));
     return name == L"wechat.exe" || name == L"weixin.exe";
+}
+bool IsIgnoredAttentionExecutable(std::wstring_view path) {
+    const auto name = BasenameLower(path);
+    if (name.empty()) return true;
+    static constexpr std::wstring_view Ignored[] = {
+        L"explorer.exe", L"searchhost.exe", L"searchapp.exe", L"shellexperiencehost.exe",
+        L"startmenuexperiencehost.exe", L"lockapp.exe", L"dwm.exe", L"sihost.exe",
+        L"taskhostw.exe", L"ctfmon.exe", L"textinputhost.exe", L"widgets.exe",
+        L"systemsettings.exe", L"lumeshell.exe", L"lumelauncher.exe", L"lumetaskbarcore.exe",
+    };
+    for (const auto item : Ignored) {
+        if (name == item) return true;
+    }
+    return false;
+}
+bool IsMutedNotificationApp(std::string_view source, std::wstring_view executablePath,
+                            const std::vector<std::string>& mutedApps) {
+    if (mutedApps.empty()) return false;
+    auto lowerAscii = [](std::string_view v) {
+        std::string out(v);
+        for (auto& c : out) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return out;
+    };
+    const std::string srcLower = lowerAscii(source);
+    const std::string srcStem = srcLower.rfind("app:", 0) == 0 ? srcLower.substr(4) : srcLower;
+    const auto baseW = BasenameLower(executablePath);
+    std::string baseAscii;
+    baseAscii.reserve(baseW.size());
+    for (const wchar_t wc : baseW) {
+        if (wc >= 0x20 && wc <= 0x7e) baseAscii.push_back(static_cast<char>(wc));
+    }
+    std::string baseStem = baseAscii;
+    if (baseStem.size() > 4 && baseStem.compare(baseStem.size() - 4, 4, ".exe") == 0) {
+        baseStem.resize(baseStem.size() - 4);
+    }
+    for (const auto& rawEntry : mutedApps) {
+        if (rawEntry.empty()) continue;
+        const std::string entry = lowerAscii(rawEntry);
+        std::string entryStem = entry;
+        if (entryStem.rfind("app:", 0) == 0) entryStem = entryStem.substr(4);
+        if (entryStem.size() > 4 && entryStem.compare(entryStem.size() - 4, 4, ".exe") == 0) {
+            entryStem.resize(entryStem.size() - 4);
+        }
+        if (!srcLower.empty() && (entry == srcLower || entryStem == srcStem)) return true;
+        if (!baseAscii.empty() && (entry == baseAscii || entryStem == baseStem)) return true;
+    }
+    return false;
+}
+std::uint32_t ParseUnreadCountFromWindowTitle(std::wstring_view title) {
+    if (title.empty()) return 0;
+    auto clampCount = [](unsigned value, bool hasPlus) -> std::uint32_t {
+        if (value == 0 || value >= 1000) return 0;
+        if (hasPlus || value >= 100) return 100;
+        return static_cast<std::uint32_t>(value);
+    };
+    auto isDigit = [](wchar_t c) { return c >= L'0' && c <= L'9'; };
+    auto isSpace = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\u3000'; };
+
+    std::size_t i = 0;
+    while (i < title.size() && (isSpace(title[i]) || title[i] == L'\u2022' || title[i] == L'*')) ++i;
+    if (i < title.size()) {
+        wchar_t closeBracket = 0;
+        if (title[i] == L'(') closeBracket = L')';
+        else if (title[i] == L'\uFF08') closeBracket = L'\uFF09';
+        else if (title[i] == L'[') closeBracket = L']';
+        else if (title[i] == L'\u3010') closeBracket = L'\u3011';
+        if (closeBracket != 0) {
+            std::size_t p = i + 1;
+            while (p < title.size() && isSpace(title[p])) ++p;
+            unsigned value = 0;
+            std::size_t digits = 0;
+            while (p < title.size() && isDigit(title[p]) && digits < 4) {
+                value = value * 10u + static_cast<unsigned>(title[p] - L'0');
+                ++p; ++digits;
+            }
+            if (digits >= 1 && digits <= 3) {
+                bool hasPlus = false;
+                if (p < title.size() && title[p] == L'+') { hasPlus = true; ++p; }
+                while (p < title.size() && isSpace(title[p])) ++p;
+                bool okTail = false;
+                if (p < title.size() && title[p] == closeBracket) {
+                    std::size_t after = p + 1;
+                    while (after < title.size() && isSpace(title[after])) ++after;
+                    okTail = after < title.size();
+                } else {
+                    const auto rem = title.substr(p);
+                    const auto closePos = rem.find(closeBracket);
+                    if (closePos != std::wstring_view::npos && closePos <= 16) {
+                        const auto unit = Lower(rem.substr(0, closePos));
+                        if (unit.rfind(L"\u6761", 0) == 0 || unit == L"unread" || unit == L"new" ||
+                            unit == L"new message" || unit == L"new messages") {
+                            okTail = true;
+                        }
+                    }
+                }
+                if (okTail) {
+                    if (const auto count = clampCount(value, hasPlus)) return count;
+                }
+            }
+        }
+    }
+    const std::wstring lower = Lower(title);
+    for (std::size_t pos = 0; pos < lower.size(); ++pos) {
+        if (!isDigit(lower[pos])) continue;
+        if (pos > 0 && (isDigit(lower[pos - 1]) || lower[pos - 1] == L'.' || lower[pos - 1] == L'-' || lower[pos - 1] == L':')) continue;
+        unsigned value = 0;
+        std::size_t digits = 0;
+        std::size_t p = pos;
+        while (p < lower.size() && isDigit(lower[p]) && digits < 4) {
+            value = value * 10u + static_cast<unsigned>(lower[p] - L'0');
+            ++p; ++digits;
+        }
+        if (digits >= 1 && digits <= 3) {
+            bool hasPlus = false;
+            if (p < lower.size() && lower[p] == L'+') { hasPlus = true; ++p; }
+            while (p < lower.size() && isSpace(lower[p])) ++p;
+            const auto tail = std::wstring_view(lower).substr(p);
+            const bool matchedZh = tail.rfind(L"\u6761\u672a\u8bfb", 0) == 0 ||
+                                   tail.rfind(L"\u6761\u65b0\u6d88\u606f", 0) == 0 ||
+                                   tail.rfind(L"\u6761\u6d88\u606f", 0) == 0;
+            const bool matchedEn = tail.rfind(L"unread", 0) == 0 ||
+                                   tail.rfind(L"new message", 0) == 0;
+            if (matchedZh || matchedEn) {
+                if (const auto count = clampCount(value, hasPlus)) return count;
+            }
+        }
+        pos = p;
+    }
+    return 0;
+}
+std::string AppNotificationSourceKey(std::wstring_view executablePath) {
+    if (IsQQExecutablePath(executablePath)) return "qq";
+    if (IsWeChatExecutablePath(executablePath)) return "wechat";
+    auto base = BasenameLower(executablePath);
+    if (base.size() > 4 && base.compare(base.size() - 4, 4, L".exe") == 0) {
+        base.resize(base.size() - 4);
+    }
+    const auto key = SanitizedKey(base, 28);
+    return key.empty() ? std::string{} : ("app:" + key);
+}
+std::wstring FriendlyAppDisplayName(std::wstring_view executablePath, std::wstring_view fallbackTitle, bool english) {
+    auto base = BasenameLower(executablePath);
+    if (base.size() > 4 && base.compare(base.size() - 4, 4, L".exe") == 0) {
+        base.resize(base.size() - 4);
+    }
+    struct KnownName { std::wstring_view exe; const wchar_t* zh; const wchar_t* en; };
+    static constexpr KnownName Known[] = {
+        {L"qq", L"QQ", L"QQ"},
+        {L"wechat", L"\u5fae\u4fe1", L"WeChat"},
+        {L"weixin", L"\u5fae\u4fe1", L"WeChat"},
+        {L"wxwork", L"\u4f01\u4e1a\u5fae\u4fe1", L"WeCom"},
+        {L"dingtalk", L"\u9489\u9489", L"DingTalk"},
+        {L"feishu", L"\u98de\u4e66", L"Feishu"},
+        {L"lark", L"\u98de\u4e66", L"Lark"},
+        {L"telegram", L"Telegram", L"Telegram"},
+        {L"discord", L"Discord", L"Discord"},
+        {L"slack", L"Slack", L"Slack"},
+        {L"ms-teams", L"Teams", L"Teams"},
+        {L"teams", L"Teams", L"Teams"},
+        {L"outlook", L"Outlook", L"Outlook"},
+        {L"olk", L"Outlook", L"Outlook"},
+        {L"foxmail", L"Foxmail", L"Foxmail"},
+        {L"code", L"VS Code", L"VS Code"},
+        {L"windowsterminal", L"\u7ec8\u7aef", L"Terminal"},
+        {L"chrome", L"Chrome", L"Chrome"},
+        {L"msedge", L"Edge", L"Edge"},
+        {L"firefox", L"Firefox", L"Firefox"},
+    };
+    for (const auto& entry : Known) {
+        if (base == entry.exe) return english ? entry.en : entry.zh;
+    }
+    if (base == L"applicationframehost" && !fallbackTitle.empty()) {
+        return std::wstring(fallbackTitle.substr(0, 32));
+    }
+    if (!base.empty()) {
+        std::wstring result(base);
+        if (result[0] >= L'a' && result[0] <= L'z') result[0] = static_cast<wchar_t>(result[0] - L'a' + L'A');
+        return result;
+    }
+    return fallbackTitle.empty() ? (english ? L"App" : L"\u5e94\u7528") : std::wstring(fallbackTitle.substr(0, 32));
 }
 bool IsWeChatNotificationSource(std::wstring_view identity) {
     // Legacy WeChat desktop toast identities are based on the Tencent
@@ -328,6 +639,8 @@ struct IslandNotificationReceiver::Impl : std::enable_shared_from_this<Impl> {
     ULONGLONG lastWechat = 0, lastWechatToast = 0, lastQQ = 0;
     ULONGLONG pendingWechatAttentionDue = 0;
     std::string pendingWechatAttentionId;
+    struct AppAttentionState { ULONGLONG lastFlash = 0, lastNotified = 0; };
+    std::unordered_map<std::string, AppAttentionState> appAttention;
     std::deque<std::string> failures;
     // These objects are confined to the existing receiver thread.
     QQNotificationSignal qqSignal;
@@ -392,31 +705,50 @@ struct IslandNotificationReceiver::Impl : std::enable_shared_from_this<Impl> {
         bool allowQQ;
         { std::lock_guard lock(mutex); current = options; allowQQ = qqAttention; }
         if (!current.enabled) return;
-        const bool qq = current.qq && allowQQ && ApplicationWindow(window, "qq");
-        if (!qq && (!current.wechat || !ApplicationWindow(window, "wechat"))) return;
-        // An attention event means only that the app requested attention. It
-        // is not a message count and provides no access to chat text.
+        const bool isQQ = ApplicationWindow(window, "qq");
+        const bool isWeChat = !isQQ && ApplicationWindow(window, "wechat");
         const auto now = GetTickCount64();
-        std::lock_guard lock(mutex);
-        if (stopped || !options.enabled || (qq ? !options.qq || !qqAttention : !options.wechat)) return;
-        if (qq && options.preview && qqAccessAllowed) { dirty = true; return; }
-        auto& last = qq ? lastQQ : lastWechat;
-        if (last && now - last < 30000) return;
-        last = now;
-        const auto source = qq ? "qq" : "wechat";
-        // The Shell hook may report the same event after Windows already
-        // delivered its readable Toast. Keep it active as a fallback, but
-        // avoid displaying a duplicate generic alert for a recent Toast.
-        if (!qq && lastWechatToast && now - lastWechatToast < 3000) return;
-        if (!qq) {
-            // Give the richer Toast event a short window to arrive before
-            // falling back to a content-free Shell reminder.
-            pendingWechatAttentionDue = now + 900;
-            pendingWechatAttentionId = "wechat:attention:" + std::to_string(now);
-            if (options.preview && qqAccessAllowed) dirty = true;
+        if (isQQ || isWeChat) {
+            if (isQQ ? (!current.qq || !allowQQ) : !current.wechat) return;
+            std::lock_guard lock(mutex);
+            if (stopped || !options.enabled || (isQQ ? !options.qq || !qqAttention : !options.wechat)) return;
+            const auto exePath = Executable(window);
+            if (IsMutedNotificationApp(isQQ ? "qq" : "wechat", exePath, options.mutedApps)) return;
+            if (isQQ && options.preview && qqAccessAllowed) { dirty = true; return; }
+            auto& last = isQQ ? lastQQ : lastWechat;
+            if (last && now - last < 30000) return;
+            last = now;
+            const auto source = isQQ ? "qq" : "wechat";
+            if (!isQQ && lastWechatToast && now - lastWechatToast < 3000) return;
+            if (!isQQ) {
+                pendingWechatAttentionDue = now + 900;
+                pendingWechatAttentionId = "wechat:attention:" + std::to_string(now);
+                if (options.preview && qqAccessAllowed) dirty = true;
+                return;
+            }
+            const auto unread = ParseUnreadCountFromWindowTitle(WindowTitleText(window));
+            Queue({source, std::string(source) + ":attention:" + std::to_string(now), {}, {}, exePath, {}, reinterpret_cast<std::uint64_t>(window), unread});
             return;
         }
-        Queue({source, std::string(source) + ":attention:" + std::to_string(now), {}, {}});
+        if (!current.allApps || !window || !IsWindow(window) || IsForegroundProcessWindow(window)) return;
+        const auto exePath = Executable(window);
+        if (IsIgnoredAttentionExecutable(exePath)) return;
+        const auto source = AppNotificationSourceKey(exePath);
+        if (source.empty()) return;
+        if (IsMutedNotificationApp(source, exePath, current.mutedApps)) return;
+        const auto title = WindowTitleText(window, 64);
+        const auto unread = ParseUnreadCountFromWindowTitle(title);
+        std::lock_guard lock(mutex);
+        if (stopped || !options.enabled || !options.allApps) return;
+        if (IsMutedNotificationApp(source, exePath, options.mutedApps)) return;
+        if (appAttention.size() >= 128) appAttention.clear();
+        auto& st = appAttention[source];
+        const bool continuingBurst = st.lastFlash && (now - st.lastFlash) <= FlashBurstContinuationMs;
+        st.lastFlash = now;
+        if (continuingBurst || (st.lastNotified && (now - st.lastNotified) < AppAttentionCooldownMs)) return;
+        st.lastNotified = now;
+        Queue({source, source + ":attention:" + std::to_string(now),
+               FriendlyAppDisplayName(exePath, title, false), {}, exePath, {}, reinterpret_cast<std::uint64_t>(window), unread});
     }
     void FlushWechatAttention(ULONGLONG completedReadStarted = 0) {
         const auto now = GetTickCount64();
@@ -694,9 +1026,7 @@ struct IslandNotificationReceiver::Impl : std::enable_shared_from_this<Impl> {
             NotificationReceiverOptions current; std::uint64_t expected; std::int64_t listenSince;
             {
                 std::unique_lock lock(mutex);
-                if (!options.enabled || (!options.qq && !options.wechat)) {
-                    // Tear down before sleeping as well as after a pump. A
-                    // disable can arrive between the last pump and this lock.
+                if (!options.enabled || (!options.qq && !options.wechat && !options.allApps)) {
                     lock.unlock();
                     qqSignal.Close();
                     if (attentionWindow) { DeregisterShellHookWindow(attentionWindow); DestroyWindow(attentionWindow); attentionWindow = nullptr; }
@@ -705,7 +1035,7 @@ struct IslandNotificationReceiver::Impl : std::enable_shared_from_this<Impl> {
                     const auto now = winrt::clock::now().time_since_epoch().count();
                     qqDeduplicator.Reset(now); wechatDeduplicator.Reset(now);
                     lock.lock();
-                    wake.wait(lock, [this] { return stopped || (options.enabled && (options.qq || options.wechat)); });
+                    wake.wait(lock, [this] { return stopped || AnyReceiverEnabled(options); });
                 }
                 if (stopped) break;
                 current = options; expected = generation; listenSince = listeningSince;
@@ -870,7 +1200,7 @@ struct IslandNotificationReceiver::Impl : std::enable_shared_from_this<Impl> {
             // a client can have toast access without actually publishing
             // Windows toasts. Recent verified WeChat toasts suppress duplicate
             // Shell flashes in Attention().
-            const bool attentionWanted = current.wechat ||
+            const bool attentionWanted = current.wechat || current.allApps ||
                 (current.qq && channel == QQNotificationChannel::Attention);
             if (attentionWanted) {
                 if (!attentionWindow && GetTickCount64() >= nextAttentionAttempt) {
@@ -889,6 +1219,8 @@ struct IslandNotificationReceiver::Impl : std::enable_shared_from_this<Impl> {
                     qqAttention = channel == QQNotificationChannel::Attention;
                     if (current.wechat) state.wechat = !attentionWindow && !wechatToastListening ? "error" :
                         wechatToastListening ? "connected" : "listening";
+                    if (current.allApps) state.apps = attentionWindow ? "listening" : "error";
+                    else state.apps = "disabled";
                     if (state.qq != "requesting") {
                         switch (channel) {
                         case QQNotificationChannel::Disabled: state.qq = "disabled"; break;
@@ -917,7 +1249,7 @@ struct IslandNotificationReceiver::Impl : std::enable_shared_from_this<Impl> {
             }
             // Disabling must destroy listeners before going back to idle.
             bool inactive;
-            { std::lock_guard lock(mutex); inactive = !options.enabled || (!options.qq && !options.wechat); }
+            { std::lock_guard lock(mutex); inactive = !AnyReceiverEnabled(options); }
             if (inactive) {
                 qqSignal.Close();
                 if (attentionWindow) { DeregisterShellHookWindow(attentionWindow); DestroyWindow(attentionWindow); attentionWindow = nullptr; }
@@ -950,6 +1282,8 @@ void IslandNotificationReceiver::Configure(NotificationReceiverOptions next) {
         impl_->state.qqRealtime = false; impl_->qqAccessAllowed = false;
         impl_->state.qq = !next.enabled || !next.qq ? "disabled" : "access-required";
         impl_->state.wechat = !next.enabled || !next.wechat ? "disabled" : "starting";
+        impl_->state.apps = !next.enabled || !next.allApps ? "disabled" : "starting";
+        impl_->appAttention.clear();
     }
     impl_->Wake();
 }
@@ -979,17 +1313,94 @@ std::vector<ReceivedIslandNotification> IslandNotificationReceiver::Drain() {
     return result;
 }
 bool IslandNotificationReceiver::OpenApp(std::string_view source, NotificationOpenOrigin origin) {
-    if (source != "qq" && source != "wechat") return false;
+    return OpenAppWindow(source, {}, 0, {}, origin);
+}
+bool IslandNotificationReceiver::OpenAppWindow(std::string_view source,
+                                               std::wstring_view executablePath,
+                                               std::uint64_t hwnd,
+                                               std::wstring_view appUserModelId,
+                                               NotificationOpenOrigin origin) {
+    const bool isBuiltIn = source == "qq" || source == "wechat";
+    if (source.empty()) return false;
     {
         std::lock_guard lock(impl_->mutex);
         if (impl_->stopped) return false;
-        if (origin == NotificationOpenOrigin::Popup &&
-            (!impl_->options.enabled || (source == "qq" ? !impl_->options.qq : !impl_->options.wechat))) return false;
+        if (origin == NotificationOpenOrigin::Popup && !impl_->options.enabled) return false;
+        if (origin == NotificationOpenOrigin::Popup) {
+            if (isBuiltIn && (source == "qq" ? !impl_->options.qq : !impl_->options.wechat)) return false;
+            if (!isBuiltIn && !impl_->options.allApps) return false;
+        }
     }
-    AppWindowSearch search{source};
-    EnumWindows(AppWindowSearch::Visit, reinterpret_cast<LPARAM>(&search));
-    if (search.best) return search.Restore();
-    return origin == NotificationOpenOrigin::History && ApplicationAbsent(source) && OpenInstalledApp(source);
+    if (hwnd) {
+        const HWND direct = reinterpret_cast<HWND>(hwnd);
+        if (IsWindow(direct) && (source != "qq" || IsWindowVisible(direct))) {
+            const auto exe = Executable(direct);
+            const bool matches = isBuiltIn ? ApplicationWindow(direct, source)
+                : (!executablePath.empty() && SameExecutablePath(exe, executablePath));
+            if (matches && ActivateWindowHandle(direct)) {
+                diag::Log("island-receiver", "open-app=direct");
+                return true;
+            }
+        }
+    }
+    if (isBuiltIn) {
+        AppWindowSearch search{source};
+        EnumWindows(AppWindowSearch::Visit, reinterpret_cast<LPARAM>(&search));
+        if (search.best) {
+            const bool restored = search.Restore();
+            if (restored) diag::Log("island-receiver", "open-app=builtin");
+            if (restored || source == "qq") return restored;
+        }
+        // QQ NT keeps hidden Chromium frames whose shell view hierarchy can only
+        // be restored via its tray icon; never force-show a hidden QQ HWND.
+        if (source == "qq") return false;
+    }
+    // Tray-hidden fallback (WeChat 4.x Qt51514QWindowIcon / WeCom / DingTalk / Feishu / Slack / etc.).
+    struct GenericSearch {
+        std::string_view source;
+        std::wstring_view executablePath;
+        bool isBuiltIn = false;
+        HWND visible = nullptr;
+        HWND hiddenTitled = nullptr;
+        HWND hiddenSized = nullptr;
+    } generic{source, executablePath, isBuiltIn};
+    EnumWindows([](HWND window, LPARAM data) -> BOOL {
+        auto& ctx = *reinterpret_cast<GenericSearch*>(data);
+        if (!IsWindow(window) || GetAncestor(window, GA_ROOT) != window || GetWindow(window, GW_OWNER)) return TRUE;
+        if (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+        const bool match = ctx.isBuiltIn ? ApplicationWindow(window, ctx.source)
+            : (!ctx.executablePath.empty() && SameExecutablePath(Executable(window), ctx.executablePath));
+        if (!match) return TRUE;
+        if (IsWindowVisible(window)) {
+            if (!ctx.visible) ctx.visible = window;
+        } else if (!ctx.hiddenTitled) {
+            if (GetWindowTextLengthW(window) > 0) ctx.hiddenTitled = window;
+            else if (!ctx.hiddenSized) {
+                RECT rc{};
+                if (GetWindowRect(window, &rc) && (rc.right - rc.left) >= 120 && (rc.bottom - rc.top) >= 120) {
+                    ctx.hiddenSized = window;
+                }
+            }
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&generic));
+    if (generic.visible && ActivateWindowHandle(generic.visible)) {
+        diag::Log("island-receiver", "open-app=visible");
+        return true;
+    }
+    if (generic.hiddenTitled && ActivateWindowHandle(generic.hiddenTitled)) {
+        diag::Log("island-receiver", "open-app=tray-titled");
+        return true;
+    }
+    if (generic.hiddenSized && ActivateWindowHandle(generic.hiddenSized)) {
+        diag::Log("island-receiver", "open-app=tray-sized");
+        return true;
+    }
+    // Safe fallback: OpenInstalledApp() checks ApplicationAbsentForPath() so WeChat 4.2.1.57 never spawns a duplicate login window.
+    const bool launched = ApplicationAbsentForPath(source, executablePath) &&
+        OpenInstalledApp(source, executablePath, appUserModelId);
+    diag::Log("island-receiver", launched ? "open-app=installed" : "open-app=miss");
+    return launched;
 }
 void IslandNotificationReceiver::Shutdown() {
     if (!impl_ || !worker_.joinable()) return;

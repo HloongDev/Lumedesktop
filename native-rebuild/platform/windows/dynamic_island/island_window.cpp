@@ -378,9 +378,14 @@ struct IslandWindow::Impl {
         std::function<std::wstring()> voiceCaption{};
         std::function<void()> shown{};
         bool update = false;
+        std::function<void()> muteApp{};
+        std::wstring muteAppLabel{};
     };
     std::optional<Notice> notice;
     bool notificationDetail = false;
+    bool noticeExpiredWhileHovered = false;
+    ULONGLONG noticeShownAt = 0;
+    IslandNotificationSize notificationSize = IslandNotificationSize::Standard;
     float notificationScroll = 0, notificationContentHeight = 0;
     std::shared_ptr<const std::vector<IslandHistoryEntry>> history;
     std::function<bool(std::uint64_t)> openHistoryEntry;
@@ -572,13 +577,27 @@ struct IslandWindow::Impl {
     }
     bool ToolPage() const {return page==IslandPage::Clipboard||page==IslandPage::Files;}
 
+    float ActiveNoticeWidth() const {
+        switch (notificationSize) {
+        case IslandNotificationSize::Small: return 220.f;
+        case IslandNotificationSize::Large: return 324.f;
+        default: return 268.f;
+        }
+    }
+    float ActiveNoticeHeight() const {
+        switch (notificationSize) {
+        case IslandNotificationSize::Small: return 44.f;
+        case IslandNotificationSize::Large: return 58.f;
+        default: return 50.f;
+        }
+    }
     void Targets() {
         shape.target=Attached()?1.f:0.f;
         if (reminders.empty() && page == IslandPage::Reminder) page = IslandPage::Music;
         if (!homeSelectedExplicitly&&!Workspace() && !HasMedia() && page == IslandPage::Music && !reminders.empty()) page = IslandPage::Reminder;
         if(copyFeedback){width.target=236;height.target=34;}
         else if (notificationDetail && notice) { width.target = PageWidth; height.target = PageHeight; }
-        else if (notice && !expanded) { width.target = NoticeWidth; height.target = NoticeHeight; }
+        else if (notice && !expanded) { width.target = ActiveNoticeWidth(); height.target = ActiveNoticeHeight(); }
         else if (expanded && page == IslandPage::Reminder) { width.target = PageWidth; height.target = ReminderHeight; }
         else if (expanded && page == IslandPage::History) { width.target = ToolPanelWidth(HistoryWidth); height.target = HistoryHeight; }
         else if (expanded && ToolPage()) { width.target = ToolPanelWidth(); height.target = ToolHeight; }
@@ -2229,32 +2248,45 @@ struct IslandWindow::Impl {
             return;
         }
         const bool update = notice->update;
+        const bool actionable = update || static_cast<bool>(notice->activate);
+        const float k = std::clamp(h / 56.f, 0.72f, 1.10f);
+        const float iconSize = 31.f * k;
+        const float iconX = 14.f * k;
+        const float iconY = cy - iconSize / 2.f;
         if (update) {
-            c.Rounded({17, cy - 17, 34, 34}, 10, 0x546ff9, .75f * alpha);
-            c.ImageResource(IslandMarkResource, {25, cy - 9, 18, 18});
-            c.Line(w - 23, cy - 4, w - 19, cy, 0xffffff, .75f * alpha, 1.5f);
-            c.Line(w - 19, cy, w - 23, cy + 4, 0xffffff, .75f * alpha, 1.5f);
-        // Bundled icons retain their own transparent silhouette. Todo notices
-        // and unavailable assets keep the existing bell fallback.
-        } else if (!notice->transient || !notice->icon || !c.ImageBitmap(notice->icon, {17, cy - 17, 34, 34}, alpha)) {
-            c.AnnularSector(34, cy, 0, 17, 0, 360, 0xff9f0a, alpha);
-            c.AnnularSector(34, cy - 1.5f, 4.2f, 6.2f, -90, 180, 0xffffff, alpha);
-            c.Rounded({27.8f, cy - 1.5f, 12.4f, 6}, 1.5f, 0xffffff, alpha);
-            c.Rounded({26, cy + 3.5f, 16, 2}, 1, 0xffffff, alpha);
-            c.AnnularSector(34, cy + 7.2f, 0, 1.8f, 0, 360, 0xffffff, alpha);
+            c.Rounded({iconX, iconY, iconSize, iconSize}, 9.f * k, 0x546ff9, .75f * alpha);
+            c.ImageResource(IslandMarkResource, {iconX + 7.f * k, iconY + 7.f * k, 17.f * k, 17.f * k});
+            c.Line(w - 20.f * k, cy - 3.8f * k, w - 16.5f * k, cy, 0xffffff, .75f * alpha, 1.4f);
+            c.Line(w - 16.5f * k, cy, w - 20.f * k, cy + 3.8f * k, 0xffffff, .75f * alpha, 1.4f);
+        // Bundled icons and extracted native app icons retain their own transparent silhouette.
+        // Todo notices and unavailable assets keep the existing bell fallback.
+        } else if (!notice->transient || !notice->icon || !c.ImageBitmap(notice->icon, {iconX, iconY, iconSize, iconSize}, alpha)) {
+            const float cx = iconX + iconSize / 2.f;
+            const float r = iconSize / 2.f;
+            c.AnnularSector(cx, cy, 0, r, 0, 360, 0xff9f0a, alpha);
+            c.AnnularSector(cx, cy - 1.3f * k, 3.8f * k, 5.6f * k, -90, 180, 0xffffff, alpha);
+            c.Rounded({cx - 5.6f * k, cy - 1.3f * k, 11.2f * k, 5.4f * k}, 1.4f * k, 0xffffff, alpha);
+            c.Rounded({cx - 7.2f * k, cy + 3.2f * k, 14.4f * k, 1.8f * k}, 0.9f * k, 0xffffff, alpha);
+            c.AnnularSector(cx, cy + 6.5f * k, 0, 1.6f * k, 0, 360, 0xffffff, alpha);
+        } else if (actionable) {
+            c.Line(w - 18.f * k, cy - 3.5f * k, w - 14.5f * k, cy, 0xffffff, .42f * alpha, 1.3f);
+            c.Line(w - 14.5f * k, cy, w - 18.f * k, cy + 3.5f * k, 0xffffff, .42f * alpha, 1.3f);
         }
         const bool voice = notice->transient && static_cast<bool>(notice->audioLevel);
         if (voice) {
-            // Use the voice's current PCM envelope, not the music player's
-            // transport state or a clock-driven imitation of an audio signal.
-            VoiceBars(61, cy, alpha);
+            VoiceBars(iconX + iconSize + 10.f * k, cy, alpha);
         }
-        const float left = voice ? 90.f : 62.f, right = w - (update ? 42.f : 20.f);
+        const float left = voice ? (iconX + iconSize + 38.f * k) : (iconX + iconSize + 10.f * k);
+        const float right = w - (actionable ? 28.f * k : 14.f * k);
         const auto heading = notice->transient ? notice->time :
             (view.english ? L"To-do reminder" : L"待办提醒") + (notice->time.empty() ? std::wstring{} : L" · " + notice->time);
-        c.Text(FitWeightedText(c, heading, right - left, 11.5f, WidgetTextWeight::Normal), {left, cy - 21, right - left, 16}, 11.5f,
-               0xffffff, .55f * alpha);
-        c.Text(FitWeightedText(c, notice->title, right - left, 14.5f, WidgetTextWeight::Semibold), {left, cy - 4, right - left, 22}, 14.5f,
+        const float headingFont = 11.f * k;
+        const float titleFont = 13.5f * k;
+        c.Text(FitWeightedText(c, heading, std::max(0.f, right - left), headingFont, WidgetTextWeight::Normal),
+               {left, cy - 17.5f * k, std::max(0.f, right - left), 15.f * k}, headingFont,
+               0xffffff, .58f * alpha);
+        c.Text(FitWeightedText(c, notice->title, std::max(0.f, right - left), titleFont, WidgetTextWeight::Semibold),
+               {left, cy - 2.f * k, std::max(0.f, right - left), 19.f * k}, titleFont,
                0xffffff, alpha, WidgetTextWeight::Semibold);
     }
     float NotificationViewportHeight() const {
@@ -2388,6 +2420,8 @@ struct IslandWindow::Impl {
         SyncNoticeLayer();
         if (!notice || !hwnd) return;
         const UINT duration = notice->transient ? notice->durationMs : NoticeMilliseconds;
+        noticeExpiredWhileHovered = false;
+        noticeShownAt = GetTickCount64();
         SetTimer(hwnd, NoticeTimer, duration, nullptr);
         PresentNotice(true);
         Activity(duration);
@@ -2418,7 +2452,7 @@ struct IslandWindow::Impl {
         next.transient = true;
         next.activate = value.activate;
         next.expiresAt = GetTickCount64() + 60000;
-        next.icon = notificationIcons.Load(value.icon);
+        next.icon = value.iconBitmap ? value.iconBitmap : notificationIcons.Load(value.icon);
         next.coalesceKey = value.coalesceKey;
         next.durationMs = std::clamp(value.durationMs, 1000u, 60000u);
         next.presented = value.presented;
@@ -2427,6 +2461,8 @@ struct IslandWindow::Impl {
         next.voiceCaption = value.voiceCaption;
         next.shown = value.shown;
         next.update = value.icon == "update";
+        next.muteApp = value.muteApp;
+        next.muteAppLabel = value.muteAppLabel;
         if (value.immediate && (!notice || notice->id != next.id)) {
             // Timed voice reminders show at their scheduled instant. Preserve
             // ordinary content to resume afterwards, without replaying a voice.
@@ -2469,7 +2505,15 @@ struct IslandWindow::Impl {
         }
         if (notice) {
             if (queued.size() >= static_cast<std::size_t>(MaxReminders)) return false;
-            queued.push_back(std::move(next)); return true;
+            queued.push_back(std::move(next));
+            // Fast queued handoff: trim a non-voice active banner so queued apps surface promptly.
+            if (hwnd && notice->transient && !notice->audioLevel && !hovered && !notificationDetail) {
+                const ULONGLONG elapsed = GetTickCount64() >= noticeShownAt ? (GetTickCount64() - noticeShownAt) : 0;
+                if (elapsed + 2000 < notice->durationMs) {
+                    SetTimer(hwnd, NoticeTimer, 2000, nullptr);
+                }
+            }
+            return true;
         }
         notice = std::move(next);
         if (expanded) Expand(false);
@@ -2908,12 +2952,19 @@ struct IslandWindow::Impl {
             return FinishShape();
         }
         if (notificationDetail && notice) {
-            const float detailAlpha = std::clamp((h - NoticeHeight) / (PageHeight - NoticeHeight), 0.f, 1.f);
+            const float activeH = ActiveNoticeHeight();
+            const float detailAlpha = std::clamp((h - activeH) / std::max(1.f, PageHeight - activeH), 0.f, 1.f);
             NoticeView(w, h, 1 - detailAlpha);
             NotificationDetailView(w, h, detailAlpha);
             return FinishShape();
         }
-        if (notice && !expanded) { NoticeView(w, h, std::clamp((h - CompactHeight) / (NoticeHeight - CompactHeight), 0.f, 1.f)); return FinishShape(); }
+        if (notice && !expanded) {
+            const float activeH = ActiveNoticeHeight();
+            const float span = std::max(1.f, activeH - CompactHeight);
+            const float alpha = activeH <= CompactHeight ? 1.f : std::clamp((h - CompactHeight) / span, 0.f, 1.f);
+            NoticeView(w, h, alpha);
+            return FinishShape();
+        }
         // A tucked island exposes only its empty edge, never artwork or lyrics.
         const float revealed=1-std::clamp(tuck.x*1.4f,0.f,1.f);
         const float compactAlpha=std::clamp(1 - e * 3, 0.f, 1.f)*revealed;
@@ -3730,6 +3781,10 @@ struct IslandWindow::Impl {
         } else {
             KillTimer(hwnd, HoverTimer);
             hoverHit = -1;
+            if (noticeExpiredWhileHovered && notice && !expanded) {
+                noticeExpiredWhileHovered = false;
+                SetTimer(hwnd, NoticeTimer, 400, nullptr);
+            }
             // Collapse after leaving: quickly when opened by hover, otherwise after a pause.
             if (expanded) SetTimer(hwnd, CollapseTimer, hoverExpanded ? 450 : 3500, nullptr);
             Activity(LeaveDelay, false);
@@ -3896,8 +3951,13 @@ struct IslandWindow::Impl {
                 return 0;
             case NoticeTimer:
                 KillTimer(hwnd, NoticeTimer);
-                if (self->hovered && self->notice) SetTimer(hwnd, NoticeTimer, 2500, nullptr);  // Keep the capsule while it is being read.
-                else self->DismissNotice();
+                if (self->hovered && self->notice) {
+                    self->noticeExpiredWhileHovered = true;
+                    SetTimer(hwnd, NoticeTimer, 1500, nullptr);
+                } else {
+                    self->noticeExpiredWhileHovered = false;
+                    self->DismissNotice();
+                }
                 return 0;
             case IdleTimer:
                 KillTimer(hwnd, IdleTimer);
@@ -3997,6 +4057,40 @@ struct IslandWindow::Impl {
             self->hoverHit = self->Hit(l);
             POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             ClientToScreen(hwnd, &point);
+            if (self->notice && self->notice->transient && !self->expanded && self->hoverHit == 400) {
+                if (self->notice->muteApp) {
+                    const auto mute = self->notice->muteApp;
+                    const auto muteLabel = self->notice->muteAppLabel.empty()
+                        ? (self->view.english ? std::wstring(L"Mute this app") : std::wstring(L"\u4e0d\u518d\u63d0\u9192\u6b64\u5e94\u7528"))
+                        : self->notice->muteAppLabel;
+                    self->menuOpen = true;
+                    KillTimer(hwnd, NoticeTimer);
+                    HMENU menu = CreatePopupMenu();
+                    UINT chosen = 0;
+                    if (menu) {
+                        AppendMenuW(menu, MF_STRING, 1, self->view.english ? L"Dismiss" : L"\u5173\u95ed\u6b64\u901a\u77e5");
+                        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                        AppendMenuW(menu, MF_STRING, 2, muteLabel.c_str());
+                        SetForegroundWindow(hwnd);
+                        chosen = static_cast<UINT>(TrackPopupMenuEx(
+                            menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                            point.x, point.y, hwnd, nullptr));
+                        DestroyMenu(menu);
+                    }
+                    self->menuOpen = false;
+                    if (chosen == 1) {
+                        self->DismissNotice();
+                    } else if (chosen == 2) {
+                        self->DismissNotice();
+                        mute();
+                    } else if (self->notice) {
+                        SetTimer(hwnd, NoticeTimer, 2000, nullptr);
+                    }
+                    return 0;
+                }
+                self->DismissNotice();
+                return 0;
+            }
             if(self->expanded&&self->page==IslandPage::Files&&self->hoverHit>=3100&&self->hoverHit<3132){
                 self->StagedMenu(static_cast<std::size_t>(self->hoverHit-3100),point);return 0;
             }
@@ -4090,6 +4184,11 @@ bool IslandWindow::SetDisplay(const IslandDisplay& d) {
         }
     }
     return true;
+}
+void IslandWindow::SetNotificationSize(IslandNotificationSize size) {
+    if (impl_->notificationSize == size) return;
+    impl_->notificationSize = size;
+    if (impl_->hwnd && impl_->notice && !impl_->expanded) impl_->Animate();
 }
 void IslandWindow::SetAutoPopupEnabled(bool enabled) {
     if (impl_->display.autoPopupEnabled == enabled) return;

@@ -18,6 +18,7 @@
 #include "apps/settings-shell/island/island_widgets_page.h"
 #include "apps/settings-shell/dock/dock_page.h"
 #include "apps/settings-shell/dock/dock_quick_editor.h"
+#include "apps/settings-shell/stage_manager/stage_manager_page.h"
 #include "apps/settings-shell/taskbar/taskbar_page.h"
 #include "apps/settings-shell/menu_bar/menu_bar_page.h"
 #include "apps/settings-shell/desktop_icons/desktop_icons_page.h"
@@ -136,6 +137,7 @@ constexpr UINT QuotaNoticeMessage = WM_APP + 0x354;
 constexpr UINT UpdateNoticeMessage = WM_APP + 0x355;
 constexpr UINT MouseAppearanceMessage = WM_APP + 0x356;
 constexpr UINT MemberFeatureMessage = WM_APP + 0x357;
+constexpr UINT StageManagerChangedMessage = WM_APP + 0x358;
 constexpr UINT_PTR AnimationTimer = 0x7462;
 constexpr UINT_PTR MenuBarStartupTimer = 0x7468;
 constexpr std::array<UINT,6> MenuBarStartupDelays{1000,2000,4000,8000,16000,32000};
@@ -939,7 +941,7 @@ private:
             return 0;
         }
         case OpenPageMessage:
-            SelectItem(wParam == 6 ? Page::Todos : wParam == 5 ? Page::DesktopWidgets : wParam == 4 ? Page::General : wParam == 3 && island_.Enabled() ? Page::IslandFeatures :
+            SelectItem(wParam == 7 ? Page::StageManager : wParam == 6 ? Page::Todos : wParam == 5 ? Page::DesktopWidgets : wParam == 4 ? Page::General : wParam == 3 && island_.Enabled() ? Page::IslandFeatures :
                 wParam == 2 ? Page::Dock : wParam == 1 ? Page::Updates : Page::Island);
             OpenSettings();
             return 0;
@@ -998,6 +1000,12 @@ private:
         case TaskbarChangedMessage:
             taskbar_.Refresh();
             if (activePage_ == &taskbarPage_) {
+                activePage_->Refresh(textRenderingLanguage_);
+                RefreshPage();
+            }
+            return 0;
+        case StageManagerChangedMessage:
+            if (activePage_ == &stageManagerPage_) {
                 activePage_->Refresh(textRenderingLanguage_);
                 RefreshPage();
             }
@@ -1268,6 +1276,7 @@ private:
                 desktopLevelWatcher_.Stop();
                 desktopLevelWatcherStarted_ = false;
             }
+            stageManager_.Shutdown();
             taskbar_.Shutdown();
             wallpaper_.Shutdown();
             tray_.Remove(hwnd_);
@@ -1393,6 +1402,17 @@ private:
             [window = hwnd_] { return IsWindowVisible(window) != FALSE; },
             [window = hwnd_] { return window; }, textRenderingLanguage_ == "en", std::move(dockOptions));
         dock_.SetLanguage(textRenderingLanguage_);
+        island_.SetAppNotificationHandlers(
+            [this](std::uint64_t hwnd, const std::wstring& exe) {
+                return stageManager_.ActivateAppFromNotification(hwnd, exe);
+            },
+            [this](std::uint64_t hwnd, const std::wstring& exe, std::uint32_t unread) {
+                stageManager_.MarkAppAttention(hwnd, exe, unread);
+            });
+        stageManager_.Initialize(instance_, RemakeSettingsPreferencesPath(L"stage-manager-preferences.json"),
+            [window = hwnd_] { PostMessageW(window, StageManagerChangedMessage, 0, 0); },
+            [window = hwnd_] { PostMessageW(window, OpenPageMessage, 7, 0); },
+            textRenderingLanguage_ == "en");
         dock_.SetNotificationAreaReveal([this] { taskbar_.RevealForTray(); });
         dockPage_.SetError(!restored);
         menuBar_.SetLanguage(textRenderingLanguage_);
@@ -1566,6 +1586,7 @@ private:
         ui_.SetLanguage(textRenderingLanguage_);
         lume::remake::InstallWidgetPopover(textRenderingLanguage_, &ui_);
         island_.SetEnglish(textRenderingLanguage_ == "en");
+        stageManager_.SetEnglish(textRenderingLanguage_ == "en");
         lume::platform::windows::TodoSheetWindow::SetLanguage(textRenderingLanguage_);
         dock_.SetLanguage(textRenderingLanguage_);
         menuBar_.SetLanguage(textRenderingLanguage_);
@@ -2096,6 +2117,11 @@ private:
                 } else if (item->page == Page::MenuBar) {
                     ui_.DrawRoundRect(iconLeft + 3, iconTop + 5, iconLeft + 17, iconTop + 15, 1.5f, palette.white, 1.2f);
                     ui_.FillRoundRect(iconLeft + 4.5f, iconTop + 6.5f, iconLeft + 15.5f, iconTop + 9, .7f, palette.white);
+                } else if (item->page == Page::StageManager) {
+                    ui_.FillRoundRect(iconLeft + 2.8f, iconTop + 4.0f, iconLeft + 6.2f, iconTop + 7.2f, 0.8f, palette.white);
+                    ui_.FillRoundRect(iconLeft + 2.8f, iconTop + 8.4f, iconLeft + 6.2f, iconTop + 11.6f, 0.8f, palette.white);
+                    ui_.FillRoundRect(iconLeft + 2.8f, iconTop + 12.8f, iconLeft + 6.2f, iconTop + 16.0f, 0.8f, palette.white);
+                    ui_.DrawRoundRect(iconLeft + 7.8f, iconTop + 4.2f, iconLeft + 17.2f, iconTop + 15.8f, 1.8f, palette.white, 1.25f);
                 } else if (item->page == Page::Taskbar) {
                     ui_.DrawRoundRect(iconLeft + 3, iconTop + 4, iconLeft + 17, iconTop + 16, 1.5f, palette.white, 1.2f);
                     ui_.FillRoundRect(iconLeft + 4.5f, iconTop + 12, iconLeft + 15.5f, iconTop + 14.5f, .7f, palette.white);
@@ -3335,6 +3361,7 @@ private:
         if (navigation_.Current() == Page::Location) activePage_ = &locationPage_;
         if (navigation_.Current() == Page::Performance) activePage_ = &performancePage_;
         if (navigation_.Current() == Page::Taskbar) activePage_ = &taskbarPage_;
+        if (navigation_.Current() == Page::StageManager) activePage_ = &stageManagerPage_;
         if (navigation_.Current() == Page::MenuBar) activePage_ = &menuBarPage_;
         if (navigation_.Current() == Page::Dock) activePage_ = &dockPage_;
         if (navigation_.Current() == Page::DesktopIcons) activePage_ = &desktopIconsPage_;
@@ -3535,6 +3562,8 @@ private:
     lume::remake::MaterialSettings materialSettings_;
     lume::remake::TaskbarController taskbar_;
     lume::remake::TaskbarPage taskbarPage_{taskbar_};
+    lume::remake::StageManagerController stageManager_;
+    lume::remake::StageManagerPage stageManagerPage_{stageManager_};
     lume::remake::MenuBarController menuBar_;
     std::size_t menuBarCheck_=0;
     lume::remake::MenuBarPage menuBarPage_{menuBar_};
