@@ -2772,25 +2772,13 @@ struct IslandWindow::Impl {
             c.Rounded(row, 9, hot ? tint : 0xffffffu, (hot ? .22f : .07f) * alpha);
             DrawHistoryIcon(entry, row.x + 12, y + 16, alpha);
             const float left = row.x + 46, right = row.x + row.width - 12;
-            const bool hasPreview = !entry.title.empty() || !entry.body.empty();
-            const float metaY = y + (hasPreview ? 7 : 21);
             const float timeWidth = std::min(132.f, std::max(1.f, right - left) * .5f);
             const float sourceWidth = std::max(1.f, right - left - timeWidth - 6);
-            c.Text(FitWeightedText(c, entry.source, sourceWidth, 10.5f, WidgetTextWeight::Normal),
-                   {left, metaY, sourceWidth, 14}, 10.5f, 0xffffff, .58f * alpha);
+            c.Text(FitWeightedText(c, entry.source, sourceWidth, 11.5f, WidgetTextWeight::Normal),
+                   {left, y + 22, sourceWidth, 14}, 11.5f, 0xffffff, .82f * alpha);
             c.Text(FitWeightedText(c, entry.time, timeWidth, 10.5f, WidgetTextWeight::Normal),
-                   {right - timeWidth, metaY, timeWidth, 14}, 10.5f, 0xffffff, .55f * alpha,
+                   {right - timeWidth, y + 22, timeWidth, 14}, 10.5f, 0xffffff, .55f * alpha,
                    WidgetTextWeight::Normal, WidgetTextAlign::Right);
-            if (hasPreview) {
-                const float textWidth = right - left;
-                if (!entry.title.empty())
-                    c.Text(FitWeightedText(c, entry.title, textWidth, 12.5f, WidgetTextWeight::Semibold),
-                           {left, y + 22, textWidth, 18}, 12.5f, 0xffffff, .95f * alpha,
-                           WidgetTextWeight::Semibold);
-                if (!entry.body.empty())
-                    c.Text(FitWeightedText(c, entry.body, textWidth, 11, WidgetTextWeight::Normal),
-                           {left, y + 40, textWidth, 15}, 11, 0xffffff, .62f * alpha);
-            }
         }
         c.PopClip();
         DrawHistoryScroll(viewport, w, limit, unreadScroll, alpha);
@@ -3692,13 +3680,6 @@ struct IslandWindow::Impl {
         return expanded && page == IslandPage::Unread && hit >= UnreadRowHit &&
                static_cast<std::size_t>(hit - UnreadRowHit) < unreadActions.size();
     }
-    void ToggleCapsule() {
-        const bool opening = !expanded;
-        // 瞬时通知会直接展开为通知详情，不算真正展开，不切换页面。
-        const bool toNotice = opening && notice && notice->transient && !notice->activate && !notificationDetail;
-        if (opening && !toNotice && UnreadTotal()) SetPage(IslandPage::Unread);
-        Expand(opening);
-    }
     void Click(int hit) {
         if(hit==VinylAreaHit)return;
         if(hit==299){
@@ -3810,7 +3791,7 @@ struct IslandWindow::Impl {
             if(choice==W::Files){FileMenu();return;}
             // Readouts share the capsule's normal expand action. Opening a
             // settings manager requires the explicit context-menu command.
-            ToggleCapsule();
+            Expand(!expanded);
             return;
         }
         if (hit == 400) {
@@ -3845,7 +3826,7 @@ struct IslandWindow::Impl {
             }
             return;
         }
-        if (hit == 0) { ToggleCapsule(); return; }
+        if (hit == 0) { Expand(!expanded); return; }
         if (!act || !MediaEnabled(hit)) return;
         using dynamic_island::Action;
         switch (hit) {
@@ -4329,7 +4310,7 @@ void IslandWindow::SetUnreadSource(std::shared_ptr<const std::vector<IslandHisto
         impl_->hoverHit = -1;
         if (!impl_->unread || impl_->unread->empty()) { impl_->SetPage(IslandPage::Music); return; }
     }
-    // The collapsed capsule carries the unread dot, so repaint even when closed.
+    // 收起状态的胶囊也会显示未读红点，没有展开时同样需要重绘。
     if (impl_->hwnd && impl_->visible && !impl_->animating) impl_->Place();
 }
 void IslandWindow::SetWeather(dynamic_island::Weather value) {

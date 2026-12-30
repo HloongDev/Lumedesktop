@@ -507,6 +507,12 @@ if(BUILD_TESTING)
   lume_enable_native_warnings(lume-island-anchor-test)
   add_test(NAME lume-island-anchor-test COMMAND lume-island-anchor-test)
   set_tests_properties(lume-island-anchor-test PROPERTIES TIMEOUT 25 LABELS "isolated;dynamic-island" RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+  add_executable(lume-island-unread-messages-test tests/unit/island_unread_messages_test.cpp
+    apps/shell/island_unread_messages.cpp)
+  target_include_directories(lume-island-unread-messages-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  lume_enable_native_warnings(lume-island-unread-messages-test)
+  add_test(NAME lume-island-unread-messages COMMAND lume-island-unread-messages-test)
+  set_tests_properties(lume-island-unread-messages PROPERTIES TIMEOUT 15 LABELS "isolated;dynamic-island")
   add_executable(lume-remake-materials-test tests/unit/remake_material_settings_test.cpp
     apps/settings-shell/material/material_page.cpp apps/settings-shell/ui/settings_rows.cpp
     apps/settings-shell/ui/settings_canvas.cpp apps/settings-shell/ui/choice_menu.cpp)

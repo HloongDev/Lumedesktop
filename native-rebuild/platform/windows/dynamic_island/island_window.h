@@ -188,7 +188,7 @@ public:
     void SetHistorySource(std::shared_ptr<const std::vector<IslandHistoryEntry>>,
                           std::function<bool(std::uint64_t)> openEntry = {},
                           std::function<void(std::uint64_t)> deleteEntry = {});
-    // Unread messages are independent from reminder history and its 20-row cap.
+    // 未读列表独立于提醒历史，不受历史 20 条上限限制。
     void SetUnreadSource(std::shared_ptr<const std::vector<IslandHistoryEntry>>,
                          std::function<bool(std::uint64_t)> openEntry = {},
                          std::function<void()> clearEntries = {});
