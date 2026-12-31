@@ -584,11 +584,17 @@ bool ActivateProgram(const std::string& executable, bool animateActivation, Acti
         group.push_back(entry.frame);
         return true;
     }), hiddenFrames.end());
-    // Once an existing program has been identified, a delayed restore or
-    // foreground refusal must not fall through to launching another copy.
+    // A folder pin can open the directory if activating its Explorer window
+    // fails. A slow or unresponsive application still consumes its click.
+    const auto isFolderPin = [&] {
+        if (scope != MatchScope::Pin) return false;
+        const auto attributes = GetFileAttributesW(path.c_str());
+        return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+    };
     if (mine.size() == 1) {
-        ActivateWindow(reinterpret_cast<std::uint64_t>(mine.front()), animateActivation, click);
-        return true;
+        const auto window = mine.front();
+        return ActivateWindow(reinterpret_cast<std::uint64_t>(window), animateActivation, click) ||
+               click.foreground == window || !isFolderPin();
     }
     const HWND owner = GetAncestor(click.foreground, GA_ROOTOWNER);
     const auto deadline = animateActivation ? GetTickCount64() + 80 : 0;
@@ -619,8 +625,7 @@ bool ActivateProgram(const std::string& executable, bool animateActivation, Acti
         if (restoring && !ShowSibling(*it, SW_SHOWNOACTIVATE, deadline)) continue;
         SetWindowPos(*it, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
-    BringForward(group.front(), animateActivation);
-    return true;
+    return BringForward(group.front(), animateActivation) || !isFolderPin();
 }
 
 bool CloseProgram(const std::string& executable, const std::string& appId, MatchScope scope) {
