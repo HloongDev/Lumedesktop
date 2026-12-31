@@ -77,6 +77,17 @@ if(MINGW)
 endif()
 lume_enable_native_warnings(LumeIconHost)
 
+if(BUILD_TESTING)
+  add_executable(lume-shell-open-test tests/unit/shell_open_test.cpp)
+  target_include_directories(lume-shell-open-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_features(lume-shell-open-test PRIVATE cxx_std_17)
+  target_compile_definitions(lume-shell-open-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_link_libraries(lume-shell-open-test PRIVATE ole32 shell32 uuid)
+  lume_enable_native_warnings(lume-shell-open-test)
+  add_test(NAME lume-shell-open COMMAND lume-shell-open-test)
+  set_tests_properties(lume-shell-open PROPERTIES TIMEOUT 10 LABELS "isolated;organizer;dock")
+endif()
+
 # File shelf: shell drag/drop, animated arrangement, and isolated icon loading.
 add_library(lume-file-shelf STATIC
   platform/windows/organizer/organizer_motion.cpp

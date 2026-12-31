@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -71,18 +70,6 @@ bool OpenInProcess(const std::wstring& target,const std::wstring& reason) {
         }).detach();
         return true;
     } catch(...) { return false; }
-}
-std::wstring QuoteArgument(std::wstring_view value) {
-    std::wstring result=L"\"";
-    std::size_t slashes=0;
-    for(const auto character:value) {
-        if(character==L'\\') { ++slashes; continue; }
-        if(character==L'"') result.append(slashes*2+1,L'\\');
-        else result.append(slashes,L'\\');
-        result.push_back(character);slashes=0;
-    }
-    result.append(slashes*2,L'\\');result.push_back(L'"');
-    return result;
 }
 class ShellContextMenuHost {
 public:
@@ -217,7 +204,7 @@ private:
         STARTUPINFOEXW startup{};startup.StartupInfo.cb=sizeof(startup);
         startup.StartupInfo.dwFlags=STARTF_USESHOWWINDOW;startup.StartupInfo.wShowWindow=SW_HIDE;
         startup.lpAttributeList=attributes;
-        std::wstring command=QuoteArgument(host)+L" --context-menu-server";
+        std::wstring command=QuoteWindowsArgument(host)+L" --context-menu-server";
         for(const auto handle:inherited)command+=L" "+std::to_wstring(reinterpret_cast<std::uintptr_t>(handle));
         PROCESS_INFORMATION created{};
         const bool started=CreateProcessW(host.c_str(),command.data(),nullptr,nullptr,TRUE,
@@ -265,7 +252,7 @@ bool OpenOrganizerTarget(const std::wstring& target) {
         return OpenInProcess(target,L"LumeIconHost.exe missing, error "+std::to_wstring(GetLastError()));
     STARTUPINFOW startup{};startup.cb=sizeof(startup);
     startup.dwFlags=STARTF_USESHOWWINDOW;startup.wShowWindow=SW_HIDE;
-    auto command=QuoteArgument(host)+L" --open "+QuoteArgument(target);
+    auto command=QuoteWindowsArgument(host)+L" --open "+QuoteWindowsArgument(target);
     PROCESS_INFORMATION process{};
     const auto created=CreateProcessW(host.c_str(),command.data(),nullptr,nullptr,FALSE,
         CREATE_NO_WINDOW|CREATE_SUSPENDED,nullptr,nullptr,
@@ -292,12 +279,12 @@ bool ShowOrganizerShellContextMenuOneShot(HWND owner,POINT screenPoint,
     if(!IsWindow(owner)||paths.empty()||paths.size()>organizer_icon_ipc::MaxShellContextPaths)return false;
     const auto host=DefaultHost();
     if(host.empty()||GetFileAttributesW(host.c_str())==INVALID_FILE_ATTRIBUTES)return false;
-    std::wstring command=QuoteArgument(host)+L" --context-menu "+
+    std::wstring command=QuoteWindowsArgument(host)+L" --context-menu "+
         std::to_wstring(reinterpret_cast<std::uintptr_t>(owner))+L" "+
         std::to_wstring(screenPoint.x)+L" "+std::to_wstring(screenPoint.y);
     for(const auto& path:paths){
         if(path.empty()||path.size()>=organizer_icon_ipc::MaxPath||path.find(L'\0')!=std::wstring::npos)return false;
-        command.push_back(L' ');command+=QuoteArgument(path);
+        command.push_back(L' ');command+=QuoteWindowsArgument(path);
         if(command.size()>=32760)return false;
     }
     STARTUPINFOW startup{};startup.cb=sizeof(startup);

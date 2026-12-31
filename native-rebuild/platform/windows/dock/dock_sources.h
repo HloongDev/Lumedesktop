@@ -31,7 +31,8 @@ struct Activation {
 // even if the identity is empty and another profile shares its executable.
 enum class MatchScope { Pin, Running };
 // Toggle the visible group, leaving previously minimized windows alone.
-// False permits launch; a matched but slow window consumes the request.
+// False permits launch. A matched but slow application consumes the request,
+// while a folder pin can reopen its directory if activation fails.
 bool ActivateProgram(const std::string& executable, bool animateActivation = false, Activation click = {},
                      const std::string& appId = {}, MatchScope scope = MatchScope::Pin);
 bool CloseProgram(const std::string& executable, const std::string& appId = {}, MatchScope scope = MatchScope::Running);
