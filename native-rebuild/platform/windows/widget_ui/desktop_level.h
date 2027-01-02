@@ -620,6 +620,12 @@ private:
         if (message == PolicyMessage || (message == WM_TIMER && w == PolicyTimer)) {
             self->policyPending_=false;
             window_layer::Refresh();
+            // Show Desktop can raise WorkerW without EVENT_SYSTEM_FOREGROUND.
+            // Reuse the policy sample to start the normal desktop restack timer
+            // once, without enumerating desktop hosts on ordinary app ticks.
+            const HWND foreground = window_layer::context.foreground;
+            if (!foregroundDesktop && window_layer::ShellDesktop(foreground))
+                ForegroundChanged(foreground);
             if(self->slowPolicy_!=window_layer::balancedPolicyIdle) {
                 self->slowPolicy_=window_layer::balancedPolicyIdle;
                 SetTimer(window,PolicyTimer,self->slowPolicy_ ? 1500 : 250,nullptr);
