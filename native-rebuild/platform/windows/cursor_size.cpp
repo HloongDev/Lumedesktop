@@ -69,7 +69,7 @@ bool ApplyCursorSize(const std::vector<CursorSizeMapping>& mappings, unsigned si
             if (mapping.normalize && !mapping.file.empty()) {
                 // If Windows cannot decode the artwork, retain the original
                 // loaded handle (including its animation) rather than flatten it.
-                if (auto fitted = artwork::Fit(mapping.file, cursor, static_cast<int>(size))) {
+                if (auto fitted = artwork::Fit(mapping.file, cursor, static_cast<int>(size), mapping.role == L"Arrow")) {
                     DestroyCursor(cursor);
                     cursors.back().cursor = fitted;
                 }

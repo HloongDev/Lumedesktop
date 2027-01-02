@@ -98,7 +98,6 @@ struct TaskPatch {
     std::optional<int> quadrant;
 };
 struct Scope {
-    std::string accountKey;
     std::uint64_t generation = 0;
 };
 enum class CommandType {
@@ -116,7 +115,6 @@ struct Command {
 };
 enum class Error {
     None,
-    InvalidAccount,
     StaleScope,
     NotLoaded,
     ReadOnly,

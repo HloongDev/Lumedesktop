@@ -10,6 +10,7 @@
 
 namespace lume::platform::windows {
 namespace start_menu { struct SystemActions; }
+namespace control_center { enum class NetworkLink; }
 struct WidgetBitmap;
 class MenuBarRuntime final {
 public:
@@ -32,6 +33,11 @@ public:
         start_menu::SystemActions* isolatedActions = nullptr;
         std::function<bool()> launchpadAvailable;
         std::function<bool(HMONITOR)> openLaunchpad;
+        std::function<control_center::NetworkLink()> networkLink;
+        // Use the shell's anchored panel when present, otherwise Windows' overflow.
+        std::function<void(HWND, RECT)> trayHandler;
+        // Posted to the owner so disabling the bar cannot destroy the active menu's window.
+        UINT closeMenuBarCommand = 0;
     };
     struct Diagnostics {
         std::size_t bars = 0, registeredAppBars = 0;
@@ -66,6 +72,7 @@ public:
     void SetLanguage(std::string_view);
     void SetWallpaperHandler(std::function<void(HWND, RECT)>);
     void SetWidgetHandler(std::function<void(HWND, RECT)>);
+    void SetTrayHandler(std::function<void(HWND, RECT)>);
     void SetLaunchpadHandler(std::function<bool()> available, std::function<bool(HMONITOR)> open);
     void Shutdown();
     bool Running() const;

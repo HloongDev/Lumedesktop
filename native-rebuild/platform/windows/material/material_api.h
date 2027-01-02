@@ -2,6 +2,8 @@
 #include <windows.h>
 #include <stdint.h>
 #include <stddef.h>
+// wParam=1 when the frosted fallback changes, including a failed manual retry.
+// Read the current status from the owner rather than caching an old notification.
 inline constexpr UINT LumeMaterialStatusChangedMessage=WM_APP+0x5a0;
 // The ordinary launchpad glass has replaced the outgoing fullscreen canvas.
 inline constexpr UINT LumeLaunchpadPanelReadyMessage=WM_APP+0x5a1;
@@ -109,6 +111,9 @@ using LumeMaterialAttachFn=LumeMaterialHandle (__cdecl*)(const LumeMaterialParam
 using LumeMaterialUpdateFn=int (__cdecl*)(LumeMaterialHandle,const LumeMaterialParameters*);
 using LumeMaterialDetachFn=void (__cdecl*)(LumeMaterialHandle);
 using LumeMaterialInspectFn=int (__cdecl*)(LumeMaterialHandle,LumeMaterialStatus*);
+// Optional export. Returns 1 only for the owner's current liquid selection
+// that fell back to frost. retry=1 starts one fresh attempt for that selection.
+using LumeMaterialFrostFallbackFn=int (__cdecl*)(HWND owner,int retry);
 using LumeMaterialStatisticsFn=int (__cdecl*)(LumeMaterialStatisticsData*);
 // Optional export. The path is copied during this call. A null path returns
 // this monitor to the Windows wallpaper; a null monitor resets all monitors.

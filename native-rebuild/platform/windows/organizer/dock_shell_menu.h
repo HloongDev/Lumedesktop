@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/windows/material/liquid_support.h"
 #include <windows.h>
 #include <cstdint>
 
@@ -35,6 +36,10 @@ inline constexpr bool ValidDockShellMenuOptions(DockShellMenuOptions options) {
 inline bool AppendDockShellMenu(HMENU root,DockShellMenuOptions options,UINT commandBase) {
     using A=DockShellMenuAction;
     if(!ValidDockShellMenuOptions(options))return false;
+    if(!SupportsLiquidGlass() && (options.actions & DockShellMenuBit(A::Liquid))) {
+        options.actions = (options.actions & ~DockShellMenuBit(A::Liquid)) | DockShellMenuBit(A::Frosted);
+        if(options.material == A::Liquid) options.material = A::Frosted;
+    }
     const auto menu=CreatePopupMenu();
     if(!menu)return false;
     const auto text=[&](const wchar_t* simplified,const wchar_t* traditional,const wchar_t* english){

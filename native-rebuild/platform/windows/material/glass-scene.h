@@ -52,6 +52,7 @@ class GlassScene {
   int left = 0, top = 0, width = 1, height = 1;
   std::vector<Source> previousSources;
   RECT previousLens{};
+  HWND directDesktop = nullptr;
   bool pendingScene = false;
   bool presentable = false;
   bool capturing = false;
@@ -95,11 +96,15 @@ class GlassScene {
     return result;
   }
 
-  std::vector<Source> SourcesBelow(HWND owner, HWND surface, const RECT& lens) {
+  std::vector<Source> SourcesBelow(HWND owner, HWND surface, const RECT& lens, bool allowProjection) {
     std::vector<Source> sources;
     std::vector<HWND> lowerGlassOwners;
     const HWND desktopHost = FindDesktopHost();
     const HWND desktopIconView = FindDesktopIconView(desktopHost);
+    // A projection already includes the wallpaper. Once direct WGC works,
+    // keep the original Z walk, including any separate wallpaper windows.
+    if (directDesktop != desktopHost) directDesktop = nullptr;
+    const bool probeDesktop = allowProjection && desktopIconView && desktopHost != directDesktop;
     // Opening a nearby stream allocates full-window WGC buffers, even if none
     // of its pixels are sampled. Only capture the lens and its optical margin.
     std::vector<RECT> uncovered = {lens};
@@ -108,7 +113,9 @@ class GlassScene {
       // Add Explorer's desktop layers explicitly below. Their child view is
       // not part of the top-level Z-order walk, and treating the parent as a
       // normal opaque window can hide the icon layer from the lens.
-      if (isDesktopHost) continue;
+      // On split desktops the wallpaper WorkerW or Progman behind the icon
+      // host is not an opaque application. Both belong to the desktop layer.
+      if (isDesktopHost || (probeDesktop && lume::IsDesktopHost(hwnd))) continue;
       if (hwnd == surface || !IsWindow(hwnd) || IsIconic(hwnd) ||
           (!IsWindowVisible(hwnd) && !isDesktopHost)) continue;
       const bool glassOwner = GetPropW(hwnd, lume::window_ids::GlassOwnerProp) != nullptr;
@@ -191,13 +198,16 @@ class GlassScene {
     return sources;
   }
 
-  Layer* OpenLayer(HWND hwnd) {
+  Layer* OpenLayer(HWND hwnd, bool allowProjection) {
     auto found = layers.find(hwnd);
-    if (found != layers.end()) return found->second.get();
+    if (found != layers.end()) {
+      if (allowProjection || !found->second->capture->liquidOnly) return found->second.get();
+      layers.erase(found);
+    }
     const auto now = GetTickCount64();
     if (retryAfter[hwnd] > now || !graphics) return nullptr;
     ULONGLONG nextRetry = 0;
-    auto capture = g_glassCaptureRegistry.AcquireCapture(hwnd, graphics, &nextRetry);
+    auto capture = g_glassCaptureRegistry.AcquireCapture(hwnd, graphics, &nextRetry, allowProjection);
     if (!capture || capture->failed) {
       if (capture) nextRetry = (std::max)(nextRetry, capture->retryAfter.load(std::memory_order_acquire));
       if (nextRetry <= now) nextRetry = now + 1000;
@@ -244,6 +254,7 @@ public:
   void EndCapture() {
     if (!capturing) return;
     capturing = false;
+    directDesktop = nullptr;
     layers.clear();
     feedSubscriptions.clear();
     previousSources.clear();
@@ -254,19 +265,134 @@ public:
     g_glassCaptureRegistry.EndCapture(graphics);
   }
 
+  // Copy only this monitor before filtering. A raised desktop can include
+  // Explorer icons in its composition; keep a coarse colour field there,
+  // never a full-resolution copy of the icon list in the wallpaper cache.
+  ComPtr<ID3D11ShaderResourceView> CopyStill(ID3D11Texture2D* source, const D3D11_BOX& crop, bool icons) {
+    auto* device = graphics->device.Get();
+    auto* context = graphics->context.Get();
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = crop.right - crop.left;
+    desc.Height = crop.bottom - crop.top;
+    desc.SampleDesc.Count = desc.ArraySize = desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const UINT limit = icons ? 256 : 1280;
+    while ((std::max)(desc.Width, desc.Height) >> (desc.MipLevels - 1) > limit) ++desc.MipLevels;
+    if (desc.MipLevels > 1) {
+      desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
+      desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    }
+    ComPtr<ID3D11Texture2D> tile;
+    ComPtr<ID3D11ShaderResourceView> view;
+    winrt::check_hresult(device->CreateTexture2D(&desc, nullptr, &tile));
+    context->CopySubresourceRegion(tile.Get(), 0, 0, 0, 0, source, 0, &crop);
+    winrt::check_hresult(device->CreateShaderResourceView(tile.Get(), nullptr, &view));
+    if (desc.MipLevels == 1) return view;
+    context->GenerateMips(view.Get());
+    const UINT level = desc.MipLevels - 1;
+    desc.Width = (std::max)(1u, desc.Width >> level);
+    desc.Height = (std::max)(1u, desc.Height >> level);
+    desc.MipLevels = 1;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    desc.MiscFlags = 0;
+    ComPtr<ID3D11Texture2D> still;
+    winrt::check_hresult(device->CreateTexture2D(&desc, nullptr, &still));
+    context->CopySubresourceRegion(still.Get(), 0, 0, 0, 0, tile.Get(), level, nullptr);
+    winrt::check_hresult(device->CreateShaderResourceView(still.Get(), nullptr, view.ReleaseAndGetAddressOf()));
+    return view;
+  }
+
+  // A child player has no wallpaper file for IDesktopWallpaper to return.
+  // Borrow the Explorer stream only until one monitor-local copy is made.
+  // No monitor capture, app-window walk, permission prompt or frame listener
+  // lives on the frosted pane. A failed acquisition uses the file path below.
+  ComPtr<ID3D11ShaderResourceView> PlayerStill(const RECT& monitor, lume_glass::WallpaperLayer& layer,
+                                              bool& pending) noexcept {
+    layer = lume_glass::FindWallpaperLayer(FindDesktopHost(), monitor);
+    if (!layer) return {};
+    const auto icons = FindWindowExW(layer.host, nullptr, L"SHELLDLL_DefView", nullptr);
+    const bool iconList = icons && IsWindowVisible(FindWindowExW(icons, nullptr, L"SysListView32", nullptr));
+    try {
+      CheckCaptureSupport();
+      lume_glass::RequireMaterialCaptureAccess(true);
+      auto& registry = g_glassCaptureRegistry;
+      registry.BeginCapture(graphics);
+      struct Release {
+        const std::shared_ptr<Graphics>& graphics;
+        HWND host;
+        ~Release() { g_glassCaptureRegistry.EndCapture(graphics, host); }
+      } release{graphics, layer.host};
+      const auto capture = registry.AcquireCapture(layer.host, graphics, nullptr,
+          lume_glass::WallpaperStillProjection(MaterialWindowsBuild()));
+      if (!capture || capture->failed || !capture->explorerDesktopHost) return {};
+      const auto notification = capture->notifications->Subscribe(wake);
+      const auto deadline = GetTickCount64() + 350;
+      do {
+        registry.Update(capture, graphics);
+        if (capture->failed) return {};
+        {
+          std::lock_guard lock(graphics->contextMutex);
+          if (capture->view) {
+            ComPtr<ID3D11Resource> resource;
+            capture->view->GetResource(&resource);
+            ComPtr<ID3D11Texture2D> source;
+            if (FAILED(resource.As(&source))) return {};
+            D3D11_TEXTURE2D_DESC desc{};
+            source->GetDesc(&desc);
+            if (desc.Width != UINT(layer.bounds.right - layer.bounds.left) ||
+                desc.Height != UINT(layer.bounds.bottom - layer.bounds.top)) {
+              pending = true;
+              return {};
+            }
+            desc.Width = monitor.right - monitor.left;
+            desc.Height = monitor.bottom - monitor.top;
+            const UINT x = monitor.left - layer.bounds.left, y = monitor.top - layer.bounds.top;
+            const D3D11_BOX crop{x, y, 0, x + desc.Width, y + desc.Height, 1};
+            if (SampleTexturePixel(graphics->device.Get(), graphics->context.Get(), source.Get(),
+                                   x + desc.Width / 2, y + desc.Height / 2) >> 24) {
+              return CopyStill(source.Get(), crop, iconList);
+            }
+          }
+        }
+        lume::material::DispatchQueued(lume::window_ids::GlassRestackMessage);
+        WaitForSingleObject(wake->Handle(), 16);
+      } while (GetTickCount64() < deadline);
+      pending = true;
+    } catch (const lume_glass::CaptureCompatibilityFailure& error) {
+      LogNative("WallpaperPlayerUnavailable", error.error);
+    } catch (...) { LogNative("WallpaperPlayerUnavailable", winrt::to_hresult()); }
+    return {};
+  }
+
   // Decode and upload outside the shared immediate-context lock. Only the
   // region visible through the lens is copied into its normal mipmapped scene.
-  void PrepareWallpaper(const std::vector<RECT>& monitors, RECT desktop, bool fadeLaunchpad) {
+  void PrepareWallpaper(const std::vector<RECT>& monitors, RECT desktop, bool fadeLaunchpad, bool liquid,
+                        bool external = false) {
     auto& cache = graphics->wallpapers;
     if (monitors.size() == wallpapers.size() &&
         std::equal(monitors.begin(), monitors.end(), wallpapers.begin(),
-            [&](const RECT& monitor, const WallpaperTile& tile) { return cache.Current(tile.frame, monitor, desktop); }))
+            [&](const RECT& monitor, const WallpaperTile& tile) {
+              return cache.Current(tile.frame, monitor, desktop, external, FindDesktopHost);
+            }))
       return;
     // Keep the previous leases until the new set is complete. The cache holds
     // weak references, so crossing a seam need not reload the common side.
     std::vector<WallpaperTile> next;
     for (const auto& monitor : monitors) {
-      auto frame = cache.Acquire(graphics->device.Get(), monitor, desktop);
+      auto frame = cache.Acquire(graphics->device.Get(), monitor, desktop, external,
+          [&](auto& layer, bool& pending) {
+            auto still = PlayerStill(monitor, layer, pending);
+            if (still) {
+              const auto current = lume_glass::FindWallpaperLayer(FindDesktopHost(), monitor);
+              if (layer.host != current.host || layer.player != current.player ||
+                  !EqualRect(&layer.bounds, &current.bounds)) {
+                pending = true;
+                still.Reset();
+              } else LogNative("WallpaperPlayerStill");
+            }
+            return still;
+          });
       if (!frame) winrt::throw_hresult(E_FAIL);
       WallpaperTile tile{monitor, std::move(frame)};
       if (fadeLaunchpad && tile.frame->FadeProgress() < 1.f) {
@@ -279,7 +405,7 @@ public:
     }
     wallpapers.swap(next);
     pendingScene = true;
-    LogNative("WallpaperFrost");
+    LogNative(liquid ? "WallpaperLiquid" : "WallpaperFrost");
   }
 
   bool RenderWallpaper(const RECT& lens, ID3D11Device* device, ID3D11DeviceContext* context, bool animate) {
@@ -318,10 +444,14 @@ public:
     } catch (const winrt::hresult_error& error) { LogNative("SceneInit", error.code()); return false; }
   }
 
+  // A preview needs a new screen-space crop but is not proof of live pixels.
+  enum class RenderResult { Unchanged, Preview, Live };
+
   template<class BindPipeline>
-  bool Render(HWND owner, HWND surface, const RECT& lens, ID3D11Device* device, ID3D11DeviceContext* context,
-      std::unique_lock<lume::material::ContextMutex>& contextLock,BindPipeline&& bindPipeline) {
-    const auto visible = SourcesBelow(owner, surface, lens);
+  RenderResult Render(HWND owner, HWND surface, const RECT& lens, ID3D11Device* device, ID3D11DeviceContext* context,
+      std::unique_lock<lume::material::ContextMutex>& contextLock, BindPipeline&& bindPipeline,
+      lume_glass::LiquidCapturePolicy policy) {
+    const auto visible = SourcesBelow(owner, surface, lens, policy.allowDesktopProjection);
     const unsigned beforeFrames = captureFrames;
     bool changed = pendingScene || !texture || !EqualRect(&lens, &previousLens) || visible.size() != previousSources.size();
     if (!changed) {
@@ -349,7 +479,7 @@ public:
     try {
       for(const auto& source:visible) {
         if(source.nativeSurface)continue;
-        if(auto* layer=OpenLayer(source.window)) {
+        if(auto* layer=OpenLayer(source.window, policy.allowDesktopProjection && source.desktopHost)) {
           layer->lastUsed=GetTickCount64();
           g_glassCaptureRegistry.Update(layer->capture,graphics);
         }
@@ -377,7 +507,10 @@ public:
       if (!UpdateLayer(layer)) { layers.erase(source.window); continue; }
       if (source.needed && layer->capture && layer->capture->view) {
         ++readyCount;
-        if (source.desktopHost) desktopReady = true;
+        if (source.desktopHost) {
+          desktopReady = true;
+          if (policy.allowDesktopProjection) directDesktop = layer->capture->liquidOnly ? nullptr : source.window;
+        }
         if (source.desktopIconView) ++desktopIconReady;
       }
       else if (source.needed && GetTickCount64() - layer->openedAt < 250) waitingForFirstFrame = true;
@@ -399,7 +532,7 @@ public:
     if (!readyCount || (needsDesktop && !desktopReady)) {
       const auto now = GetTickCount64();
       if (!missingSince) missingSince = now;
-      if (now - missingSince >= 1250)
+      if (now - missingSince >= lume_glass::MissingFrameTimeout(policy.fastStartupPreview, presentable))
         throw lume_glass::CaptureCompatibilityFailure{HRESULT_FROM_WIN32(ERROR_TIMEOUT)};
       waitingForFirstFrame = true;
     } else missingSince = 0;
@@ -410,13 +543,21 @@ public:
     if (waitingForFirstFrame) {
       pendingScene = true;
       ++deferredScenes;
-      return false;
+      // At rest the retained image is valid. Once the lens moves, translating
+      // it with PresentationBounds would drag the old patch of desktop along.
+      // Use only layers at the new location over the current wallpaper crop.
+      if (policy.fastStartupPreview && presentable && !EqualRect(&lens, &previousLens)) {
+        previousSources = visible;
+        return RenderResult::Preview;
+      }
+      return RenderResult::Unchanged;
     }
     pendingScene = false;
-    if (!changed && captureFrames == beforeFrames && readyCount == beforeReady) return false;
+    if (!changed && captureFrames == beforeFrames && readyCount == beforeReady) return RenderResult::Unchanged;
     previousSources = visible;
     wallpapers.clear();
-    return Compose(lens, device, context);
+    Compose(lens, device, context);
+    return RenderResult::Live;
   }
 
 private:

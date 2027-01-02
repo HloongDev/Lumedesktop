@@ -90,6 +90,7 @@ public:
     // when persisting settings; Bounds() remains the actual layout/hit bounds.
     widget::Preferences PreferredBounds()const;
     WidgetMaterialState MaterialState()const;
+    static constexpr float ResizeBorder=8.f; // DIP, shared with custom hit surfaces.
     static constexpr UINT UpdateMessage=WM_APP+0x620;
 private:
     struct State;

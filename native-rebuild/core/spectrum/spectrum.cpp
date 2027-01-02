@@ -40,7 +40,7 @@ int ScalePercent(const widget::Preferences& window){
 }
 widget::Preferences Scaled(widget::Preferences window,int percent){
     percent=std::clamp(percent,MinScale,MaxScale);
-    return widget::Scaled(std::move(window),percent,WindowLimits.defaultWidth,WindowLimits.defaultHeight,WindowLimits);
+    return widget::Scaled(WithoutMaterial(window),percent,WindowLimits.defaultWidth,WindowLimits.defaultHeight,WindowLimits);
 }
 bool DecodePreferences(const std::string& text,Preferences& out){
     if(text.empty()||text.size()>8192)return false;
@@ -59,11 +59,11 @@ bool DecodePreferences(const std::string& text,Preferences& out){
         // choice, so it opens on the new default 样式一 and keeps its blocks settings.
         // "waves" (样式三) came later still and is optional; a file without it
         // reads the default.
-        const bool hasMaterial=value.is_object()&&value.contains("version");
+        const bool versioned=value.is_object()&&value.contains("version");
         if(!value.is_object()||value.size()<3||value.size()>6||
-            (hasMaterial&&(!value["version"].is_number_integer()||value["version"]!=2))||!value.contains("window")||
+            (versioned&&(!value["version"].is_number_integer()||value["version"]!=2))||!value.contains("window")||
             !value.contains("style")||!value["style"].is_string()||!value.contains("blocks")||
-            value.size()!=3u+hasMaterial+value.contains("pulse")+value.contains("waves")||
+            value.size()!=3u+versioned+value.contains("pulse")+value.contains("waves")||
             (value.contains("waves")&&!value.contains("pulse")))return false;
         const auto style=value["style"].get<std::string>();
         if(style=="pulse")p.style=Style::Pulse;else if(style=="blocks")p.style=Style::Blocks;
@@ -72,18 +72,14 @@ bool DecodePreferences(const std::string& text,Preferences& out){
         if(!ReadBar(value["blocks"],p.blocks,true)||(value.contains("pulse")&&!ReadBar(value["pulse"],p.pulse,false))||
            (value.contains("waves")&&!ReadBar(value["waves"],p.waves,false)))return false;
         if(!widget::Decode(value["window"].dump(),p.window,WindowLimits))return false;
-        // Older spectrum windows were always bare, regardless of the shared
-        // geometry record's material string. Preserve that appearance.
-        if(!hasMaterial){
-            p.window.transparent=true;p.window.frosted=p.window.acrylic=p.window.solid=false;
-        }else if(p.window.solid||p.window.acrylic)return false;
+        p.window=WithoutMaterial(p.window);
         out=std::move(p);return true;
     }catch(...){return false;}
 }
 bool EncodePreferences(const Preferences& p,std::string& out){
     std::string window;
-    if(p.window.solid||p.window.acrylic||!ValidBar(p.pulse)||!ValidBar(p.blocks)||!ValidBar(p.waves)||
-        !widget::Encode(p.window,window,WindowLimits))return false;
+    if(!ValidBar(p.pulse)||!ValidBar(p.blocks)||!ValidBar(p.waves)||
+        !widget::Encode(WithoutMaterial(p.window),window,WindowLimits))return false;
     out=std::string("{\"version\":2,\"style\":\"")+StyleName(p.style)+"\",\"pulse\":"+WriteBar(p.pulse,false)+
         ",\"blocks\":"+WriteBar(p.blocks,true)+",\"waves\":"+WriteBar(p.waves,false)+",\"window\":"+window+"}";
     return true;
@@ -182,7 +178,7 @@ constexpr float BassTilt=.6f;
 // First bin of each band plus one past the last band (count+1 entries).
 struct BandPlan {std::size_t count=0,bins=0;unsigned sampleRate=0;std::vector<std::size_t> edges;std::vector<float> weights;};
 const BandPlan& PlanBands(std::size_t count,unsigned sampleRate,std::size_t bins){
-    // Two bounded entries cover both halves of an odd stereo bar count.
+    // Keep two recent layouts for widgets with different widths on the same thread.
     thread_local std::array<BandPlan,2> cache;
     thread_local unsigned slot=0;
     for(const auto& plan:cache)if(!plan.edges.empty()&&plan.count==count&&plan.sampleRate==sampleRate&&plan.bins==bins)return plan;
@@ -218,54 +214,63 @@ std::vector<float> Bands(const std::vector<float>& magnitudes,unsigned sampleRat
     for(std::size_t b=0;b<count;++b){
         const auto first=std::min(edges[b],magnitudes.size()-1);
         const auto last=std::clamp(edges[b+1]?edges[b+1]-1:0,first,magnitudes.size()-1);
-        float sum=0;
-        for(std::size_t i=first;i<=last;++i)sum+=magnitudes[i];
-        // Music is quieter the higher it goes; weighting by frequency evens
-        // the bars out across the width (1 kHz reads as is).
-        out[b]=sum/static_cast<float>(last-first+1)*plan.weights[b];
+        // High bands contain many FFT bins. An arithmetic mean buries a
+        // narrow peak among the quiet bins; RMS keeps its energy visible.
+        float energy=0;
+        for(std::size_t i=first;i<=last;++i)energy+=magnitudes[i]*magnitudes[i];
+        out[b]=std::sqrt(energy/static_cast<float>(last-first+1))*plan.weights[b];
     }
     return out;
 }
 
 std::vector<float> StereoBands(const std::vector<float>& left,const std::vector<float>& right,
                                unsigned sampleRate,std::size_t count){
-    const std::size_t half=count/2;
-    auto out=Bands(left,sampleRate,half);
-    std::reverse(out.begin(),out.end());
-    const auto second=Bands(right,sampleRate,count-half);
-    out.insert(out.end(),second.begin(),second.end());
+    // Mix levels after analysis: a centred sound has one position and even
+    // opposite-polarity channels cannot cancel each other out.
+    if(left.empty())return Bands(right,sampleRate,count);
+    auto out=Bands(left,sampleRate,count);
+    if(right.empty())return out;
+    const auto other=Bands(right,sampleRate,count);
+    for(std::size_t i=0;i<count;++i)
+        out[i]=std::sqrt(.5f*(out[i]*out[i]+other[i]*other[i]));
     return out;
 }
 
 void Motion::Step(std::vector<float>& shown,const std::vector<float>& bands,float seconds){
     const auto n=bands.size();
-    if(peak_.size()!=n){
-        peak_.assign(n,0.f);fall_.assign(n,0.f);memory_.assign(n,0.f);previous_.assign(n,0.f);
+    if(envelope_.size()!=n){
+        envelope_.assign(n,0.f);shown.assign(n,0.f);
         sensitivity_=1;settling_=true;
-    }
-    shown.resize(n);
-    if(seconds<=0)return;
-    // cava's constants are per frame at 60 frames a second.
-    constexpr float NoiseReduction=.77f,FallStep=.028f,Headroom=1.1f;
-    const float frames=std::clamp(seconds*60,.25f,4.f);
-    const float gravity=std::max(1.f,1.54f/NoiseReduction),keep=std::pow(NoiseReduction,frames);
-    bool overshoot=false,silent=true;
+    }else shown.resize(n);
+    if(seconds<=0||!n)return;
+    const float dt=std::min(seconds,.1f);
+    const float attack=std::exp(-dt/.037f);
+    const float bass=std::exp(-dt/.104f),treble=std::exp(-dt/.094f);
+    const float stride=n>1?(treble-bass)/static_cast<float>(n-1):0.f;
+    // A loud onset after quiet input must not pin every bar to the ceiling
+    // while the slower automatic gain catches up.
+    const float peak=*std::max_element(bands.begin(),bands.end());
+    if(peak*sensitivity_>1.4f)sensitivity_=1.4f/peak;
+    bool overshoot=false;
     for(std::size_t i=0;i<n;++i){
-        if(bands[i]>0)silent=false;
-        float value=bands[i]*sensitivity_;
-        if(value<previous_[i]){
-            value=std::max(0.f,peak_[i]*(1-fall_[i]*fall_[i]*gravity));
-            fall_[i]+=FallStep*frames;
-        }else{peak_[i]=value;fall_[i]=0;}
-        previous_[i]=value;
-        value=memory_[i]*keep+value*(1-keep)/(1-NoiseReduction);
-        memory_[i]=value;
-        if(value>1)overshoot=true;
-        // Auto sensitivity aims at 1; drawn at 1.1 the bars reach the heights
-        // the reference shows at the same size, the loudest just touching the top.
-        shown[i]=std::clamp(value*Headroom,0.f,1.f);
+        // Emphasise local peaks without introducing energy in a silent band.
+        const float input=bands[i];
+        const float nearby=.5f*((i?bands[i-1]:input)+(i+1<n?bands[i+1]:input));
+        const float target=std::max(input*.75f,input+.24f*(input-nearby))*sensitivity_;
+        // Follow the actual level even during decay. Low notes have a
+        // slightly longer tail; high-frequency transients clear sooner.
+        const float keep=target>envelope_[i]?attack:bass+stride*static_cast<float>(i);
+        float& level=envelope_[i];
+        level=target+(level-target)*keep;
+        if(level<.00001f)level=0;
+        if(level>1)overshoot=true;
+        shown[i]=std::min(level,1.f);
     }
+    const float frames=dt*60;
     if(overshoot){sensitivity_*=std::pow(.98f,frames);settling_=false;}
-    else if(!silent){sensitivity_*=std::pow(1.001f,frames);if(settling_)sensitivity_*=std::pow(1.1f,frames);}
+    else if(peak>0){
+        const float growth=settling_?1.1f:1.001f;
+        sensitivity_=std::min(10000.f,sensitivity_*std::pow(growth,frames));
+    }
 }
 }

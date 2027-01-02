@@ -1,6 +1,7 @@
 #pragma once
 #include "capture_access.h"
 #include "capture_retry_policy.h"
+#include "desktop_projection.h"
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -35,6 +36,10 @@ public:
     WinDevice winDevice{nullptr};
     std::once_flag captureDevice;
     unsigned captureUsers = 0; // Protected by the registry mutex.
+    // A still-image player can have a visible HWND but supply just one
+    // frame. Allow one speculative restart per wallpaper until the new
+    // stream proves it's delivering more than its initial buffers.
+    std::atomic<HWND> stalledWallpaper{nullptr};
     lume::material::ContextMutex contextMutex;
     // Programs are identical for every glass on this device. One compiled copy
     // each: the display driver keeps several megabytes per shader object.
@@ -67,6 +72,12 @@ public:
     DWORD processId = 0;
     std::uint64_t graphicsDeviceIdentity = 0;
     bool explorerDesktopHost = false;
+    // Set before publication. A successful direct CreateForWindow makes this
+    // stream shareable with every mode; a projection stays liquid-only.
+    std::atomic<bool> liquidOnly{false};
+    std::atomic<bool> unsupportedDesktop{false};
+    std::unique_ptr<DesktopProjection> projection;
+    lume_glass::ProjectionFrameWatch projectionFrames; // operationMutex
     char targetClass[96]{};
     // The cleanup queue may outlive every glass using this graphics device.
     std::shared_ptr<Graphics> graphics;
@@ -190,8 +201,11 @@ private:
   ULONGLONG MarkFailed(const std::shared_ptr<Capture>& capture, std::string_view stage,
       HRESULT error) noexcept {
     const auto now = GetTickCount64();
+    // Let a lost projection reconnect inside the retained-scene grace
+    // period. Startup/permission failures still use their normal backoff.
+    auto retryAt = now + (stage == "DesktopLayoutChanged" || stage == "DesktopStreamStalled" ? 250 : 1000);
+    capture->retryAfter.store(retryAt, std::memory_order_relaxed);
     capture->failed.store(true, std::memory_order_release);
-    auto retryAt = now + 1000;
     try {
       std::lock_guard<std::mutex> lock(mutex_);
       const auto found = captures_.find(capture->hwnd);
@@ -265,7 +279,7 @@ public:
   }
 
   void BeginCapture(const std::shared_ptr<Graphics>& graphics) {
-    // Neither the WinRT bridge nor the WGC session cache is needed by frost.
+    // Static wallpaper files don't need a WinRT bridge.
     std::call_once(graphics->captureDevice, [&] {
       ComPtr<IDXGIDevice> dxgi;
       winrt::check_hresult(graphics->device.As(&dxgi));
@@ -277,11 +291,16 @@ public:
     ++graphics->captureUsers;
   }
 
-  void EndCapture(const std::shared_ptr<Graphics>& graphics) {
+  void EndCapture(const std::shared_ptr<Graphics>& graphics, HWND snapshot = nullptr) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (--graphics->captureUsers == 0 && graphics == graphics_) {
       captures_.clear();
       retryPolicy_.RemoveIf([](const auto&) { return true; });
+    } else if (snapshot && graphics == graphics_) {
+      // Don't leave a snapshot-only stream running while an unrelated liquid
+      // lens is open. Active liquid consumers have their own strong leases.
+      const auto it = captures_.find(snapshot);
+      if (it != captures_.end() && it->second.use_count() == 1) captures_.erase(it);
     }
   }
 
@@ -331,7 +350,7 @@ public:
   }
 
   std::shared_ptr<Capture> AcquireCapture(HWND hwnd, const std::shared_ptr<Graphics>& graphics,
-      ULONGLONG* retryAt = nullptr) {
+      ULONGLONG* retryAt, bool allowProjection) {
     // Cached sessions also need permission: Windows can revoke access while
     // their frames are retained for reuse by another material scene.
     lume_glass::RequireMaterialCaptureAccess();
@@ -349,6 +368,16 @@ public:
     if (!graphics_ || graphics_.get() != graphics.get()) return nullptr;
     retryPolicy_.ForgetOtherIdentities(identity);
     const auto now = GetTickCount64();
+    // A legacy request may have just learned this HWND is unsupported. It has
+    // not tried the compatible route, so don't inherit its cooldown.
+    if (allowProjection) {
+      const auto previous = captures_.find(hwnd);
+      if (previous != captures_.end() && previous->second->failed &&
+          previous->second->unsupportedDesktop && !previous->second->liquidOnly) {
+        retryPolicy_.ForgetIdentity(identity);
+        captures_.erase(previous);
+      }
+    }
     ULONGLONG policyRetryAt = 0;
     if (retryPolicy_.IsCoolingDown(identity, now, &policyRetryAt)) {
       if (retryAt) *retryAt = policyRetryAt;
@@ -360,16 +389,21 @@ public:
       if (existing->processId != processId || existing->graphicsDeviceIdentity != graphics->identity) {
         captures_.erase(found);
       } else if (!existing->failed) {
+        // Do not lend a compatibility stream to a legacy material.
+        if (existing->liquidOnly && !allowProjection) return nullptr;
         return existing;
       } else if (existing->retryAfter > now) {
         if (retryAt) *retryAt = existing->retryAfter.load(std::memory_order_acquire);
         return nullptr;
-      } else if (existing.use_count() > 1) {
+      } else if (existing.use_count() > 1 && !(allowProjection && existing->liquidOnly)) {
         // Other scenes may still be releasing this failed lease. Let them
         // retire it before opening another WGC session for the same identity.
         if (retryAt) *retryAt = now + 100;
         return nullptr;
       } else {
+        // A covered widget can hold a failed projection indefinitely without
+        // polling it. Replace the registry entry after cooldown; its last
+        // consumer will release the old lease through the retirement queue.
         captures_.erase(found);
       }
     }
@@ -391,6 +425,7 @@ public:
     capture->processId = processId;
     capture->graphicsDeviceIdentity = graphics->identity;
     capture->explorerDesktopHost = IsExplorerDesktopHost(hwnd, processId);
+    capture->liquidOnly = allowProjection && capture->explorerDesktopHost;
     capture->retryPending.store(retryPolicy_.FailureCount(identity) != 0, std::memory_order_relaxed);
     capture->graphics=graphics;
     wchar_t targetClass[96]{};GetClassNameW(hwnd,targetClass,96);
@@ -403,7 +438,15 @@ public:
     const char* stage = "CreateForWindow";
     try {
       auto interop = winrt::get_activation_factory<Item, IGraphicsCaptureItemInterop>();
-      winrt::check_hresult(interop->CreateForWindow(hwnd, winrt::guid_of<Item>(), winrt::put_abi(capture->item)));
+      auto result = interop->CreateForWindow(hwnd, winrt::guid_of<Item>(), winrt::put_abi(capture->item));
+      if (SUCCEEDED(result)) capture->liquidOnly = false;
+      if (capture->explorerDesktopHost && result == E_INVALIDARG) capture->unsupportedDesktop = true;
+      if (lume_glass::CanProjectDesktop(allowProjection, capture->explorerDesktopHost, result)) {
+        capture->projection = std::make_unique<DesktopProjection>();
+        result = capture->projection->Open(hwnd, capture->item, MaterialWindowsBuild() == 26100);
+        LogNative("DesktopProjection", result);
+      }
+      winrt::check_hresult(result);
       stage = "ItemSize";
       capture->size = capture->item.Size();
       if (capture->size.Width <= 0 || capture->size.Height <= 0) {
@@ -449,9 +492,25 @@ public:
     std::unique_lock operation(capture->operationMutex,std::try_to_lock);
     if (!operation.owns_lock() || capture->failed || !capture->pool) return false;
     capture->lastUsed = GetTickCount64();
+    if (capture->projection && !capture->projection->Valid()) {
+      MarkFailed(capture, "DesktopLayoutChanged", HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE));
+      return false;
+    }
     try {
       auto frame = capture->pool.TryGetNextFrame();
-      if (!frame) return false;
+      if (!frame) {
+        const HWND wallpaper = capture->projection ? capture->projection->WallpaperWindow() : nullptr;
+        if (capture->projection && capture->projectionFrames.Empty(GetTickCount64(),
+                lume_glass::ProjectionFrameWatch::ExpectFrames(capture->revision, wallpaper,
+                    graphics->stalledWallpaper.load()))) {
+          if (wallpaper) graphics->stalledWallpaper = wallpaper;
+          const HRESULT timeout = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+          MarkFailed(capture, "DesktopStreamStalled", timeout);
+          LogNative("DesktopStreamStalled", timeout);
+          capture->notifications->Notify();
+        }
+        return false;
+      }
       for (int i = 0; i < 8; ++i) {
         auto next = capture->pool.TryGetNextFrame();
         if (!next) break;
@@ -460,6 +519,11 @@ public:
       }
       const auto size = frame.ContentSize();
       if (size.Width <= 0 || size.Height <= 0) { frame.Close(); return false; }
+      if (capture->projection) {
+        capture->projectionFrames.Reset();
+        if (capture->revision + 1 == lume_glass::ProjectionFrameWatch::RecoveryFrames)
+          graphics->stalledWallpaper = nullptr;
+      }
       auto access = frame.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
       ComPtr<ID3D11Texture2D> captured;
       winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(captured.GetAddressOf())));

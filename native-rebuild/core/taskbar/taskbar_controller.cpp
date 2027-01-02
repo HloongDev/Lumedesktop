@@ -11,6 +11,13 @@ Controller::Controller(RecordStore& store, std::string path, ITaskbarPort& port)
 }
 Preferences Controller::Effective() const {
     auto value = record_.preferences;
+    // A failed replacement bar must not strand the user without Explorer.
+    // Use normal journal recovery, preserving both the saved hide preference
+    // and a Windows override that already took precedence over it.
+    if (segmentedRecovery_ && !yieldedAutoHide_ && WantsFullHiding(value, autoHideDemand_)) {
+        value.autoHideTaskbar = false;
+        return value;
+    }
     // Explorer's overflow can open independently of its hidden taskbar.
     const bool reveal = trayReveal_ && !WantsFullHiding(value, autoHideDemand_);
     if (autoHideDemand_ || reveal) {
@@ -54,8 +61,10 @@ bool Controller::Save(Record next) {
 bool Controller::Apply(Preferences preferences) {
     if (loaded_ == LoadState::Failed) return Fail(Error::Load);
     const auto previous = record_.preferences;
-    if (preferences.enabled != previous.enabled || preferences.autoHideTaskbar != previous.autoHideTaskbar ||
-        preferences.hideBehavior != previous.hideBehavior) observingAutoHide_ = yieldedAutoHide_ = false;
+    // Apply with the same settings is an explicit user request, unlike
+    // maintenance, a transparency edit or a retry of a failed operation.
+    const bool resume = yieldedAutoHide_ && error_ == Error::None && preferences == previous &&
+        preferences.enabled && preferences.autoHideTaskbar;
     if (preferences.enabled && preferences.transparentTaskbar &&
         (!previous.enabled || !previous.transparentTaskbar || preferences == previous))
         port_.ResetCoreFailure();
@@ -67,6 +76,8 @@ bool Controller::Apply(Preferences preferences) {
         auto next = record_; next.preferences = preferences;
         if (!Save(std::move(next))) return false;
     }
+    if (resume || preferences.enabled != previous.enabled || preferences.autoHideTaskbar != previous.autoHideTaskbar ||
+        preferences.hideBehavior != previous.hideBehavior) observingAutoHide_ = yieldedAutoHide_ = false;
     return Tick();
 }
 bool Controller::RestoreOwned() {
@@ -106,6 +117,16 @@ bool Controller::RestoreOwned() {
     port_.Release(); acquired_ = false; transparencyAcquired_ = false;
     return true;
 }
+Error Controller::ReadHidingState(bool& current, Appearance& owner, bool confirmOff) {
+    auto error = port_.ReadAutoHide(current, owner);
+    if (error != Error::None || current || !confirmOff) return error;
+    // A single false observation must not relinquish a live lease or retire
+    // the journal during shutdown. Never combine replies from different bars.
+    Appearance confirmed;
+    error = port_.ReadAutoHide(current, confirmed);
+    if (error != Error::None) return error;
+    return SameTarget(owner, confirmed) ? Error::None : Error::ReadAutoHide;
+}
 bool Controller::RestoreHiding() {
     hideApplied_ = false;
     observingAutoHide_ = yieldedAutoHide_ = false;
@@ -115,7 +136,8 @@ bool Controller::RestoreHiding() {
     if (!ApplyVisibility(false)) failure = error_;
     if (record_.ownsAutoHide) {
         bool current = false;
-        auto error = port_.ReadAutoHide(current);
+        Appearance owner;
+        auto error = ReadHidingState(current, owner, true);
         if (error == Error::None && current != record_.originalAutoHide)
             error = port_.SetAutoHide(record_.originalAutoHide);
         if (error == Error::None) {
@@ -130,29 +152,32 @@ bool Controller::ApplyHiding(const Preferences& preferences) {
     hideApplied_ = false;
     // With no hide request Windows is the owner, including when only transparency is enabled.
     if (!preferences.autoHideTaskbar) {
+        // Opening the overflow is not a request to resume a paused preference.
+        if (yieldedAutoHide_ && trayReveal_ && record_.preferences.autoHideTaskbar)
+            return ApplyVisibility(false);
         if (!RestoreHiding()) return false;
         hideApplied_ = true;
         return true;
     }
     bool current = false;
     Appearance owner;
-    auto error = port_.ReadAutoHide(current, owner);
+    auto error = ReadHidingState(current, owner, observingAutoHide_);
     if (error != Error::None) return Fail(error);
     if (owner.window && owner.process && owner.processCreated) {
         if (autoHideOwner_ && !SameTarget(*autoHideOwner_, owner))
             observingAutoHide_ = yieldedAutoHide_ = false;
         autoHideOwner_ = owner;
     }
-    if (yieldedAutoHide_) return true;
+    if (yieldedAutoHide_) return record_.hiddenTaskbars.empty() || ApplyVisibility(false);
     if (!current && observingAutoHide_) {
         // The OS/user changed a previously confirmed state. Do not fight it on every tick.
         if (record_.ownsAutoHide) {
             auto next = record_; next.ownsAutoHide = false;
             if (!Save(std::move(next))) return false;
         }
-        if (!RestoreHiding()) return false;
+        observingAutoHide_ = false;
         yieldedAutoHide_ = true;
-        return true;
+        return ApplyVisibility(false);
     }
     if (!current && !record_.ownsAutoHide) {
         auto next = record_; next.ownsAutoHide = true; next.originalAutoHide = current;
@@ -349,6 +374,7 @@ Status Controller::Snapshot() const {
     status.effectiveAutoHide = effective.enabled && effective.autoHideTaskbar && !yieldedAutoHide_;
     status.fullyHidden = status.effectiveAutoHide && effective.hideBehavior == HideBehavior::FullyHidden;
     status.autoHideDemand = autoHideDemand_;
+    status.autoHideOverridden = yieldedAutoHide_;
     return status;
 }
 }  // namespace lume::taskbar

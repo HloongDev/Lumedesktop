@@ -5,11 +5,13 @@
 
 namespace lume::platform::windows::start_menu {
 namespace {
-bool OpenTaskManager(HWND owner) {
+bool OpenSystemTool(HWND owner, Command command) {
+    const bool explorer = command == FileExplorer;
     wchar_t directory[MAX_PATH]{};
-    const auto length = GetSystemDirectoryW(directory, MAX_PATH);
+    const auto length = explorer ? GetSystemWindowsDirectoryW(directory, MAX_PATH)
+                                 : GetSystemDirectoryW(directory, MAX_PATH);
     if (!length || length >= MAX_PATH) return false;
-    const auto path = std::wstring(directory) + L"\\Taskmgr.exe";
+    const auto path = std::wstring(directory) + (explorer ? L"\\explorer.exe" : L"\\Taskmgr.exe");
     SHELLEXECUTEINFOW launch{sizeof(launch)};
     launch.fMask = SEE_MASK_FLAG_NO_UI;
     launch.hwnd = owner;
@@ -46,7 +48,8 @@ public:
         return MessageBoxW(owner, text, L"Lume", flags | MB_SETFOREGROUND);
     }
     bool Execute(HWND owner, Command command) override {
-        return command == TaskManager ? OpenTaskManager(owner) : RequestPower(command);
+        if (command == FileExplorer || command == TaskManager) return OpenSystemTool(owner, command);
+        return RequestPower(command);
     }
 };
 }

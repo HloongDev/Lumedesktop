@@ -87,7 +87,7 @@ struct Preferences {
     int iconSpacing = DefaultIconSpacing;  // DIPs before iconScale is applied
     int launchpadScale=DefaultLaunchpadScale;
     int launchpadIconScale=DefaultLaunchpadIconScale;
-    bool launchpadMaximized = false;      // full-screen launchpad, with the Dock kept in front
+    bool launchpadMaximized = false;      // classic window unless explicitly maximized
     bool lumeVisible = true;              // whether the Lume manager icon is shown
     int lumePosition = 0;                 // insertion slot among pinned items (0 = first)
     std::vector<std::string> pinned;  // Dock order around the optional Lume item.

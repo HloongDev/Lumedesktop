@@ -16,7 +16,7 @@ void DrawSpectrumWaves(WidgetCanvas&,float width,float height,const std::vector<
 // a shorter faded reflection. Silent bars leave only the hairline.
 void DrawSpectrumPulse(WidgetCanvas&,float width,float height,const std::vector<float>& levels,
                        const spectrum::BarStyle&);
-// Right-click target for locked spectra, aligned with the baseline of each
+// Drag and right-click target for spectra, aligned with the baseline of each
 // style and stable even when the audio is silent.
 WidgetRect SpectrumGrip(spectrum::Style,float width,float height,const spectrum::BarStyle&);
 }

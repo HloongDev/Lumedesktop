@@ -1,4 +1,5 @@
 #pragma once
+#include "liquid_support.h"
 
 #include <windows.h>
 #include <algorithm>
@@ -10,21 +11,54 @@ namespace lume_glass {
 // without preventing a wallpaper-only scene from using the graphics device.
 struct CaptureCompatibilityFailure { HRESULT error; };
 
-// A temporary startup or permission failure must not pin a liquid selection
-// to its wallpaper fallback for the rest of the process lifetime.
-class CaptureFallbackRetry {
-public:
-    void Failed(HRESULT error, std::uint64_t now) noexcept {
-        pending_ = error != HRESULT_FROM_WIN32(ERROR_SERVICE_DISABLED);
-        next_ = now + delay_;
-        delay_ = (std::min)(delay_ * 2, std::uint64_t{30000});
-    }
-    bool Due(std::uint64_t now) const noexcept { return pending_ && now >= next_; }
-    void Reset() noexcept { pending_ = false; next_ = 0; delay_ = 1000; }
-private:
-    bool pending_ = false;
-    std::uint64_t next_ = 0, delay_ = 1000;
+struct LiquidCapturePolicy {
+    bool allowDesktopProjection = false;
+    bool fastStartupPreview = false;
 };
+
+// Frost still needs a single wallpaper frame on these Explorer layouts.
+// This is independent of whether a live liquid scene is permitted.
+inline constexpr bool WallpaperStillProjection(DWORD build) noexcept {
+    return build == 22621 || build == 26100;
+}
+
+inline constexpr LiquidCapturePolicy LiquidCaptureFor(DWORD build, std::uint32_t request) noexcept {
+    if (!lume::platform::windows::SupportsLiquidGlass(build) || (request != 0 && request != 3)) return {};
+    return {WallpaperStillProjection(build), build == 22621};
+}
+
+// The desktop projection repairs one unsupported HWND layout, never a
+// permission, service, device or ordinary application capture error.
+inline constexpr bool CanProjectDesktop(bool allowProjection, bool shellDesktop, HRESULT createResult) noexcept {
+    return allowProjection && shellDesktop && createResult == E_INVALIDARG;
+}
+
+// A retained texture is still drawable after the private desktop stream
+// stops. Count only consecutive empty reads while a visible consumer polls.
+// Time spent covered/asleep isn't evidence of a stall, nor are identical
+// pixels in successive frames (e.g. a paused wallpaper).
+class ProjectionFrameWatch {
+public:
+    static constexpr std::uint64_t RecoveryFrames = 120;
+    static bool ExpectFrames(std::uint64_t frames, HWND wallpaper, HWND stalledWallpaper) noexcept {
+        return !frames || (wallpaper && wallpaper != stalledWallpaper);
+    }
+    void Reset() noexcept { since_ = lastPoll_ = 0; }
+    bool Empty(std::uint64_t now, bool expectFrames) noexcept {
+        if (!expectFrames) { Reset(); return false; }
+        if (!lastPoll_ || now - lastPoll_ > 1000) since_ = now;
+        lastPoll_ = now;
+        return now - since_ >= 1500;
+    }
+private:
+    std::uint64_t since_ = 0, lastPoll_ = 0;
+};
+
+// Let the control center present before its 1200 ms startup deadline. Once
+// anything is on screen, slow sources still get the full acquisition window.
+inline constexpr std::uint64_t MissingFrameTimeout(bool fastStartupPreview, bool presentable) noexcept {
+    return fastStartupPreview && !presentable ? 250 : 1250;
+}
 
 // Known system conditions that will not recover on the next capture attempt.
 // Keep the classification and the diagnostic guidance together.

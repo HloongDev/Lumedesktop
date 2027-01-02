@@ -46,10 +46,10 @@ struct LaunchpadPorts {
     // by the ordinary callback until the launchpad fully closes.
     std::function<void(BYTE)> returnOpacity;
 };
-// A fullscreen paged grid with a native search box. It springs open
-// from the Dock and fades out on close. Items can be dragged to rearrange,
-// turning pages at the grid edges. It is an activated window: it closes on
-// Escape or when another program activates.
+// A paged grid with a native search box. It springs open from the Dock and
+// fades out on close. Items can be dragged to rearrange, turning pages at the
+// grid edges. It is an activated window: it closes on Escape or when another
+// program activates.
 class LaunchpadWindow final {
 public:
     static constexpr float CornerRadius = 32, PreferredWidth = 900, PreferredHeight = 540;
@@ -117,9 +117,7 @@ public:
     // Testing: skip to the end of running animations.
     void Settle();
     static constexpr int MaximizedRows = 5;
-    // The launchpad fills its monitor. Collection popups stay compact.
-    static constexpr bool FullScreenOnly = true;
-    // Fullscreen has no restore-to-panel control.
+    // Fullscreen is selected from Dock settings; no in-window mode switch.
     static constexpr bool MaximizeAvailable = false;
     static Layout LayoutFor(float width, float height, bool collection = false,int iconScale = 100, bool maximized = false);
     static Layout PopupLayoutFor(float width, float height);

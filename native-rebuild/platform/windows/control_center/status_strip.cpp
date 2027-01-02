@@ -106,6 +106,8 @@ struct StatusStrip::Strip : std::enable_shared_from_this<Strip> {
     LayeredSurface surface;
     std::wstring date, input;
     int hover = -1, pressed = -1, battery = -1;
+    NetworkStatus networkStatus;
+    NetworkLink network = NetworkLink::Offline;
     bool contrast = false;
     static std::vector<std::weak_ptr<Strip>>& Instances() {
         static thread_local std::vector<std::weak_ptr<Strip>> values;
@@ -121,6 +123,7 @@ struct StatusStrip::Strip : std::enable_shared_from_this<Strip> {
     void ApplyVisibility() {
         if (!window) return;
         if (Suppressed()) {
+            networkStatus.Reset();
             window_layer::WantHidden(window);
             ShowWindow(window, SW_HIDE);
         } else {
@@ -133,7 +136,7 @@ struct StatusStrip::Strip : std::enable_shared_from_this<Strip> {
     int Px(int value) const { return MulDiv(value, dpi, 96); }
 
     void Glyph(Icon icon, float x, std::uint32_t ink, std::uint32_t paper) {
-        DrawStatusGlyph(canvas,icon,x,Height,ink,paper,battery,input);
+        DrawStatusGlyph(canvas,icon,x,Height,ink,paper,battery,input,network);
     }
 
     bool Paint() {
@@ -187,11 +190,13 @@ struct StatusStrip::Strip : std::enable_shared_from_this<Strip> {
         const int level = GetSystemPowerStatus(&state) && !(state.BatteryFlag & 128) &&
             state.BatteryLifePercent<=100 ? state.BatteryLifePercent : -1;
         const UINT scale = GetDpiForWindow(window);
-        if (!force && level==battery && scale==dpi && date==now && input==badge) return true;
+        const auto nextNetwork = networkStatus.Read();
+        if (!force && level==battery && scale==dpi && date==now && input==badge && network==nextNetwork) return true;
         HIGHCONTRASTW hc{sizeof(hc)};
         contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON);
         dpi = scale ? scale : 96;
         battery = level;
+        network = nextNetwork;
         input = badge;
         date = now;
         return Paint();

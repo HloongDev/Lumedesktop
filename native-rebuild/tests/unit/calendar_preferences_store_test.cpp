@@ -166,9 +166,9 @@ void LegacySquareMinimumMigrates() {
         "legacy sizes migrate to each calendar theme's own baseline");
     Expect(files.files.at("p") == text && !files.Exists("p.bak"),"legacy load is read-only");
     Expect(store.Save("p",loaded.value) && files.files.at("p.bak") == text &&
-        files.files.at("p").find("\"version\":7") != std::string::npos &&
+        files.files.at("p").find("\"version\":8") != std::string::npos &&
         store.Load("p").value.appearances[3].textColor.rgb == 0xaabbcc,
-        "explicit legacy save writes v7 and retains exact backup bytes");
+        "explicit legacy save writes v8 and retains exact backup bytes");
 }
 }
 int main() { FreshAndSuccess(); RecoveryAndIsolation(); FailurePointsPreserveMain(); UnreadableAndIsolationFailures(); MissingOrBadMainNeverDestroysBackup(); LegacySquareMinimumMigrates();

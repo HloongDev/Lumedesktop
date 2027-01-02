@@ -14,7 +14,7 @@ struct LoadedFavorites {
 };
 
 // Local-only IDs in a separate version-1 favorites.json document. The owner
-// serializes access to a path. No player, page protocol or account dependency.
+// serializes access to a path. No player or page protocol dependency.
 class FavoritesStore final {
 public:
     explicit FavoritesStore(settings::IFileStore& files) : files_(files) {}

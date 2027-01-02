@@ -36,6 +36,7 @@ public:
     Mode mode = Mode::Classic;
     Error acquireError = Error::None, transparencyAcquireError = Error::None;
     Error autoHideReadError = Error::None;
+    bool falseOnce = false, replaceOnConfirmation = false;
     Appearance autoHideOwner{101, 20, 30};
     std::vector<Appearance> windows{{10, 20, 30, 3, 4, 5, 6}, {11, 20, 30, 1, 8, 9, 10}};
     Error Acquire(bool transparency, Mode& out) override {
@@ -46,11 +47,17 @@ public:
     Error ReadAutoHide(bool& v) override {
         ++touches;
         if (autoHideReadError != Error::None) return autoHideReadError;
-        v = autoHide; return Error::None;
+        v = autoHide && !falseOnce;
+        falseOnce = false;
+        return Error::None;
     }
     Error ReadAutoHide(bool& v, Appearance& owner) override {
         const auto error = ReadAutoHide(v);
         owner = error == Error::None ? autoHideOwner : Appearance{};
+        if (!v && replaceOnConfirmation) {
+            replaceOnConfirmation = false;
+            ++autoHideOwner.processCreated;
+        }
         return error;
     }
     Error SetAutoHide(bool v) override {
@@ -109,6 +116,61 @@ void SetTaskbarWindows(Port& port) {
     static_cast<Appearance&>(primary) = port.autoHideOwner;
     auto secondary = primary; ++secondary.window;
     port.visibility = {primary, secondary};
+}
+void ConfirmHidingChanges() {
+    for (const auto behavior : {HideBehavior::AutoHide, HideBehavior::FullyHidden}) {
+        const bool full = behavior == HideBehavior::FullyHidden;
+        for (const bool initiallyHidden : {false, true}) {
+            Files files; RecordStore store(files);
+            Port port; port.files = &files; port.autoHide = initiallyHidden;
+            SetTaskbarWindows(port);
+            Controller c(store, "taskbar.json", port);
+            const Preferences p{true, false, true, behavior};
+            Check(c.Apply(p), "confirm a two-display hide request");
+            const auto before = files.data;
+            const auto writes = port.writes;
+            port.falseOnce = true;
+            Check(c.Tick() && c.Snapshot().hideApplied && !c.Snapshot().autoHideOverridden &&
+                  port.fullyHidden == full && port.writes == writes && files.data == before,
+                  "one spurious off observation does not discard the baseline or restore any taskbar");
+            port.falseOnce = true;
+            Check(c.MaintainHiding() && c.Snapshot().effectiveAutoHide && files.data == before,
+                  "maintenance also confirms an apparent external change");
+            port.falseOnce = true;
+            Check(c.Shutdown() && port.autoHide == initiallyHidden && !port.fullyHidden &&
+                  !HasRecovery(c.Journal()), "shutdown restores only the state this instance changed");
+        }
+        Files files; RecordStore store(files);
+        Port port; port.files = &files; port.mode = Mode::Windows11X64;
+        SetTaskbarWindows(port);
+        Controller c(store, "taskbar.json", port);
+        Preferences p{true, false, true, behavior};
+        Check(c.Apply(p), "prepare for a taskbar replacement between observations");
+        const auto journal = files.data;
+        port.falseOnce = port.replaceOnConfirmation = true;
+        Check(!c.Tick() && c.Snapshot().error == Error::ReadAutoHide && files.data == journal &&
+              !c.Snapshot().autoHideOverridden, "different Explorer generations cannot confirm one override");
+        SetTaskbarWindows(port);
+        Check(c.Tick() && c.Snapshot().hideApplied, "resume on a stable Explorer generation");
+        port.autoHide = false;
+        port.failRestore = full;
+        if (full) {
+            Check(!c.Tick() && c.Snapshot().autoHideOverridden && c.Journal().hiddenTaskbars.size() == 2,
+                  "failed visibility restore keeps both records and does not reclaim a user override");
+            port.failRestore = false;
+        }
+        Check(c.Tick() && c.Snapshot().autoHideOverridden && !c.Snapshot().effectiveAutoHide &&
+              !port.autoHide && !port.fullyHidden && !HasRecovery(c.Journal()), "confirmed change yields to Windows");
+        c.SetTrayReveal(true);
+        Check(c.Tick() && c.Snapshot().autoHideOverridden, "opening the tray does not revoke an override");
+        c.SetTrayReveal(false);
+        p.transparentTaskbar = true;
+        Check(c.Apply(p) && c.Snapshot().autoHideOverridden && !port.autoHide,
+              "editing transparency does not take back hiding");
+        Check(c.Apply(p) && !c.Snapshot().autoHideOverridden && port.autoHide && port.fullyHidden == full &&
+              c.Journal().ownsAutoHide, "explicit re-enable takes a fresh baseline even with unchanged preferences");
+        Check(c.Shutdown() && !port.autoHide && !port.fullyHidden, "re-enabled hiding exits cleanly");
+    }
 }
 void ExplorerHidingRegression() {
     for (const auto behavior : {HideBehavior::AutoHide, HideBehavior::FullyHidden}) {
@@ -220,6 +282,7 @@ void ExplorerHidingRegression() {
 }
 }
 int main() {
+    ConfirmHidingChanges();
     ExplorerHidingRegression();
     for (const auto mode : {Mode::Windows11X64, Mode::Windows11Arm64}) {
         Files files; RecordStore store(files);
@@ -237,6 +300,18 @@ int main() {
         controller.SetTrayReveal(true);
         Check(controller.Tick() && port.fullyHidden && !port.core, "overflow does not need a visible taskbar");
         controller.SetTrayReveal(false);
+        p.transparentTaskbar = false;
+        Check(controller.Apply(p) && port.fullyHidden && controller.Journal().preferences == p,
+              "transparency can be turned off while fully hidden");
+        p.hideBehavior = HideBehavior::AutoHide;
+        Check(controller.Apply(p) && port.autoHide && !port.fullyHidden && port.starts == 0,
+              "edge reveal respects disabled transparency");
+        p.autoHideTaskbar = false;
+        Check(controller.Apply(p) && !port.autoHide && !port.fullyHidden && port.starts == 0,
+              "showing the taskbar does not re-enable transparency");
+        p.autoHideTaskbar = p.transparentTaskbar = true;
+        p.hideBehavior = HideBehavior::FullyHidden;
+        Check(controller.Apply(p) && port.fullyHidden && port.starts == 0, "pause transparency again");
         p.hideBehavior = HideBehavior::AutoHide;
         Check(controller.Apply(p) && !port.fullyHidden && port.core && port.starts == 1 &&
               controller.Journal().ownsCore, "edge reveal resumes transparency");

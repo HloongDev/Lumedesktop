@@ -72,6 +72,7 @@ struct DockWindowPorts {
     bool publishSlots = true;
     // Queue an internal drop onto the bin. Completion arrives on the Dock UI thread.
     std::function<bool(const dock::Item& source, const dock::Item& bin)> recycleItem;
+    std::function<void()> dismissPanel;
 };
 // The Dock: a glass bar at desktop level, positioned in the primary work
 // area (bottom-centre by default), with a transparent icon layer above it so icons can magnify past the
@@ -143,7 +144,7 @@ public:
     float ScaleOf(std::size_t index) const;
     // Testing: the current external drop gap (0..1) and its slot.
     float GapOpen() const;
-    // Testing: an icon's current on-screen rectangle (animated).
+    // The current animated icon bounds, in physical screen pixels.
     RECT IconBounds(std::size_t index) const;
     void RecordAppClick(std::size_t index, const std::string& program);
     // Testing: the dragged icon is outside the Dock and would be removed on release.

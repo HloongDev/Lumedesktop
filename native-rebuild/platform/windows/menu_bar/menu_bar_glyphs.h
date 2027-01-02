@@ -1,5 +1,7 @@
 #pragma once
 #include "platform/windows/control_center/battery_status.h"
+#include "platform/windows/control_center/network_glyph.h"
+#include "platform/windows/control_center/network_status.h"
 #include "platform/windows/control_center/status_strip.h"
 #include "platform/windows/widget_ui/widget_canvas.h"
 #include <algorithm>
@@ -74,7 +76,7 @@ inline void Battery(WidgetCanvas& canvas, float x, float y, std::uint32_t ink, s
 }
 
 inline void Status(WidgetCanvas& canvas, Icon icon, float x, float y, std::uint32_t ink,
-                   const std::wstring& input) {
+                   const std::wstring& input, control_center::NetworkLink network) {
     const auto dot = [&](float a, float b, float radius) {
         canvas.Ellipse({x+a-radius,y+b-radius,2*radius,2*radius}, ink);
     };
@@ -99,6 +101,8 @@ inline void Status(WidgetCanvas& canvas, Icon icon, float x, float y, std::uint3
         for (float dx : {-3.8f,0.f,3.8f}) dot(dx,0,1.12f);
         break;
     case Icon::Wifi:
+        if (network == control_center::NetworkLink::Ethernet) return control_center::DrawEthernetGlyph(canvas,x,y,ink);
+        if (network == control_center::NetworkLink::Offline) return control_center::DrawOfflineGlyph(canvas,x,y,ink);
         for (float r : {12.9f,9.25f,5.6f}) wave(0,7.15f,r,-42,84,1.95f);
         dot(0,5.5f,1.55f);
         break;

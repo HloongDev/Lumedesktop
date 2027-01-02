@@ -10,7 +10,9 @@
 // Audio spectrum widget: a row of rainbow bars drawn from what the computer
 // is playing (system loopback). Pure model, settings and analysis only.
 namespace lume::spectrum {
-inline constexpr auto WindowLimits=widget::DesktopWidgetLimits({400,190,200,60,2640,600});
+// The former 200% is now 100%. Keep accepting saved custom bounds and
+// allow the full 300% height without clamping the aspect ratio.
+inline constexpr auto WindowLimits=widget::PercentSizing({800,380,200,60,2640,1140});
 inline constexpr int MinBarWidth=2,MaxBarWidth=24;
 inline constexpr int MinBarGap=0,MaxBarGap=12;
 // 组件大小: percent of the default width and height; the baseline aspect ratio is kept.
@@ -20,6 +22,13 @@ inline constexpr int MinScale=50,MaxScale=300;
 // other one's tuning. A new style adds an enum value, a BarStyle member and
 // its name below.
 enum class Style { Pulse, Blocks, Waves };  // 样式一, 样式二, 样式三
+// Spectrum bars always sit directly on the desktop. Keep the rest of the
+// shared window record intact, including custom bounds and placement.
+inline widget::Preferences WithoutMaterial(widget::Preferences window) {
+    window.transparent = true;
+    window.frosted = window.acrylic = window.solid = false;
+    return window;
+}
 struct BarStyle {
     int barWidth=9;  // DIP
     int barGap=1;    // DIP between bars (and between the blocks of a bar)
@@ -28,7 +37,7 @@ struct BarStyle {
     int color=0xffffff,alpha=255;
 };
 struct Preferences {
-    widget::Preferences window=widget::Defaults(WindowLimits);
+    widget::Preferences window=WithoutMaterial(widget::Defaults(WindowLimits));
     Style style=Style::Pulse;
     BarStyle pulse{9,1};   // flat blocks on a hairline, the line alone when silent
     BarStyle blocks{4,1};  // thin solid bars in one colour over a reflection
@@ -38,7 +47,7 @@ struct Preferences {
 };
 const char* StyleName(Style);
 int ScalePercent(const widget::Preferences&);
-// Window bounds at `percent` of the shared rectangular widget baseline.
+// Window bounds at `percent` of the spectrum baseline.
 widget::Preferences Scaled(widget::Preferences,int percent);
 bool DecodePreferences(const std::string&,Preferences&);
 bool EncodePreferences(const Preferences&,std::string&);
@@ -69,24 +78,20 @@ void Magnitudes(const std::vector<float>& frame,std::vector<float>& out);
 // 10 kHz, except that every band takes at least one bin of its own, so low
 // bands never repeat the same bin as a flat plateau.
 std::pair<std::size_t,std::size_t> BandBins(std::size_t index,std::size_t count,unsigned sampleRate,std::size_t bins);
-// Mean linear magnitude of each band's bins times its frequency (cava's
+// RMS magnitude of each band's bins times its frequency (cava's
 // equaliser), unscaled: Motion turns these into 0..1 heights.
 std::vector<float> Bands(const std::vector<float>& magnitudes,unsigned sampleRate,std::size_t count);
-// cava's stereo layout, as in the reference: the bass of both channels meets
-// in the middle and the treble spreads to the edges. The left half is the
-// left channel mirrored (highest band at the left edge), the right half the
-// right channel; an odd extra bar goes to the right.
+// One low-to-high axis for the entire widget. Combine the two channels by
+// RMS within each frequency band, independently of the number of bars.
 std::vector<float> StereoBands(const std::vector<float>& left,const std::vector<float>& right,
                                unsigned sampleRate,std::size_t count);
-// cava's smoothing per frame: auto sensitivity keeps the tallest bars just
-// under the top, a falling bar drops under gravity (slow, then faster), and
-// an integral filter (noise reduction 0.77) blends in the previous frames.
+// Shared gain, independent attack and release for each frequency band.
 class Motion final {
 public:
     // Writes 0..1 heights into `shown`; state restarts when the count changes.
     void Step(std::vector<float>& shown,const std::vector<float>& bands,float seconds);
 private:
-    std::vector<float> peak_,fall_,memory_,previous_;
+    std::vector<float> envelope_;
     float sensitivity_=1;bool settling_=true;
 };
 }

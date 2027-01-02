@@ -2,6 +2,7 @@
 #include <ws2ipdef.h>
 #include <iptypes.h>
 #include "platform/windows/control_center/system_controls.h"
+#include "platform/windows/control_center/network_status.h"
 #include "platform/windows/control_center/tray_chevron.h"
 #include "platform/windows/control_center/tray_geometry.h"
 #include "platform/windows/silent_privacy.h"
@@ -23,10 +24,12 @@
 #include <winrt/Windows.Networking.Connectivity.h>
 #include <winrt/Windows.Networking.NetworkOperators.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <new>
 #include <set>
 
 namespace lume::platform::windows::control_center {
@@ -98,22 +101,45 @@ void ReadWifi(State& state) {
     }
     WlanCloseHandle(handle, nullptr);
 }
-void ReadAdapters(State& state) {
+std::optional<std::uint64_t> DefaultCost(const IP_ADAPTER_ADDRESSES& adapter, const MIB_IPFORWARD_TABLE2* routes) {
+    std::optional<std::uint64_t> best;
+    for (ULONG i = 0; routes && i < routes->NumEntries; ++i) {
+        const auto& row = routes->Table[i];
+        if (row.InterfaceLuid.Value != adapter.Luid.Value || row.DestinationPrefix.PrefixLength ||
+            row.Loopback || !row.ValidLifetime) continue;
+        const auto metric = row.DestinationPrefix.Prefix.si_family == AF_INET6 ? adapter.Ipv6Metric : adapter.Ipv4Metric;
+        const auto total = std::uint64_t{row.Metric} + metric;
+        if (!best || total < *best) best = total;
+    }
+    return best;
+}
+NetworkSelection ReadAdapters(std::optional<bool>& wifiAdapter, const MIB_IPFORWARD_TABLE2* routes = nullptr) {
+    NetworkSelection selection;
     ULONG bytes = 16 * 1024;
     std::vector<unsigned char> buffer(bytes);
     for (int attempt = 0; attempt < 2; ++attempt) {
         const auto result = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
                                                  nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()), &bytes);
         if (result == ERROR_BUFFER_OVERFLOW) { buffer.resize(bytes); continue; }
-        if (result != NO_ERROR) return;
-        state.wifiAdapter=false;
+        if (result != NO_ERROR) break;
+        wifiAdapter = false;
         for (auto* adapter = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()); adapter; adapter = adapter->Next) {
-            if(adapter->IfType==IF_TYPE_IEEE80211) state.wifiAdapter=true;
-            if (adapter->OperStatus == IfOperStatusUp && adapter->IfType == IF_TYPE_ETHERNET_CSMACD && adapter->FirstUnicastAddress)
-                state.ethernet=true;
+            const bool wireless = adapter->IfType == IF_TYPE_IEEE80211;
+            if (wireless) wifiAdapter = true;
+            else if (adapter->IfType != IF_TYPE_ETHERNET_CSMACD) continue;
+            if (adapter->OperStatus != IfOperStatusUp || !adapter->FirstUnicastAddress) continue;
+            MIB_IF_ROW2 row{};
+            row.InterfaceLuid = adapter->Luid;
+            if (GetIfEntry2Ex(MibIfEntryNormalWithoutStatistics, &row) != NO_ERROR) continue;
+            const auto flags = row.InterfaceAndOperStatusFlags;
+            selection.Consider(wireless ? NetworkLink::Wifi : NetworkLink::Ethernet,
+                flags.HardwareInterface && !flags.FilterInterface && row.PhysicalMediumType != NdisPhysicalMediumBluetooth,
+                !flags.NotMediaConnected && row.MediaConnectState != MediaConnectStateDisconnected,
+                DefaultCost(*adapter, routes));
         }
-        return;
+        break;
     }
+    return selection;
 }
 
 // --- mobile hotspot -------------------------------------------------------
@@ -507,6 +533,77 @@ bool ToggleOverflow(const ExplorerTray& tray, HWND expected, const std::function
 }
 }  // namespace
 
+struct NetworkStatus::Monitor : std::enable_shared_from_this<NetworkStatus::Monitor> {
+    std::atomic<NetworkLink> link{NetworkLink::Offline};
+    std::atomic<bool> dirty{true}, busy{false};
+    HANDLE interfaces = nullptr, addresses = nullptr, routes = nullptr;
+    ULONGLONG nextRead = 0;
+
+    void Complete(bool success) {
+        const bool subscribed = interfaces && addresses && routes;
+        nextRead = GetTickCount64() + (success && subscribed ? 500 : 5000);
+        if (!success || !subscribed) dirty = true;
+        busy = false;
+    }
+    static void CALLBACK Refresh(PTP_CALLBACK_INSTANCE, void* context) noexcept {
+        // The work item owns a reference. Closing the last status window
+        // never waits for the OS to finish reading adapters.
+        std::unique_ptr<std::shared_ptr<Monitor>> owner(static_cast<std::shared_ptr<Monitor>*>(context));
+        auto& self = **owner;
+        bool success = false;
+        try {
+            MIB_IPFORWARD_TABLE2* raw = nullptr;
+            const bool routed = GetIpForwardTable2(AF_UNSPEC, &raw) == NO_ERROR;
+            std::unique_ptr<MIB_IPFORWARD_TABLE2, decltype(&FreeMibTable)> table(raw, FreeMibTable);
+            std::optional<bool> wifiAdapter;
+            const auto selection = ReadAdapters(wifiAdapter, table.get());
+            if (wifiAdapter.has_value() && (routed || !selection.wifi || !selection.ethernet)) {
+                self.link = selection.Active();
+                success = true;
+            }
+        } catch (...) {} // Keep the last known link and retry after a delay.
+        self.Complete(success);
+    }
+    Monitor() {
+        NotifyIpInterfaceChange(AF_UNSPEC, [](void* context, MIB_IPINTERFACE_ROW*, MIB_NOTIFICATION_TYPE) {
+            static_cast<Monitor*>(context)->dirty = true;
+        }, this, FALSE, &interfaces);
+        NotifyUnicastIpAddressChange(AF_UNSPEC, [](void* context, MIB_UNICASTIPADDRESS_ROW*, MIB_NOTIFICATION_TYPE) {
+            static_cast<Monitor*>(context)->dirty = true;
+        }, this, FALSE, &addresses);
+        NotifyRouteChange2(AF_UNSPEC, [](void* context, MIB_IPFORWARD_ROW2* row, MIB_NOTIFICATION_TYPE) {
+            if (!row || !row->DestinationPrefix.PrefixLength) static_cast<Monitor*>(context)->dirty = true;
+        }, this, FALSE, &routes);
+    }
+    ~Monitor() {
+        if (interfaces) CancelMibChangeNotify2(interfaces);
+        if (addresses) CancelMibChangeNotify2(addresses);
+        if (routes) CancelMibChangeNotify2(routes);
+    }
+    NetworkLink Read() {
+        // Coalesce a burst of DHCP/address/route notifications into a single
+        // query on the next visible status tick. No additional timer.
+        if (!busy && GetTickCount64() >= nextRead && dirty.exchange(false)) {
+            busy = true;
+            auto* owner = new (std::nothrow) std::shared_ptr<Monitor>(shared_from_this());
+            if (!owner || !TrySubmitThreadpoolCallback(Refresh, owner, nullptr)) {
+                delete owner;
+                Complete(false);
+            }
+        }
+        return link.load();
+    }
+};
+
+NetworkLink NetworkStatus::Read() {
+    static thread_local std::weak_ptr<Monitor> shared;
+    if (!monitor_) {
+        monitor_ = shared.lock();
+        if (!monitor_) shared = monitor_ = std::make_shared<Monitor>();
+    }
+    return monitor_->Read();
+}
+
 State Read(const std::wstring& display, bool readBrightness) {
     State state;
     const auto radios = AllRadios();
@@ -531,7 +628,7 @@ State Read(const std::wstring& display, bool readBrightness) {
             } catch (...) {}
         }
     }
-    ReadAdapters(state);
+    state.ethernet = ReadAdapters(state.wifiAdapter).ethernet;
     if (state.wifi.on || (!state.wifi.available && state.wifiAdapter.value_or(false))) ReadWifi(state);
     if (const auto manager = Tethering(state.hotspotReason)) {
         state.hotspotAvailable = true;

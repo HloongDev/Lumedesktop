@@ -1,6 +1,8 @@
 #include "StdAfx.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/lume_window_ids.h"
+#include "platform/windows/material/liquid_support.h"
+#include "platform/windows/material/material_fallback.h"
 #include "LumeWidgetMenu.h"
 #include "platform/windows/organizer/shell_menu_appearance.h"
 #include <commctrl.h>
@@ -391,11 +393,18 @@ constexpr UINT kMaterialSolidCommand = 20;
 void AddMaterialItems(MenuState* state)
 {
 	state->items.clear();
+	const bool allowLiquid = lume::platform::windows::SupportsLiquidGlass();
+	// Notes and the radial menu use the native popup directly. Resolve their
+	// check marks here as well as those of the settings-shell presenter.
+	if (!allowLiquid) {
+		if (state->clockMaterial == 1) state->clockMaterial = 2;
+		if (state->material.selected == 8) state->material.selected = 9;
+	}
 	if (state->clockMaterial >= 0)
 	{
 		state->items.push_back({L"普通",LumeWidgetMenu::ClockSolidCommand,MenuKind::Material,MenuIcon::None,false,state->clockMaterial==4});
 		state->items.push_back({ L"无材质", kMaterialNoneCommand, MenuKind::Material, MenuIcon::None, false, state->clockMaterial == 0 });
-		state->items.push_back({ L"液态玻璃", 8, MenuKind::Material, MenuIcon::None, false, state->clockMaterial == 1 });
+		if (allowLiquid) state->items.push_back({ L"液态玻璃", 8, MenuKind::Material, MenuIcon::None, false, state->clockMaterial == 1 });
 		state->items.push_back({ L"磨砂玻璃", 9, MenuKind::Material, MenuIcon::None, false, state->clockMaterial == 2 });
         if (state->material.offersAcrylic) state->items.push_back({L"亚克力材质", LumeWidgetMenu::AcrylicCommand, MenuKind::Material, MenuIcon::None, false, state->clockMaterial == 3});
 		return;
@@ -408,7 +417,7 @@ void AddMaterialItems(MenuState* state)
         return state->dockText ? lume::platform::windows::dock_ui::Text(simplified, traditional, english) : simplified;
     };
     if (material.offersSolid) add(text(L"普通", L"一般", L"Solid"), kMaterialSolidCommand);
-    add(text(L"液态玻璃", L"液態玻璃", L"Liquid glass"), 8);
+    if (allowLiquid) add(text(L"液态玻璃", L"液態玻璃", L"Liquid glass"), 8);
     add(text(L"磨砂玻璃", L"磨砂玻璃", L"Frosted glass"), 9);
     if (material.offersAcrylic) add(text(L"亚克力材质", L"壓克力材質", L"Acrylic"), LumeWidgetMenu::AcrylicCommand);
     if (material.noneCommand)
@@ -445,11 +454,6 @@ void AddTimeStyleItems(MenuState* state)
 		{ L"时钟·方形", 25, MenuKind::TimeStyle, MenuIcon::None, false, state->timeStyle == 10 },
 		{ L"时钟·城市", 26, MenuKind::TimeStyle, MenuIcon::None, false, state->timeStyle == 11 },
 		{ L"时钟·翻页", 27, MenuKind::TimeStyle, MenuIcon::None, false, state->timeStyle == 12 },
-		{ L"时钟·光影", 28, MenuKind::TimeStyle, MenuIcon::None, false, state->timeStyle == 13 },
-		{ L"时钟·今日进度", 29, MenuKind::TimeStyle, MenuIcon::None, false, state->timeStyle == 14 },
-		{ L"时钟·双行", 30, MenuKind::TimeStyle, MenuIcon::None, false, state->timeStyle == 15 },
-		{ L"时钟·环形", 31, MenuKind::TimeStyle, MenuIcon::None, false, state->timeStyle == 16 },
-		{ L"时钟·天气", 32, MenuKind::TimeStyle, MenuIcon::None, false, state->timeStyle == 17 }
 	};
 }
 
@@ -1223,6 +1227,21 @@ UINT ShowWidgetRoot(HWND owner, POINT point, MenuState& state,
 	WidgetMenuOptions options = {}, std::optional<bool> canCreateChecklist = {},
 	bool desktopWidget = true)
 {
+	// Desktop widgets own the glass on this HWND. The Dock has a separate
+	// glass window, so its session supplies the effective selection instead.
+	const bool allowLiquid = lume::platform::windows::SupportsLiquidGlass();
+	const bool requestedLiquid = allowLiquid && desktopWidget && (state.clockMaterial >= 0
+		? state.clockMaterial == 1 : state.material.selected == 8);
+	if (requestedLiquid && lume::platform::windows::IsFrostFallback(owner)) {
+		if (state.clockMaterial >= 0) state.clockMaterial = 2;
+		else state.material.selected = 9;
+	}
+	const auto select = [&](UINT command) -> UINT {
+		if (command == 8 && !allowLiquid) return 0;
+		// The preference is already liquid. A retry needs no settings write.
+		if (command == 8 && requestedLiquid && lume::platform::windows::RetryLiquid(owner)) return 0;
+		return command;
+	};
 	const auto root = std::move(state.items);
 	if (widgetPresenter) {
 		std::vector<Entry> entries;
@@ -1230,6 +1249,7 @@ UINT ShowWidgetRoot(HWND owner, POINT point, MenuState& state,
 		for (const auto& item : root) {
 			const auto role = WidgetRole(item);
 			Entry entry{item.label, item.command, role, item.checked, item.enabled};
+			entry.liquidRequested = role == Role::Material && requestedLiquid;
 			if (!desktopWidget) {
 				if (item.command == 12) entry.role = Role::Action;
 				entry.useActionLabel = role == Role::Settings || role == Role::Close;
@@ -1261,10 +1281,10 @@ UINT ShowWidgetRoot(HWND owner, POINT point, MenuState& state,
 			entries.push_back({L"新建清单", 53, Role::Create, false, *canCreateChecklist});
 		else if (desktopWidget && !hasCreate)
 			entries.push_back({L"新建组件", LumeWidgetMenu::CreateCommand, Role::Create, false, false});
-		if (const auto selected = widgetPresenter(owner, point, entries)) return *selected;
+		if (const auto selected = widgetPresenter(owner, point, entries)) return select(*selected);
 	}
-	return ShowPopup(owner, point, MenuKind::Root, state.x, state.y, state.scalePercent, state.locked,
-		&root, state.material, state.calendarTheme, state.timeStyle, false, state.scope, state.organizer, state.clockMaterial, state.dockText);
+	return select(ShowPopup(owner, point, MenuKind::Root, state.x, state.y, state.scalePercent, state.locked,
+		&root, state.material, state.calendarTheme, state.timeStyle, false, state.scope, state.organizer, state.clockMaterial, state.dockText));
 }
 }
 
@@ -1443,7 +1463,6 @@ UINT LumeWidgetMenu::ShowSpectrum(HWND owner, POINT position, const lume::spectr
 	items = {
 		{ L"音频样式", 0, MenuKind::SpectrumStyle, MenuIcon::Color },
 		{ L"组件大小", 0, MenuKind::Size, MenuIcon::Size },
-		{ L"材质设置", 0, MenuKind::Material, MenuIcon::Material },
 		{ L"线条宽度", 0, MenuKind::SpectrumBar, MenuIcon::Size, false, false, true,
 			choices(SpectrumWidthBase, spectrum::MinBarWidth, spectrum::MaxBarWidth, bars.barWidth) },
 		{ L"线条间距", 0, MenuKind::SpectrumBar, MenuIcon::Size, false, false, true,
@@ -1466,7 +1485,7 @@ UINT LumeWidgetMenu::ShowSpectrum(HWND owner, POINT position, const lume::spectr
 	state.scalePercent = scalePercent;
 	state.locked = locked;
 	state.timeStyle = static_cast<int>(preferences.style);
-	state.material = MaterialMenu::Widget(preferences.window.frosted,preferences.window.transparent);
+	state.material = MaterialMenu::Widget(false, true);
 	return ShowWidgetRoot(owner, position, state);
 }
 UINT LumeWidgetMenu::ShowRadial(HWND owner, POINT position, bool frosted, bool none, bool acrylicAvailable, bool acrylic)

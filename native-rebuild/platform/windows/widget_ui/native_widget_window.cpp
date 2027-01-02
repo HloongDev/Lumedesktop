@@ -1,4 +1,5 @@
 #include "platform/windows/material/acrylic_background.h"
+#include "platform/windows/material/material_fallback.h"
 #include "platform/windows/widget_ui/native_widget_window.h"
 #include "platform/windows/widget_ui/widget_corner.h"
 #include "platform/windows/lume_window_ids.h"
@@ -252,7 +253,7 @@ struct NativeWidgetWindow::State {
         const float x=static_cast<float>(pt.x)*96/dpi,y=static_cast<float>(pt.y)*96/dpi,w=Width(),h=Height();
         if(CloseAt(x,y)||(ports.interactiveAt&&ports.interactiveAt(x,y)))return HTCLIENT;
         if(!prefs.locked){
-            const bool left=x<8,right=x>=w-8,top=y<8,bottom=y>=h-8;
+            const bool left=x<ResizeBorder,right=x>=w-ResizeBorder,top=y<ResizeBorder,bottom=y>=h-ResizeBorder;
             if(top&&left)return HTTOPLEFT;
             if(top&&right)return HTTOPRIGHT;
             if(bottom&&left)return HTBOTTOMLEFT;
@@ -460,6 +461,7 @@ struct NativeWidgetWindow::State {
             case WM_DISPLAYCHANGE:s->WorkAreaChanged();return 0;
             case LumeMaterialStatusChangedMessage:
                 if(!s->stopping){
+                    if(w)NotifyMaterialFallbackChanged(hwnd);
                     // The first layered foreground may have been submitted
                     // before DWM showed the owner. Refresh it when glass is
                     // ready so a transparent hit surface cannot linger alone.

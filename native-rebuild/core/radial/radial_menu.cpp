@@ -134,10 +134,11 @@ bool Decode(const std::string& input, Preferences& output) {
                 throw std::invalid_argument("duplicate radial preference");
             return true;
         });
-        if (!json.is_object() || (json.size() != 4 && json.size() != 5) || !json.at("version").is_number_integer() ||
+        if (!json.is_object() || json.size() != 4u + json.count("transparent") + json.count("acrylic") ||
+            !json.at("version").is_number_integer() ||
             json.at("version") != 1 || !json.at("enabled").is_boolean() ||
-        !json.at("frosted").is_boolean() || (json.contains("transparent") && !json.at("transparent").is_boolean()) ||
-        (json.contains("acrylic") && !json.at("acrylic").is_boolean())) return false;
+            !json.at("frosted").is_boolean() || (json.contains("transparent") && !json.at("transparent").is_boolean()) ||
+            (json.contains("acrylic") && !json.at("acrylic").is_boolean())) return false;
         const auto& shortcut = json.at("shortcutCode");
         if (!shortcut.is_number_integer() ||
             (!shortcut.is_number_unsigned() && shortcut.get<std::int64_t>() < 0)) return false;

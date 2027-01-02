@@ -1,9 +1,11 @@
 #pragma once
+#include "platform/windows/control_center/network_glyph.h"
+#include "platform/windows/control_center/network_status.h"
 #include "platform/windows/control_center/status_strip.h"
 #include "platform/windows/widget_ui/widget_canvas.h"
 namespace lume::platform::windows::control_center {
 inline void DrawStatusGlyph(WidgetCanvas& canvas,StatusStrip::Icon icon,float x,float height,
-    std::uint32_t ink,std::uint32_t paper,int battery,const std::wstring& input) {
+    std::uint32_t ink,std::uint32_t paper,int battery,const std::wstring& input,NetworkLink network) {
     using Icon=StatusStrip::Icon;
 
         const float y = height / 2.f;
@@ -19,6 +21,8 @@ inline void DrawStatusGlyph(WidgetCanvas& canvas,StatusStrip::Icon icon,float x,
             canvas.Ellipse({x-3,y-10,13,13}, paper);
             break;
         case Icon::Wifi:
+            if (network == NetworkLink::Ethernet) return DrawEthernetGlyph(canvas,x,y,ink);
+            if (network == NetworkLink::Offline) return DrawOfflineGlyph(canvas,x,y,ink);
             for (float r : {6.f,10.f,14.f})
                 canvas.AnnularSector(x,y+8,r-2.15f,r,-44,88,ink);
             canvas.Ellipse({x-1.5f,y+4,3,3},ink);

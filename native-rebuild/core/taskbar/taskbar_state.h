@@ -80,5 +80,8 @@ struct Status {
     bool active = false;
     // Hiding is applied independently of transparency, including Dock demand.
     bool hideApplied = false, effectiveAutoHide = false, fullyHidden = false, autoHideDemand = false;
+    // Windows turned off a previously confirmed setting. Keep the user's
+    // saved choice separate from the current Explorer instance's override.
+    bool autoHideOverridden = false;
 };
 }  // namespace lume::taskbar

@@ -1,5 +1,7 @@
 #pragma once
 #include "wallpaper_pixels.h"
+#include "wallpaper_layer.h"
+#include "desktop-window.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <atomic>
@@ -9,7 +11,8 @@
 #include <vector>
 
 namespace lume_glass {
-// One cache per Graphics device. Only live material instances own textures.
+// One cache per Graphics device. Retain only the last two player snapshots
+// between short-lived popovers; the final graphics lease releases both.
 class WallpaperCache {
     struct Still {
         RECT monitor;
@@ -24,12 +27,19 @@ class WallpaperCache {
     inline static std::mutex sourcesMutex_;
     inline static std::vector<std::shared_ptr<Still>> sources_;
     inline static std::atomic<ULONGLONG> systemRevision_{0}, refreshAt_{0};
+    inline static std::atomic<ULONGLONG> layerRevision_{0}, checkLayersAt_{0};
 
     static ULONGLONG SystemRevision() {
         auto due = refreshAt_.load();
         if (due && GetTickCount64() >= due && refreshAt_.compare_exchange_strong(due, 0))
             ++systemRevision_;
         return systemRevision_.load();
+    }
+    static ULONGLONG LayerRevision() {
+        auto due = checkLayersAt_.load();
+        if (due && GetTickCount64() >= due && checkLayersAt_.compare_exchange_strong(due, 0))
+            ++layerRevision_;
+        return layerRevision_.load();
     }
 
 public:
@@ -48,6 +58,13 @@ public:
         ID3D11Device* device = nullptr; // Identity only; the view retains its device.
         RECT monitor{}, desktop{};
         ULONGLONG generation = 0;
+        bool external = false;
+        WallpaperLayer layer{};
+        RECT playerBounds{};
+        std::atomic<ULONGLONG> checkedLayers{0};
+        std::atomic<bool> superseded{false};
+        std::atomic<ULONGLONG> retryAt{0};
+        bool retried = false;
         std::shared_ptr<Still> still;
     };
 
@@ -55,6 +72,10 @@ public:
         // Let Explorer finish the last change in a burst, not just the first.
         // The existing render wait handles the deadline without a new timer.
         refreshAt_ = GetTickCount64() + 150;
+    }
+    static void LayersChanged() {
+        ULONGLONG idle = 0;
+        checkLayersAt_.compare_exchange_strong(idle, GetTickCount64() + 150);
     }
 
     static bool SetWallpaper(const RECT* monitor, const wchar_t* path, bool cover, DWORD fadeMs = 0) {
@@ -75,15 +96,37 @@ public:
         return true;
     }
 
-    bool Current(const std::shared_ptr<Frame>& frame, RECT monitor, RECT desktop) const {
-        return frame && frame->view && frame->cache == this &&
-            (frame->still ? !frame->still->retired.load() : frame->generation == SystemRevision()) &&
-            EqualRect(&frame->monitor, &monitor) && EqualRect(&frame->desktop, &desktop);
+    template<class IconHost>
+    bool Current(const std::shared_ptr<Frame>& frame, RECT monitor, RECT desktop, bool external,
+                 IconHost findHost) const {
+        if (!frame || !frame->view || frame->cache != this ||
+            !EqualRect(&frame->monitor, &monitor) || !EqualRect(&frame->desktop, &desktop)) return false;
+        if (frame->still) return !frame->still->retired.load();
+        if (frame->external != external || frame->generation != SystemRevision()) return false;
+        const auto retry = frame->retryAt.load();
+        if (retry && GetTickCount64() >= retry) return false;
+        if (external) {
+            const auto revision = LayerRevision();
+            if (frame->checkedLayers != revision || (frame->layer.player && !IsWindowVisible(frame->layer.player))) {
+                const auto now = FindWallpaperLayer(findHost(), monitor);
+                RECT bounds{};
+                if (now.host != frame->layer.host || now.player != frame->layer.player ||
+                    !EqualRect(&now.bounds, &frame->layer.bounds) ||
+                    (now && (!GetWindowRect(now.player, &bounds) || !EqualRect(&bounds, &frame->playerBounds)))) {
+                    frame->superseded = true;
+                    return false;
+                }
+                frame->checkedLayers = revision;
+            }
+        }
+        return !frame->superseded;
     }
 
     // Call without the immediate-context lock. Publish the pending frame
     // first so concurrent requests share one decode, even before upload.
-    std::shared_ptr<Frame> Acquire(ID3D11Device* device, RECT monitor, RECT desktop) {
+    template<class Snapshot>
+    std::shared_ptr<Frame> Acquire(ID3D11Device* device, RECT monitor, RECT desktop,
+                                   bool external, Snapshot&& snapshot) {
         if (!device || IsRectEmpty(&monitor)) return {};
         std::shared_ptr<Frame> frame;
         {
@@ -91,16 +134,32 @@ public:
             std::lock_guard<std::mutex> sourcesLock(sourcesMutex_);
             const auto revision = SystemRevision();
             std::shared_ptr<Still> still;
+            bool retried = false;
             for (const auto& source : sources_)
                 if (EqualRect(&source->monitor, &monitor)) { still = source; break; }
+            for (auto& recent : recent_) {
+                if (recent && (recent->superseded || recent->generation != revision ||
+                               (still && EqualRect(&recent->monitor, &monitor))))
+                    recent.reset();
+            }
             for (auto it = frames_.begin(); it != frames_.end();) {
                 auto candidate = it->lock();
-                if (!candidate || (candidate->still ? candidate->still->retired.load() : candidate->generation != revision)) {
+                if (!candidate || candidate->superseded ||
+                    (candidate->still ? candidate->still->retired.load() : candidate->generation != revision)) {
                     it = frames_.erase(it);
                     continue;
                 }
-                if (candidate->device == device && EqualRect(&candidate->monitor, &monitor) &&
-                    EqualRect(&candidate->desktop, &desktop)) frame = std::move(candidate);
+                if (candidate->still == still && (still || candidate->external == external) &&
+                    candidate->device == device && EqualRect(&candidate->monitor, &monitor) &&
+                    EqualRect(&candidate->desktop, &desktop)) {
+                    const auto retry = candidate->retryAt.load();
+                    if (retry && GetTickCount64() >= retry) {
+                        retried = true;
+                        it = frames_.erase(it);
+                        continue;
+                    }
+                    frame = std::move(candidate);
+                }
                 ++it;
             }
             if (!frame) {
@@ -110,6 +169,8 @@ public:
                 frame->monitor = monitor;
                 frame->desktop = desktop;
                 frame->generation = revision;
+                frame->external = external;
+                frame->retried = retried;
                 frame->still = std::move(still);
                 frames_.push_back(frame);
             }
@@ -117,6 +178,23 @@ public:
         // Other monitors can load in parallel. No CPU bitmap survives this call.
         std::call_once(frame->load, [&] {
             const auto& source = frame->still;
+            if (!source && external) {
+                bool pending = false;
+                frame->checkedLayers = LayerRevision();
+                frame->view = snapshot(frame->layer, pending);
+                if (frame->layer) GetWindowRect(frame->layer.player, &frame->playerBounds);
+                if (frame->view) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (frame->generation == SystemRevision()) {
+                        recent_[1] = std::move(recent_[0]);
+                        recent_[0] = frame;
+                    }
+                    return;
+                }
+                // Allow one late frame while a newly shown player starts.
+                // Permission/service failures and liquid fallback never poll.
+                if (pending && !frame->retried) frame->retryAt = GetTickCount64() + 1500;
+            }
             const auto pixels = source ? LoadWallpaperPixels(monitor, desktop, source->path, source->cover)
                                        : LoadWallpaperPixels(monitor, desktop);
             if (pixels.bgra.empty()) return;
@@ -137,6 +215,7 @@ public:
 
 private:
     std::mutex mutex_;
+    std::shared_ptr<Frame> recent_[2];
     std::vector<std::weak_ptr<Frame>> frames_;
 };
 } // namespace lume_glass

@@ -1,4 +1,5 @@
 #include "platform/windows/material/widget_material_runtime.h"
+#include "platform/windows/material/liquid_support.h"
 #include "platform/windows/material/material_diagnostics.h"
 #include <cstdio>
 #include <cstring>
@@ -9,6 +10,14 @@
 
 namespace lume::platform::windows {
 namespace {
+// Normalize before crossing the ABI, including during a mixed-version update.
+// Never rewrite the component's stored appearance.
+LumeMaterialParameters EffectiveParameters(LumeMaterialParameters p) {
+    const auto mode = EffectiveGlassMode(MaterialWindowsBuild(), p.frosted);
+    if (mode != p.frosted && p.opticalProfile == 6) p.opticalProfile = 1;
+    p.frosted = mode;
+    return p;
+}
 template<class T> T Resolve(HMODULE module,const char* name) {
     const FARPROC address=GetProcAddress(module,name);T result=nullptr;
     static_assert(sizeof(result)==sizeof(address));std::memcpy(&result,&address,sizeof(result));return result;
@@ -44,7 +53,8 @@ void WidgetMaterialRuntime::SetStudioSettings(uint32_t scope,const LumeStudioSet
     if(const auto set=Resolve<LumeMaterialSetStudioSettingsFn>(module,"LumeMaterialSetStudioSettings"))set(scope,settings);
     FreeLibrary(module);
 }
-bool WidgetMaterialRuntime::Attach(const LumeMaterialParameters& p) {
+bool WidgetMaterialRuntime::Attach(const LumeMaterialParameters& requested) {
+    const auto p = EffectiveParameters(requested);
     Detach();attempted_=true;
     struct NotifyOnReturn {HWND owner;~NotifyOnReturn(){if(IsWindow(owner))PostMessageW(owner,LumeMaterialStatusChangedMessage,0,0);}} notify{p.owner};
     wchar_t path[32768]{};
@@ -66,8 +76,9 @@ bool WidgetMaterialRuntime::Attach(const LumeMaterialParameters& p) {
     Status();
     return true;
 }
-bool WidgetMaterialRuntime::Update(const LumeMaterialParameters& p) {
+bool WidgetMaterialRuntime::Update(const LumeMaterialParameters& requested) {
     if(!handle_||!update_)return false;
+    const auto p = EffectiveParameters(requested);
     if(std::memcmp(&parameters_,&p,sizeof(p))==0)return true;
     if(!update_(handle_,&p))return false;
     parameters_=p;return true;

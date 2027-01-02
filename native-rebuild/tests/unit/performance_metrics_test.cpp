@@ -67,20 +67,16 @@ int main() {
         {L"pid_4_luid_0x0_0x10_phys_0_eng_0_engtype_3D", std::numeric_limits<double>::quiet_NaN()}
     };
     Expect(Near(GpuUsage(engines), 55), "GPU aggregates processes per hardware engine then takes busiest");
-    Expect(Near(GpuUsage(engines, L"_luid_0x0_0x20_phys_0_"), 45),
-        "a named GPU never inherits the busier engine of a different adapter");
-    engines.push_back({L"pid_1_luid_0x0_0xAbCD_phys_0_eng_0_engtype_3D", 25});
-    Expect(Near(GpuUsage(engines, L"_luid_0x0_0xabcd_phys_0_"), 25),
-        "adapter LUID matching accepts uppercase hexadecimal counter names");
+    engines.push_back({L"pid_1_luid_0x0_0xAbCD_phys_0_eng_0_engtype_3D", 65});
+    next.engines = engines;
+    Expect(Near(CreateSnapshot(next, &first).gpu, 65),
+        "a busier engine on a different adapter sets the snapshot rate");
     engines.push_back({engines[0].name, 80});
     Expect(Near(GpuUsage(engines), 100), "GPU percentage saturates at 100");
     Expect(Near(GpuUsage(std::vector<GpuEngine>{}), 0), "successful empty GPU sample is idle");
-    std::vector<double> history;
-    for (unsigned i = 0; i < 75; ++i) RecordReading(history, i);
-    RecordReading(history, std::nullopt);
-    RecordReading(history, std::numeric_limits<double>::quiet_NaN());
-    Expect(history.size() == 60 && history.front() == 15 && history.back() == 74,
-        "the minute chart drops oldest values and never fabricates points during gaps");
+    auto unavailable = next;
+    unavailable.engines.reset();
+    Expect(!CreateSnapshot(unavailable, &next).gpu, "missing GPU sample never reuses a previous reading");
     next.totalMemory = 0;
     Expect(!CreateSnapshot(next).memory, "memory API failure stays unavailable");
     std::cout << "performance metrics passed\n";

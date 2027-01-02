@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -13,6 +14,27 @@
 namespace lume::platform::windows::artwork {
 
 using Bytes = std::vector<BYTE>;
+
+struct Bounds {
+    int left = INT_MAX, top = INT_MAX, right = -1, bottom = -1;
+    void Include(int x, int y) {
+        left = std::min(left, x);
+        top = std::min(top, y);
+        right = std::max(right, x);
+        bottom = std::max(bottom, y);
+    }
+    int Extent() const { return right < 0 ? 0 : std::max(right - left, bottom - top) + 1; }
+};
+
+// Equal lengths still make a heavy, square arrow look much larger than
+// a slim one. Match ink coverage but bound the change for unusual shapes.
+inline double OpticalScale(double area, int extent, bool arrow) {
+    const double target = arrow ? 500. : 480.;
+    const double shortest = arrow ? 30. : 34.;
+    const double longest = arrow ? 41. : 40.;
+    if (extent <= 0 || area <= 0) return 1.;
+    return std::clamp(std::sqrt(target / area), shortest / extent, longest / extent);
+}
 
 // Read the timeline, not the embedded images. Windows decodes CUR, palette,
 // monochrome masks and PNG frames; DrawIconEx addresses animation steps.
@@ -106,18 +128,18 @@ public:
         return true;
     }
 
-    int Extent() const {
-        int left = side_, top = side_, right = -1, bottom = -1;
+    Bounds Measure(unsigned threshold, double* area = nullptr) const {
+        Bounds bounds;
+        unsigned coverage = 0;
         for (int y = 0; y < side_; ++y) {
             for (int x = 0; x < side_; ++x) {
-                if (black_[y * side_ + x] < 0x40000000u) continue;
-                left = std::min(left, x);
-                right = std::max(right, x);
-                top = std::min(top, y);
-                bottom = std::max(bottom, y);
+                const auto alpha = black_[y * side_ + x] >> 24;
+                coverage += alpha;
+                if (alpha >= threshold) bounds.Include(x, y);
             }
         }
-        return std::max(right - left, bottom - top) + 1;
+        if (area) *area = coverage / 255.;
+        return bounds;
     }
     const std::vector<DWORD>& Pixels() const { return black_; }
 
@@ -131,9 +153,8 @@ private:
 };
 
 // A CUR resource stores its hotspot followed by a bottom-up straight-alpha
-// DIB and the 1-bit AND mask. Leave the unused area transparent on the right
-// and bottom so the scaled hotspot remains at exactly the same pixel.
-inline Bytes PadFrame(const Surface& image, int inner, int side, WORD hotX, WORD hotY) {
+// DIB and the 1-bit AND mask. Translate the hotspot with the artwork.
+inline Bytes PadFrame(const Surface& image, int inner, int side, WORD hotX, WORD hotY, int dx, int dy) {
     const int stride = ((side + 31) / 32) * 4;
     BITMAPINFOHEADER header{sizeof(BITMAPINFOHEADER), side, side * 2, 1, 32, BI_RGB};
     Bytes frame(4 + sizeof(header) + side * (side * 4 + stride));
@@ -144,13 +165,15 @@ inline Bytes PadFrame(const Surface& image, int inner, int side, WORD hotX, WORD
     auto* mask = color + side * side * 4;
     std::fill_n(mask, side * stride, BYTE{255});
     for (int y = 0; y < inner; ++y) {
-        const int row = side - 1 - y;
+        const int row = side - 1 - (y + dy);
         for (int x = 0; x < inner; ++x) {
             const auto pixel = image.Pixels()[y * inner + x];
             const auto alpha = pixel >> 24;
             if (!alpha) continue;
-            mask[row * stride + x / 8] &= static_cast<BYTE>(~(0x80 >> (x % 8)));
-            auto* dst = color + (row * side + x) * 4;
+            const int column = x + dx;
+            if (row < 0 || row >= side || column < 0 || column >= side) return {};
+            mask[row * stride + column / 8] &= static_cast<BYTE>(~(0x80 >> (column % 8)));
+            auto* dst = color + (row * side + column) * 4;
             for (int c = 0; c < 3; ++c) {
                 const auto component = (pixel >> (c * 8)) & 255;
                 dst[c] = static_cast<BYTE>(std::min(255UL, (component * 255 + alpha / 2) / alpha));
@@ -216,19 +239,18 @@ struct Cursor {
     ~Cursor() { if (handle) DestroyCursor(handle); }
 };
 
-inline HCURSOR Fit(const std::filesystem::path& file, HCURSOR original, int side) {
+inline HCURSOR Fit(const std::filesystem::path& file, HCURSOR original, int side, bool arrow) {
     // Use one reference resolution for the whole slider so changing an
     // embedded CUR variant cannot abruptly change the scale factor. Ignore
     // faint glows and use the resting pose, not the extent of moving trails.
     constexpr int reference = 64;
-    constexpr int target = 37;
     Cursor probe(file, side == reference ? 0 : reference);
     Surface sample(reference);
     if (!sample.Draw(side == reference ? original : probe.handle, 0)) return nullptr;
-    const int extent = sample.Extent();
-    if (extent <= target) return nullptr;
-    const int inner = MulDiv(side, target, extent);
-    if (inner <= 0 || inner >= side) return nullptr;
+    double area = 0;
+    const int extent = sample.Measure(64, &area).Extent();
+    if (!extent) return nullptr;
+    const int inner = std::clamp(static_cast<int>(std::lround(side * OpticalScale(area, extent, arrow))), 1, side);
 
     Timeline timeline;
     const bool animated = file.extension() == L".ani";
@@ -242,6 +264,27 @@ inline HCURSOR Fit(const std::filesystem::path& file, HCURSOR original, int side
         return nullptr;
 
     Surface surface(inner);
+    if (!surface.Draw(scaled.handle, 0)) return nullptr;
+    const auto body = surface.Measure(64);
+    if (!body.Extent()) return nullptr;
+    int dx = (side - body.left - body.right - 1) / 2;
+    int dy = (side - body.top - body.bottom - 1) / 2;
+    // If centring needs some of the transparent padding, make sure no
+    // later frame, glow or click point would be pushed out of the canvas.
+    if (dx < 0 || dy < 0 || dx + inner > side || dy + inner > side) {
+        Bounds needed = surface.Measure(1);
+        needed.Include(static_cast<int>(icon.xHotspot), static_cast<int>(icon.yHotspot));
+        for (DWORD step = 1; step < timeline.steps; ++step) {
+            if (!surface.Draw(scaled.handle, step)) return nullptr;
+            const auto bounds = surface.Measure(1);
+            if (bounds.Extent()) {
+                needed.Include(bounds.left, bounds.top);
+                needed.Include(bounds.right, bounds.bottom);
+            }
+        }
+        dx = std::clamp(dx, -needed.left, side - 1 - needed.right);
+        dy = std::clamp(dy, -needed.top, side - 1 - needed.bottom);
+    }
     auto bytes = animated ? BeginAnimation(timeline) : Bytes{};
     const auto listOffset = animated ? bytes.size() - 8 : 0;
     for (DWORD id = 0; id < timeline.frames; ++id) {
@@ -252,8 +295,9 @@ inline HCURSOR Fit(const std::filesystem::path& file, HCURSOR original, int side
             step = static_cast<DWORD>(it - timeline.sequence.begin());
         }
         if (!surface.Draw(scaled.handle, step)) return nullptr;
-        auto frame = PadFrame(surface, inner, side, static_cast<WORD>(icon.xHotspot),
-            static_cast<WORD>(icon.yHotspot));
+        auto frame = PadFrame(surface, inner, side, static_cast<WORD>(static_cast<int>(icon.xHotspot) + dx),
+            static_cast<WORD>(static_cast<int>(icon.yHotspot) + dy), dx, dy);
+        if (frame.empty()) return nullptr;
         if (animated) AddFrame(bytes, side, frame);
         else bytes = std::move(frame);
     }

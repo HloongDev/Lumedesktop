@@ -1,4 +1,5 @@
 #include "platform/windows/material/acrylic_background.h"
+#include "platform/windows/material/material_fallback.h"
 #include "platform/windows/dock/dock_window.h"
 #include "platform/windows/dock/dock_text.h"
 #include "platform/windows/widget_ui/widget_corner.h"
@@ -36,6 +37,7 @@ constexpr const wchar_t* BarClass = lume::window_ids::DockBarClass;
 constexpr wchar_t GhostClass[] = L"LumeNativeDockDragIcon", PreviewClass[] = L"LumeNativeDockPreview";
 constexpr UINT_PTR PreviewTimer = 0x7c3;
 constexpr UINT PreviewHoverDelayMs = 500;
+constexpr int PreviewGapDip = 16;
 constexpr UINT_PTR PreviewLeaveTimer = 0x7c4;
 constexpr UINT_PTR PreviewCloseTimer = 0x7c5;
 constexpr UINT FrameMessage = WM_APP + 0x7c1;
@@ -404,6 +406,7 @@ struct DockWindow::Impl {
         icons = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, IconClass, L"Lume Dock", WS_POPUP,
                                 0, 0, 1, 1, nullptr, nullptr, instance, this);
         if (!bar || !icons) { Stop(); return false; }
+        if (hiddenByLaunchpad) SetPropW(bar, window_ids::DockLaunchpadCoverProp, LongToHandle(1));
         if(!window_layer::Register(icons,window_layer::Kind::Desktop)||
            !window_layer::Register(bar,window_layer::Kind::Desktop,icons)){Stop();return false;}
         desktopLayer.Start(icons, bar);
@@ -1139,7 +1142,11 @@ struct DockWindow::Impl {
         previewLeaving = false;
         ReleasePreviewCards();
         previewWindows.clear();
-        if (preview) ShowWindow(preview, SW_HIDE);
+        if (preview) {
+            ShowWindow(preview, SW_HIDE);
+            // Demoting an owned popup can also demote its topmost owner.
+            if (!desktopLayer.Summoned()) window_layer::ConfigurePopupOverlay(preview, false);
+        }
         previewSurface.Release();
         previewBitmap = {};
         previewCanvas.reset();
@@ -1240,10 +1247,14 @@ struct DockWindow::Impl {
         if (!preview) {
             if (!Register(PreviewClass)) return;
             // Accept input: WS_EX_TRANSPARENT would send preview clicks through.
-            preview = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            preview = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 PreviewClass, dock_ui::Text(L"Lume Dock 窗口预览", L"Lume Dock 視窗預覽", L"Lume Dock window preview"), WS_POPUP, 0, 0, 1, 1, icons, nullptr, instance, this);
             if (!preview) return;
-            window_layer::Register(preview,window_layer::Kind::Popup,icons);
+            if (!window_layer::Register(preview, window_layer::Kind::Popup, icons)) {
+                DestroyWindow(preview);
+                preview = nullptr;
+                return;
+            }
         }
         previewCanvas = std::make_unique<WidgetCanvas>();
         previewIndex = index;
@@ -1257,14 +1268,17 @@ struct DockWindow::Impl {
         if (!GetMonitorInfoW(MonitorFromWindow(icons, MONITOR_DEFAULTTOPRIMARY), &info)) { HidePreview(); return; }
         if (look.monitor) info.rcWork = look.monitor->work;
         const float unit = static_cast<float>(monitorDpi) / 96;
-        const float size = IconSize * motion[Key(items[previewIndex])].scale.value;
-        const auto anchorRect = ScreenRect(Physical({barLeft + Visual(previewIndex), std::min(Headroom, Headroom + BarHeight - IconBottom - size),
-                                                      size, std::max(BarHeight, size)}));
+        const auto anchorRect = ScreenRect(IconRect(previewIndex));
+        const auto barBounds = ScreenRect(Physical({barLeft, Headroom, barWidth, BarHeight}));
         auto work = info.rcWork;
         const int margin = MulDiv(8, static_cast<int>(monitorDpi), 96);
         InflateRect(&work, -margin, -margin);
         if (IsRectEmpty(&work)) { HidePreview(); return; }
-        const auto space = SpaceInsideDock(work, anchorRect, look.edge, margin);
+        // Keep the gallery centered on the actual icon, clear of both the
+        // glass and the magnified/lifted icon on all four Dock edges.
+        const auto clearance = MulDiv(PreviewGapDip, static_cast<int>(monitorDpi), 96);
+        const auto space = SpaceInsideDock(SpaceInsideDock(work, barBounds, look.edge, clearance),
+                                           anchorRect, look.edge, clearance);
         // One continuous strip, sized against this monitor's *usable* work
         // area in DIP. Keep captions and targets usable before paging.
         const float availableWidth = std::min<LONG>(8192, space.right - space.left) / unit;
@@ -1344,14 +1358,18 @@ struct DockWindow::Impl {
                                        std::lround(previewHeight * unit));
         if (opening) {
             window_layer::SetFullscreenBypass(preview, desktopLayer.FullscreenBypass());
+            // A hovered gallery is interactive even when the resident Dock is
+            // below applications. The existing fullscreen policy still applies.
+            window_layer::ConfigurePopupOverlay(preview, true);
             if (!reducedMotion) previewSlideStart = AnimationSeconds();
         }
         DrawPreview();
         if (previewIndex == None) return;
-        if (opening) {
-            const bool summoned = desktopLayer.Summoned();
-            SetWindowPos(preview, summoned ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        if (opening && (!SetWindowPos(preview, HWND_TOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) ||
+            !IsWindowVisible(preview))) {
+            HidePreview();
+            return;
         }
         if (previewSlideStart) Animate();
     }
@@ -1412,7 +1430,7 @@ struct DockWindow::Impl {
     void PresentPreviewFrame() {
         const double progress = previewSlideStart ? std::clamp((AnimationSeconds() - previewSlideStart) / .22, 0., 1.) : 1.;
         const double remaining = (1. - progress) * (1. - progress) * (1. - progress);
-        const LONG offset = std::lround(36. * monitorDpi / 96. * remaining);
+        const LONG offset = std::lround(PreviewGapDip * .75 * monitorDpi / 96. * remaining);
         const BYTE opacity = static_cast<BYTE>(std::lround(255. * (1. - remaining)));
         POINT position = previewOrigin;
         switch (look.edge) {
@@ -2005,6 +2023,7 @@ struct DockWindow::Impl {
         }
         if (message == LumeMaterialStatusChangedMessage && hwnd == self->bar) {
             self->CheckLaunchpadReturnMaterial();
+            if (w) NotifyMaterialFallbackChanged(hwnd);
             return 0;
         }
         if (hwnd == self->preview) {
@@ -2137,6 +2156,11 @@ struct DockWindow::Impl {
             return 0;
         case WM_LBUTTONDOWN: {
             const auto hit = self->HitAt(self->Dip(l, false), self->Dip(l, true));
+            // This window never takes focus. A click on empty glass or another
+            // item will not blur the panel. Its own buttons toggle on release.
+            if (self->ports.dismissPanel && (hit == None || (self->items[hit].kind != dock::Kind::StartMenu &&
+                    self->items[hit].kind != dock::Kind::NotificationArea)))
+                self->ports.dismissPanel();
             self->pressScreen = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             if (!ClientToScreen(hwnd, &self->pressScreen)) return 0;
             // A small or crowded Dock must not shrink the user's drag threshold.
@@ -2211,6 +2235,7 @@ struct DockWindow::Impl {
         case WM_DISPLAYCHANGE:
         case WM_DPICHANGED:
             if (self->visible) {
+                if (self->ports.dismissPanel) self->ports.dismissPanel();
                 if (!self->Position()) {
                     self->visible = false;
                     return message == WM_DPICHANGED ? 0 : DefWindowProcW(hwnd, message, w, l);
@@ -2253,6 +2278,8 @@ void DockWindow::Stop() { impl_->Stop(); }
 bool DockWindow::Paint() { return impl_->Paint(); }
 void DockWindow::SetLaunchpadCover(bool hidden, bool closing) {
     auto& s = *impl_;
+    // A replacement bar may own this screen before the first native frame.
+    if (!s.bar) { s.hiddenByLaunchpad = hidden; return; }
     if (hidden == s.hiddenByLaunchpad) {
         if (!hidden || closing == s.warmingLaunchpadReturn) return;
         s.warmingLaunchpadReturn = closing;
@@ -2336,6 +2363,7 @@ void DockWindow::RestoreDesktopLayer() {
         }
     }
     impl_->desktopLayer.Restore(impl_->LayerOpacity() != 0);
+    if (wasSummoned && impl_->preview) window_layer::ConfigurePopupOverlay(impl_->preview, false);
     if (bypass || impl_->desktopLayer.Covered()) impl_->ResetMaterial();
     if (wasSummoned && !impl_->desktopLayer.Covered()) impl_->Paint();
 }

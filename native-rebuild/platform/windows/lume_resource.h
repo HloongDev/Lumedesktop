@@ -1,5 +1,0 @@
-#pragma once
-
-#define IDI_LUME_APP 101
-#define IDR_MUSIC_PREVIEW_COVER 205
-#define IDR_WIDGET_VINYL_PLATTER 207

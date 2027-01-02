@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include "../lume_window_ids.h"
+#include "wallpaper_texture.h"
 #include <algorithm>
 #include <memory>
 #include <mutex>
@@ -67,6 +68,19 @@ class WindowEvents {
   static void CALLBACK OnEvent(HWINEVENTHOOK, DWORD event, HWND window, LONG object,
       LONG child, DWORD, DWORD) {
     if (!current_) return;
+    if (event == EVENT_OBJECT_NAMECHANGE) {
+      // A Wallpaper Engine player can be reused for another scene. Treat
+      // a name notification as a change hint without reading its title.
+      if (window && object == OBJID_WINDOW && child == CHILDID_SELF &&
+          lume::IsDesktopHost(GetAncestor(window, GA_PARENT))) {
+        wchar_t name[64]{};
+        if (GetClassNameW(window, name, ARRAYSIZE(name)) && !wcsncmp(name, L"WPEDesktop", 10)) {
+          WallpaperCache::Invalidate();
+          current_->signal_->Notify();
+        }
+      }
+      return;
+    }
     if (event != EVENT_OBJECT_CREATE && event != EVENT_OBJECT_DESTROY &&
         event != EVENT_OBJECT_SHOW && event != EVENT_OBJECT_HIDE &&
         event != EVENT_OBJECT_REORDER && event != EVENT_OBJECT_LOCATIONCHANGE) return;
@@ -74,12 +88,22 @@ class WindowEvents {
     const bool desktopIconEvent = object == OBJID_CLIENT && IsDesktopIconWindow(window);
     if (!wholeWindowEvent && !desktopIconEvent) return;
     if (window && GetPropW(window, lume::window_ids::GlassSurfaceOwnerProp)) return;
+    // A wallpaper player can start after the first pane. Only changes to
+    // Explorer's wallpaper children should invalidate a still; never a moving
+    // application, icon, material canvas or a video frame.
+    if (wholeWindowEvent && window && event != EVENT_OBJECT_REORDER &&
+        (GetWindowLongPtrW(window, GWL_STYLE) & WS_CHILD)) {
+      const auto parent = GetAncestor(window, GA_PARENT);
+      if (parent && lume::IsDesktopHost(parent) &&
+          window != FindWindowExW(parent, nullptr, L"SHELLDLL_DefView", nullptr))
+        WallpaperCache::LayersChanged();
+    }
     current_->signal_->Notify();
   }
 public:
   explicit WindowEvents(std::shared_ptr<WakeSignal> signal) : signal_(std::move(signal)) {
     current_ = this;
-    hook_ = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
+    hook_ = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_NAMECHANGE, nullptr,
         OnEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
   }
   ~WindowEvents() { if (hook_) UnhookWinEvent(hook_); current_ = nullptr; }

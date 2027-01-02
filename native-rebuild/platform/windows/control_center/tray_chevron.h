@@ -55,6 +55,17 @@ inline HWND Win10Chevron(HWND tray) {
         }
     }
     const HWND target = named ? named : matches == 1 ? only : nullptr;
+    // Explorer 22621 can keep a visible-style, unnamed, zero-width Button
+    // under TrayNotifyWnd alongside the real XAML chevron. BM_CLICK would
+    // consume our only attempt. Keep the classic path for genuine toolbars.
+    if (target && !named) {
+        RECT bounds{};
+        if (GetWindowRect(target, &bounds) && IsRectEmpty(&bounds)) {
+            const auto bridge = FindWindowExW(tray, nullptr,
+                L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr);
+            if (TrayWindowProcess(bridge) == owner) return nullptr;
+        }
+    }
     return target && IsWindowEnabled(target) && TrayWindowProcess(target) == owner &&
         IsChild(tray, target) && TrayWindowProcess(tray) == owner ? target : nullptr;
 }

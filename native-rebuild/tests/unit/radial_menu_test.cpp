@@ -23,7 +23,8 @@ bool Near(float value, double expected) {
 
 bool Same(const Preferences& left, const Preferences& right) {
     return left.enabled == right.enabled && left.frosted == right.frosted &&
-        left.shortcutCode == right.shortcutCode;
+        left.shortcutCode == right.shortcutCode && left.transparent == right.transparent &&
+        left.acrylic == right.acrylic;
 }
 
 Point Polar(double degrees, double radius = 114.0) {
@@ -169,6 +170,13 @@ void PreferenceEncoding() {
     Check(Encode({}, text) && text == first, "encoding is deterministic");
     Preferences output{true, true, Code(70, 2)};
     Check(Decode(text, output) && Same(output, {}), "default roundtrip replaces all fields");
+    for (bool transparent : {true, false}) {
+        for (bool acrylic : {true, false}) {
+            const Preferences input{true, false, 9, transparent, acrylic};
+            Check(Encode(input, text) && Decode(text, output) && Same(input, output),
+                  "optional material settings roundtrip independently");
+        }
+    }
     for (const bool enabled : {false, true}) {
         for (const bool frosted : {false, true}) {
             for (unsigned code = 1; code < 4096; ++code) {

@@ -49,6 +49,7 @@ public:
     void SetAutoHideDemand(bool value) { autoHideDemand_ = value; }
     bool AutoHideDemand() const { return autoHideDemand_; }
     void SetTrayReveal(bool value) { trayReveal_ = value; }
+    void SetSegmentedRecovery(bool value) { segmentedRecovery_ = value; }
     bool Tick();
     // Read back/maintain hiding while a transparency failure is paused. Never
     // launches, stops or resets a core, and preserves the transparency error.
@@ -65,6 +66,7 @@ private:
     bool Acquire(bool transparency);
     bool RestoreOwned();
     bool RestoreHiding();
+    Error ReadHidingState(bool& current, Appearance& owner, bool confirmOff);
     bool ApplyHiding(const Preferences&);
     bool ApplyVisibility(bool fullyHidden);
     bool Fail(Error);
@@ -84,6 +86,7 @@ private:
     std::optional<Appearance> autoHideOwner_;
     bool autoHideDemand_ = false;
     bool trayReveal_ = false;
+    bool segmentedRecovery_ = false;
     bool orphansRepaired_ = false;
 };
 }  // namespace lume::taskbar

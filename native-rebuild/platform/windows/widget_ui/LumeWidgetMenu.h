@@ -22,6 +22,7 @@ public:
 		std::vector<Entry> children{};
 		std::optional<unsigned> color{}; // 0xRRGGBB
 		bool useActionLabel = false;
+		bool liquidRequested = false; // Follow a late fallback while this menu is open.
 	};
 	using Presenter = std::optional<UINT> (*)(HWND, POINT, const std::vector<Entry>&);
 	static void SetWidgetPresenter(Presenter);

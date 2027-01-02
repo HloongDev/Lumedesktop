@@ -10,8 +10,8 @@ void Expect(bool value, const char* message) {
 void DefaultsAndEnums() {
     Preferences p;
     Expect(ValidPreferences(p), "default preferences are valid");
-    Expect(!p.enabled && p.theme == Theme::Spacious && p.MaterialChoice() == Material::LiquidGlass && p.boardView == BoardView::All && !p.locked,
-        "fresh calendar is disabled with liquid glass by default");
+    Expect(!p.enabled && p.theme == Theme::Spacious && p.MaterialChoice() == Material::FrostedGlass && p.boardView == BoardView::All && !p.locked,
+        "fresh calendar is disabled with frosted glass by default");
     Expect(p.TextColor().rgb == 0xffffff && p.TextColor().alpha == 255 &&
         p.HighlightColor().rgb == 0x0a84ff && p.HighlightColor().alpha == 255, "default colors");
     for (const auto& profile : {p.profiles[0],p.profiles[1]})

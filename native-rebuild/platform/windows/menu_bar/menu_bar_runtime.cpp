@@ -15,6 +15,7 @@
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/widget_ui/window_composition.h"
 #include "platform/windows/material/widget_material_runtime.h"
+#include "platform/windows/material/material_fallback.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/fullscreen_overlay.h"
 #include <shellapi.h>
@@ -135,7 +136,8 @@ struct MenuBarRuntime::Impl {
     Options options;
     menu_bar::Preferences preferences;
     std::string language = "zh-CN", error;
-    HWND hub = nullptr, target = nullptr, wallpaperHost = nullptr, widgetHost = nullptr;
+    HWND hub = nullptr, target = nullptr, wallpaperHost = nullptr, widgetHost = nullptr, trayHost = nullptr;
+    RECT trayAnchor{};
     DWORD targetProcess = 0;
     std::wstring appName, input, date, clockTime;
     std::vector<menu_bar_native::Caption> captions;
@@ -145,6 +147,8 @@ struct MenuBarRuntime::Impl {
     bool statusTimerActive = false, reflowQueued = false, deferredReflow = false, forceRefresh = false;
     std::uint64_t paintCount = 0;
     control_center::BatteryStatus battery;
+    control_center::NetworkStatus networkStatus;
+    control_center::NetworkLink network = control_center::NetworkLink::Offline;
     UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     std::unique_ptr<ControlCenterWindow> center;
     std::shared_ptr<std::atomic<bool>> cancelTray;
@@ -187,7 +191,16 @@ struct MenuBarRuntime::Impl {
         try { options.widgetHandler(nullptr, {}); }
         catch (...) { error = "menu-bar-runtime"; }
     }
-    void DismissPanels() { DismissWallpaper(); DismissWidgets(); }
+    void DismissTray() {
+        if (!std::exchange(trayHost, nullptr) || !options.trayHandler) return;
+        try { options.trayHandler(nullptr, {}); }
+        catch (...) { error = "menu-bar-runtime"; }
+    }
+    void DismissPanels(HWND owner = nullptr) {
+        if (!owner || wallpaperHost == owner) DismissWallpaper();
+        if (!owner || widgetHost == owner) DismissWidgets();
+        if (!owner || trayHost == owner) DismissTray();
+    }
     static void CALLBACK Event(HWINEVENTHOOK, DWORD event, HWND window, LONG object, LONG child, DWORD, DWORD) {
         if (event != EVENT_SYSTEM_FOREGROUND && (object != OBJID_WINDOW || child != CHILDID_SELF)) return;
         for (auto* self : watchers) {
@@ -236,7 +249,7 @@ struct MenuBarRuntime::Impl {
             SHAppBarMessage(ABM_REMOVE, &app); bar.registered = bar.appBarPositioned = false;
         }
         if (!EqualRect(&bar.bounds, &bounds)) {
-            if (wallpaperHost == bar.window || widgetHost == bar.window) DismissPanels();
+            DismissPanels(bar.window);
             bar.repaint = true;
         }
         bar.bounds = bounds;
@@ -500,18 +513,23 @@ struct MenuBarRuntime::Impl {
             menu_bar_glyphs::Widgets(canvas, snap(right + size / 2), mid, ink);
             right += size;
         }
+        RECT currentTray{};
         for (const auto icon : icons) {
             const auto size = menu_bar_glyphs::Width(icon);
             hit(Bar::Kind::Status, right, size, static_cast<unsigned>(icon));
+            if (icon == Icon::Tray) currentTray = bar.Anchor(bar.hits.back());
             const float centerX = snap(right + size / 2);
             if (icon == Icon::Battery) {
                 const auto green = highContrast ? ink : (glass || appearance.dark) ? 0x43e886u : 0x087c42u;
                 menu_bar_glyphs::Battery(canvas, centerX, mid, ink, green, battery);
             } else {
-                menu_bar_glyphs::Status(canvas, icon, centerX, mid, ink, input);
+                menu_bar_glyphs::Status(canvas, icon, centerX, mid, ink, input, network);
             }
             right += size;
         }
+        // A repaint, including a foreground change to the renderer, need not
+        // move the button. Only retire an anchor that actually moved or vanished.
+        if (trayHost == bar.window && !EqualRect(&currentTray, &trayAnchor)) DismissTray();
         if (clockVisible) {
             hit(Bar::Kind::Status, right, clockWidth, static_cast<unsigned>(Icon::Clock));
             text(date, right + 10, dateWidth + 3, menuSize, menuWeight);
@@ -616,7 +634,7 @@ struct MenuBarRuntime::Impl {
                     bar.hover = bar.pressed = -1;
                     bar.separateForeground = false;
                     ShowWindow(bar.window, SW_HIDE);
-                    if (wallpaperHost == bar.window || widgetHost == bar.window) DismissPanels();
+                    DismissPanels(bar.window);
                     if (center) center->Close();
                     DetachMaterial(bar);
                 }
@@ -627,6 +645,11 @@ struct MenuBarRuntime::Impl {
                 }
             }
             if (!bar.hidden) {
+                if (!anyVisible) {
+                    const auto next = options.networkLink ? options.networkLink() : networkStatus.Read();
+                    changed = changed || next != network;
+                    network = next;
+                }
                 anyVisible = true;
                 if (changed || bar.repaint) {
                     if (!Paint(bar)) error = "menu-bar-render";
@@ -641,6 +664,7 @@ struct MenuBarRuntime::Impl {
         // Fullscreen suppression suspends even that check until a shell event.
         if (anyVisible && !statusTimerActive) statusTimerActive = SetTimer(hub, StatusTimer, 1000, nullptr) != 0;
         else if (!anyVisible && statusTimerActive) { KillTimer(hub, StatusTimer); statusTimerActive = false; }
+        if (!anyVisible) networkStatus.Reset();
     }
     bool CreateBars() {
         std::vector<HMONITOR> monitors;
@@ -729,6 +753,7 @@ struct MenuBarRuntime::Impl {
         foregroundHook = objectHook = nullptr;
         watchers.erase(std::remove(watchers.begin(), watchers.end(), this), watchers.end());
         if (hub) { KillTimer(hub, StatusTimer); KillTimer(hub, EventTimer); }
+        networkStatus.Reset();
         DestroyBars();
         control_center::StatusStrip::SetTopBarRegions(this, {});
         if (hub) DestroyWindow(hub);
@@ -748,6 +773,11 @@ struct MenuBarRuntime::Impl {
             if (options.openSettings) options.openSettings();
             return;
         }
+        if (id == start_menu::CloseMenuBar) {
+            if (options.owner && options.closeMenuBarCommand)
+                PostMessageW(options.owner, WM_COMMAND, options.closeMenuBarCommand, 0);
+            return;
+        }
         if (id == start_menu::Quit) {
             if (options.requestExit) options.requestExit();
             return;
@@ -757,6 +787,9 @@ struct MenuBarRuntime::Impl {
         const wchar_t* confirm = nullptr;
         const wchar_t* failure = nullptr;
         switch (id) {
+        case start_menu::FileExplorer:
+            failure = Tr(L"无法打开文件管理器。", L"無法開啟檔案總管。", L"Could not open File Explorer.");
+            break;
         case start_menu::TaskManager:
             failure = Tr(L"无法打开任务管理器。", L"無法開啟工作管理員。", L"Could not open Task Manager.");
             break;
@@ -785,11 +818,14 @@ struct MenuBarRuntime::Impl {
                 {Tr(L"偏好设置", L"偏好設定", L"Preferences"), start_menu::Preferences},
                 {L"", 0, Role::Separator},
                 {Tr(L"启动台", L"啟動台", L"Launchpad"), start_menu::Launchpad, Role::Action, false, LaunchpadAvailable()},
+                {Tr(L"文件管理器", L"檔案總管", L"File Explorer"), start_menu::FileExplorer},
                 {Tr(L"任务管理器", L"工作管理員", L"Task Manager"), start_menu::TaskManager},
                 {L"", 0, Role::Separator},
                 {Tr(L"重新启动", L"重新啟動", L"Restart"), start_menu::Restart},
                 {Tr(L"关机", L"關機", L"Shut Down"), start_menu::ShutDown},
                 {L"", 0, Role::Separator},
+                {Tr(L"关闭顶部菜单栏", L"關閉頂部選單列", L"Close Menu Bar"), start_menu::CloseMenuBar,
+                    Role::Action, false, options.owner && options.closeMenuBarCommand},
                 {Tr(L"退出 Lumedesktop", L"結束 Lumedesktop", L"Quit Lumedesktop"), start_menu::Quit},
             };
         } else {
@@ -866,6 +902,19 @@ struct MenuBarRuntime::Impl {
     }
     void Activate(Bar& bar, const Bar::Hit& hit) {
         if (menuOpen || bar.hidden || !hit.enabled) return;
+        if (hit.kind == Bar::Kind::Status && hit.value == static_cast<unsigned>(Icon::Tray) && options.trayHandler) {
+            if (!IsWindowVisible(bar.window)) return;
+            if (center && center->IsOpen()) center->Close();
+            DismissWallpaper();
+            DismissWidgets();
+            if (trayHost != bar.window) DismissTray();
+            // The renderer handles repeats, including cancellation during startup.
+            trayHost = bar.window;
+            trayAnchor = bar.Anchor(hit);
+            options.trayHandler(trayHost, trayAnchor);
+            return;
+        }
+        DismissTray();
         if (hit.kind == Bar::Kind::Widgets) {
             if (!preferences.widgetShortcut || !options.widgetHandler) return;
             if (center && center->IsOpen()) center->Close();
@@ -958,7 +1007,11 @@ struct MenuBarRuntime::Impl {
             if (message == self->taskbarCreated && self->taskbarCreated) {
                 bar->registered = bar->appBarPositioned = false; self->Queue(true); return 0;
             }
-            if (message == LumeMaterialStatusChangedMessage) { self->CheckMaterial(*bar); return 0; }
+            if (message == LumeMaterialStatusChangedMessage) {
+                self->CheckMaterial(*bar);
+                if (w) NotifyMaterialFallbackChanged(window);
+                return 0;
+            }
             switch (message) {
             case WM_TIMER:
                 if (w == MaterialStartTimer) { self->CheckMaterial(*bar, true); return 0; }
@@ -1043,8 +1096,11 @@ struct MenuBarRuntime::Impl {
             }
             case WM_WINDOWPOSCHANGED:
                 if (const auto* position = reinterpret_cast<WINDOWPOS*>(l)) {
-                    if ((self->wallpaperHost == window || self->widgetHost == window) && (position->flags & SWP_HIDEWINDOW))
-                        self->DismissPanels();
+                    if (position->flags & SWP_HIDEWINDOW) self->DismissPanels(window);
+                    else if (self->trayHost == window && (!(position->flags & SWP_NOMOVE) || !(position->flags & SWP_NOSIZE))) {
+                        RECT bounds{};
+                        if (!GetWindowRect(window, &bounds) || !EqualRect(&bounds, &bar->bounds)) self->DismissTray();
+                    }
                     // Explorer can put an AppBar ahead of an already tucked
                     // island. Defer correction until the Z-order change ends.
                     if ((!(position->flags & SWP_NOZORDER) || (position->flags & SWP_SHOWWINDOW)) &&
@@ -1066,7 +1122,7 @@ struct MenuBarRuntime::Impl {
                 }
                 break;
             case WM_DESTROY:
-                if (self->wallpaperHost == window || self->widgetHost == window) self->DismissPanels();
+                self->DismissPanels(window);
                 break;
             case WM_NCDESTROY: bar->window = nullptr; SetWindowLongPtrW(window, GWLP_USERDATA, 0); break;
             }
@@ -1151,6 +1207,11 @@ void MenuBarRuntime::SetWidgetHandler(std::function<void(HWND, RECT)> handler) {
     impl_->DismissWidgets();
     impl_->options.widgetHandler = std::move(handler);
     if (impl_->hub) impl_->ReadStatus(true);
+}
+void MenuBarRuntime::SetTrayHandler(std::function<void(HWND, RECT)> handler) {
+    impl_->DismissTray();
+    if (impl_->cancelTray) impl_->cancelTray->store(true);
+    impl_->options.trayHandler = std::move(handler);
 }
 void MenuBarRuntime::SetLaunchpadHandler(std::function<bool()> available, std::function<bool(HMONITOR)> open) {
     impl_->options.launchpadAvailable = std::move(available);

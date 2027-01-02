@@ -357,7 +357,7 @@ struct LaunchpadWindow::Impl {
     float width = 0, height = 0;
     int panelScale=100,iconScale=100;RECT dockAnchor{};
     bool maximized = false;
-    bool Full() const { return !compact && (FullScreenOnly || (MaximizeAvailable && maximized)); }
+    bool Full() const { return !compact && maximized; }
     bool FullScreenPresentation() const { return Full() || zoom.active; }
     // Keep the screen-sized presenter stationary in both directions. Only
     // the icon, field and pager coordinates move, not the wallpaper sample.
@@ -1345,8 +1345,6 @@ struct LaunchpadWindow::Impl {
                                std::chrono::milliseconds(std::max(90, duration)));
     }
     bool SetMaximized(bool next, bool userGesture = false){
-        if constexpr(FullScreenOnly) { maximized = !compact; return true; }
-        if constexpr(!MaximizeAvailable)return true;
         if(compact||maximized==next)return true;
         const RECT oldBounds = final;
         const int previousPage = page;
@@ -1367,6 +1365,16 @@ struct LaunchpadWindow::Impl {
         hitSurface.Release();
         bitmap = {};
         if(!visible)return true;
+        const auto overlayMonitor = CoversScreen()
+            ? MonitorFromRect(&final, MONITOR_DEFAULTTONEAREST) : nullptr;
+        if (!SetFullscreenOverlay(window, overlayMonitor)) {
+            maximized = !next;
+            Geometry(dockAnchor);
+            const auto previousOverlay = CoversScreen()
+                ? MonitorFromRect(&final, MONITOR_DEFAULTTONEAREST) : nullptr;
+            SetFullscreenOverlay(window, previousOverlay);
+            return false;
+        }
         panelTint.Snap(tintAlpha = 0);
         // A staged opening may still be using the old size and old material.
         stage = stageForeground = stageHandoff = false;
